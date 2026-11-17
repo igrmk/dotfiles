@@ -488,6 +488,8 @@ map('n', '<C-j>', '<C-w>j', { desc = 'Go to the window below' })
 map('n', '<C-k>', '<C-w>k', { desc = 'Go to the window above' })
 map('n', '<C-l>', '<C-w>l', { desc = 'Go to the window on the right' })
 
+require('diffexpand').setup()
+
 -- One pair for anything list-like: diffview entries, else this window's location list, else quickfix.
 local function list_jump(step, wrap, diffview_action)
     return function()
