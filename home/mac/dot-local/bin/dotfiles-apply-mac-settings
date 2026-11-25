@@ -40,7 +40,7 @@ shortcut $next_input_source true "${key_space[@]}" $cmd
 # Turn off switching to the previous input source, on ctrl+space by default
 shortcut $previous_input_source false "${key_space[@]}" $ctrl
 # Copy a picture of the whole screen to the clipboard with cmd+j, not cmd+ctrl+shift+3;
-# on Linux, the PC keyboard's PrtScn does it
+# on Linux, GNOME's shift+PrtScn does it
 shortcut $copy_screen_to_clipboard true "${key_j[@]}" $cmd
 
 # Apply the shortcuts without logging out
