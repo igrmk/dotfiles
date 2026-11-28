@@ -488,7 +488,7 @@ shows the plan's usage, the review sessions and this session in a pane, the Auto
 their states,
 as nudging once one busy, or idle with its task out, has written to no transcript for ten minutes,
 unless the user has the review paused, their rounds, tokens and context windows,
-and each repository's snapshot in the last task sent, with the review sessions that checked it.
+and each repository's snapshot in the last task sent, with the review sessions it went to.
 The pane opens by itself in a wide enough terminal, and `/reviewers` opens it at any width.
 
 Claude Code loads the plugin only as a session starts,

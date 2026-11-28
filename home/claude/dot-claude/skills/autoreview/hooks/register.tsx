@@ -57,8 +57,6 @@ const MODEL_OR_EFFORT = /"model":"(claude-[^"]*)"|"effort":"(low|medium|high|xhi
 // The ID of the message an assistant line holds a part of,
 // as every line of it repeats it with its usage
 const MESSAGE_ID = /"id":"(msg_[0-9A-Za-z]+)"/
-// How many snapshots of its finished tasks, the newest, a review session keeps
-const MAX_DONE = 500
 // A result's first line names the autoreview skill, whatever the case,
 // or the add-review skill, as one sent under the rules from before its rename does,
 // and not as part of a session's name, which may hold it,
@@ -144,8 +142,6 @@ type Facts = Pick<
 > & {
   task?: { kind: Kind; since: number }
   lastFound?: Record<string, number>
-  // The snapshots of every task it finished, the newest last
-  done: string[]
   // The newest task it got, withdrawn or not
   lastTask?: Sent
   // What it and its subagents spent, as a list of times and tokens, per Spend
@@ -351,7 +347,6 @@ function tally(sum: Tally, lines: string[]): void {
         // The round ran from when its clock started, as the pane shows it, to the result.
         sum.lastRoundMs = send.at - Math.max(sum.pending[0]?.at ?? send.at, sum.freedAt)
         sum.totalMs = (sum.totalMs ?? 0) + sum.lastRoundMs
-        sum.done = [...sum.done, ...sum.pending.slice(0, i + 1).flatMap(task => task.snapshots)].slice(-MAX_DONE)
         sum.pending.splice(0, i + 1)
         sum.freedAt = send.at
         // A finding is new when its number passes the highest that earlier results gave its letter.
@@ -1310,7 +1305,6 @@ export const register: Register = on => {
         rounds: 0,
         sends: [],
         highest: {},
-        done: [],
         spend: { spent: [], reading: {} },
       }),
       copy: sum => ({ ...sum, pending: [...sum.pending], sends: [...sum.sends], spend: copySpend(sum.spend) }),
@@ -1682,7 +1676,7 @@ export const register: Register = on => {
             ownContext.window > 0 && { percent: Math.round((100 * tokens) / ownContext.window) }),
         })
         const reviewers = described.map(({ label, agent, status, facts, quietSince }): Reviewer => {
-          const { task, lastFound, done, lastTask, spent, context, modelId, withdrawnAt, ...about } = facts
+          const { task, lastFound, lastTask, spent, context, modelId, withdrawnAt, ...about } = facts
           // The tokens of its round under way, from when its clock started, else of its last one
           const round =
             task !== undefined
@@ -1775,7 +1769,7 @@ export const register: Register = on => {
                 hasNewChanges: await isDirty(commit, where, currentOf),
               }),
               labels: described
-                .filter(one => commit !== undefined && isSameCommit(one.facts.done, commit))
+                .filter(one => commit !== undefined && isSameCommit(one.facts.lastTask?.snapshots ?? [], commit))
                 .map(one => one.label),
             }
           }),
@@ -2091,7 +2085,7 @@ export const register: Register = on => {
     // and the branch of its worktree, or the name of its folder when it is detached,
     // or ? for each when its worktree is gone,
     // its snapshot in the last task the fixing session sent,
-    // the review sessions that have finished a task with that snapshot, by their labels,
+    // the review sessions whose last task names that snapshot, by their labels,
     // and whether the work there has changed since, or ? when that is not known.
     // Its cells are cut to keep its rows within the pane:
     // the labels to what leaves the repo and the branch the 4 and 6 characters of their headers,

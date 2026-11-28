@@ -89,7 +89,7 @@ export type Snapshot = {
   branch?: string
   // Absent when that task names no snapshot of the repository, or no such task is known
   commit?: string
-  // The labels of the review sessions that have finished a task with that snapshot
+  // The labels of the review sessions whose last task names that snapshot, withdrawn or not
   labels: string[]
   // Whether a snapshot taken now in its worktree would hold another tree;
   // absent when it is not known
