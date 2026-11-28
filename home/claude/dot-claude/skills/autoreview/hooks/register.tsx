@@ -5,10 +5,11 @@ import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } fro
 
 const PANE = 'reviewers'
 const TITLE = 'Autoreview Cockpit'
-// Leave 2 columns past the longest row, 68 columns:
+// Leave 2 columns past the tables' longest row, 68 columns:
 // a row of the snapshots table, whose branch is cut to fit,
 // to 40 characters at most, with a repo of 4 and 2 review sessions,
 // and a row of the sessions table, 68 columns at most, with its label column's header of 4,
+// and 1 past the usage line's longest, 69 columns, with every window and both limits at 100%,
 // since the narrowest dock, 24 columns, would wrap them
 const COLUMNS = 70
 
@@ -1551,8 +1552,12 @@ export const register: Register = on => {
         // while it is paused at the 5-hour limit, tell the weekly limit all the same,
         // as that pause lifts by itself and the weekly one waits for the user.
         // Once the 5-hour window whose limit paused the review starts anew,
-        // tell this session once to resume it, as the skill does while that pause stands,
-        // whatever limit the file gives by then.
+        // or the user raised the file's 5-hour limit above the window's usage,
+        // tell this session once to resume it, as the skill does while that pause stands.
+        // A raise needs a share other than the one the pause was told at,
+        // as a reading measured late may fall back under that one,
+        // and once its resume enters, the pause's notice is forgotten,
+        // so that the share set back tells it again.
         // A notice that does not enter goes again RETRY_MS later.
         // A window's reset is kept by the hour, as readings may give it to the millisecond apart.
         const hourOf = (window: Usage['windows'][number]) =>
@@ -1568,9 +1573,12 @@ export const register: Register = on => {
             .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
             .finally(() => limitTelling.delete(kind))
         }
+        // The weekly window first:
+        // when a reading shows its limit reached and the 5-hour window's reset,
+        // the weekly pause goes before the resume, which the pause's "Paused." then holds back
         for (const { kind, limit, name } of [
-          { kind: 'five_hour', limit: file.fiveHourLimit, name: '5-hour' },
           { kind: 'seven_day', limit: file.weekLimit, name: 'weekly' },
+          { kind: 'five_hour', limit: file.fiveHourLimit, name: '5-hour' },
         ]) {
           const window = windows.find(one => one.kind === kind)
           if (window === undefined || limitTelling.has(kind) || now < (limitRetryAt.get(kind) ?? 0)) continue
@@ -1579,12 +1587,19 @@ export const register: Register = on => {
           if (kind === 'five_hour' && file.isPausedAtFiveHours) {
             const told = await $.store.get(toldKey).catch(() => undefined)
             const resumeKey = `${kind}ResumeTold:${file.path}`
-            if (typeof told !== 'string' || (!hasReset && hourOf(window) === told.split(':')[1])) continue
+            // An empty one is the notice of a pause that a raise resumed, forgotten
+            if (typeof told !== 'string' || told === '') continue
+            const [toldShare, toldHour] = told.split(':')
+            const isNewWindow = hasReset || hourOf(window) !== toldHour
+            const isRaised = limit !== undefined && window.percentUsed < limit && String(limit) !== toldShare
+            if (!isNewWindow && !isRaised) continue
             if ((await $.store.get(resumeKey).catch(() => undefined)) === told) continue
-            const text =
-              'The 5-hour window whose limit paused the review has started anew: ' +
-              'resume the review, per the autoreview skill.'
-            tell(kind, text, resumeKey, told)
+            const text = isNewWindow
+              ? 'The 5-hour window whose limit paused the review has started anew: ' +
+                'resume the review, per the autoreview skill.'
+              : `The plan's 5-hour usage is at ${window.percentUsed}%, ` +
+                `under the review's 5-hour limit of ${limit}%: resume the review, per the autoreview skill.`
+            tell(kind, text, isNewWindow ? resumeKey : toldKey, isNewWindow ? told : '')
             continue
           }
           if (limit === undefined || hasReset || window.percentUsed < limit) continue
@@ -1595,7 +1610,7 @@ export const register: Register = on => {
             continue
           }
           const text =
-            `The plan's ${name} usage is at ${Math.round(window.percentUsed)}%, ` +
+            `The plan's ${name} usage is at ${window.percentUsed}%, ` +
             `at the review's ${name} limit of ${limit}%: pause the review, per the autoreview skill.`
           tell(kind, text, toldKey, key)
         }
@@ -2141,7 +2156,7 @@ export const register: Register = on => {
         <Text> </Text>
         {windows.length > 0 && (
           <Text>
-            Usage: {[...windows, ...(limits.length === 0 ? [] : [`pause at ${limits.join(', ')}`])].join(', ')}
+            Usage: {[...windows, ...(limits.length === 0 ? [] : [`pause at ${limits.join(' and ')}`])].join(', ')}
           </Text>
         )}
         {windows.length > 0 && <Text> </Text>}

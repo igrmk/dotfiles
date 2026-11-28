@@ -107,12 +107,14 @@ which the `reviewers` plugin reads, and take a line out on `limit off` or `limit
 Once a window's usage reaches its share, the plugin sends this session a message,
 once per window and share: then pause the review, as `pause` does, and tell the user in the reply.
 For the 5-hour window, write "Paused at the 5-hour limit." in place of "Paused.",
-which counts as it everywhere, as that pause lifts by itself:
-once the window starts anew, the plugin sends this session another message,
-and then resume the review, as `resume` does, unless the file says "Paused." by then.
+unless the file says "Paused." already, which waits for the user.
+"Paused at the 5-hour limit." counts as "Paused." everywhere, but its pause lifts by itself:
+once the window starts anew, or a `limit 5h <N>` puts the share above the window's usage,
+the plugin sends this session another message,
+and then resume the review, as `resume` does, unless "Paused." has taken that line's place by then.
 `limit 5h off` during that pause resumes the review at once,
-and the weekly limit's message during it writes "Paused." in its place,
-as the weekly limit's pause waits for the user.
+and a `pause` or the weekly limit's message during it writes "Paused." in its place,
+as those pauses wait for the user.
 A resume the user asks for holds until the window starts anew or the share changes.
 
 ## Arguments of `add`
