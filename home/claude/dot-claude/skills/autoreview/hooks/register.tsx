@@ -2040,54 +2040,43 @@ export const register: Register = on => {
       ],
     )
     // The second gives each its round under way, else its last:
-    // its number, the state it is in,
-    // with how long one on its task has run or a nudging one has been quiet,
-    // or when a paused one was paused, or a finished one finished its last round,
+    // its number, the state it is in, as a phrase with how long or since when,
     // how long its last round took, how many new findings its last result gave, as found,
     // and the tokens of its round.
     const roundLines = linesOf(
       [
-        ['rw', '#', 'state', 'time', 'last', 'found', 'in', 'out'],
+        ['rw', '#', 'state', 'last', 'found', 'in', 'out'],
         ...reviewers.map(one => [
           one.label,
           String(one.rounds),
-          // A waiting one shows as blocked, as either waits on the user,
-          // an idle one whose task a pause took as paused,
-          // and an idle one with no task out as finished once it has finished a round.
+          // How long one on its task has run, as "reviewing for 12m",
+          // or a nudging one has been quiet, when a paused one was paused, as its task was taken,
+          // or a finished one finished its last round, as "finished at 14:05",
+          // and otherwise its state alone, a waiting one as blocked, as either waits on the user.
           one.quietSince !== undefined
-            ? 'nudging'
-            : (one.task ??
-              (one.status === 'busy'
+            ? `nudging for ${elapsed(now - one.quietSince)}`
+            : one.task !== undefined
+              ? `${one.task}${one.since === undefined ? '' : ` for ${elapsed(now - one.since)}`}`
+              : one.status === 'busy'
                 ? 'busy'
                 : one.status === 'waiting'
                   ? 'blocked'
                   : one.pausedAt !== undefined
-                    ? 'paused'
+                    ? `paused at ${shortDateTime(one.pausedAt, now)}`
                     : one.status === 'idle' && one.lastRoundAt !== undefined
-                      ? 'finished'
-                      : one.status)),
-          one.quietSince !== undefined
-            ? elapsed(now - one.quietSince)
-            : one.since !== undefined
-              ? elapsed(now - one.since)
-              : one.pausedAt !== undefined
-                ? shortDateTime(one.pausedAt, now)
-                : one.status === 'idle' && one.lastRoundAt !== undefined
-                  ? shortDateTime(one.lastRoundAt, now)
-                  : '',
+                      ? `finished at ${shortDateTime(one.lastRoundAt, now)}`
+                      : one.status,
           one.lastRoundMs !== undefined ? elapsed(one.lastRoundMs) : '',
           one.lastFound !== undefined ? String(one.lastFound) : '',
           ...tokenCells(one.roundTokens),
         ]),
       ],
-      // The label, the round's number to 999, a state such as verifying,
-      // a duration such as 12m or a finish such as 11-19 03:03, a duration,
-      // the new findings to 99999, and token counts such as 1.2M
+      // The label, the round's number to 999, a state such as finished at 11-19 03:03,
+      // a duration such as 12m, the new findings to 99999, and token counts such as 1.2M
       [
         { width: 2 },
         { isNumber: true, width: 3 },
-        { width: 9 },
-        { width: 11 },
+        { width: 23 },
         { isNumber: true, width: 4 },
         { isNumber: true, width: 5 },
         { isNumber: true, width: 4 },
