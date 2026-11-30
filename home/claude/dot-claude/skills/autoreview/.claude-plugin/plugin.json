@@ -1,6 +1,6 @@
 {
   "name": "reviewers",
   "version": "0.1.0",
-  "description": "Show the plan's usage, the autoreview review sessions of this session and this session as their developer in a pane, the Autoreview Cockpit, with their states, rounds, tokens and context windows and each repository's snapshot in the last task sent, and tell the session of a review session quiet or blocked on its task and of the week's usage reaching the review's limit",
+  "description": "Show the plan's usage, the autoreview review sessions of this session and this session as their developer in a pane, the Autoreview Cockpit, with their states, rounds, tokens and context windows and each repository's snapshot in the newest task, and tell the session of a review session quiet or blocked on its task, of the usage reaching the review's weekly or 5-hour limit, and of a pause at the 5-hour limit ending, as its window starts anew or its limit rises above its usage",
   "types": "./types/index.d.ts"
 }

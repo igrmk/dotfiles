@@ -352,7 +352,7 @@ That task names the letter they now carry when it got another, as its transcript
   and one may stay busy after its result on a background run it left behind.
   When one on its task, or busy after its result, has written to no transcript,
   its subagents' included, for ten minutes, and again each time that time doubles,
-  the `reviewers` plugin sends this session a message, unless the user has the review paused.
+  the `reviewers` plugin sends this session a message, unless the review is paused.
   Then read the ends of its transcript and of its subagents' transcripts written last,
   among which the work under way is.
   When it is stuck, tell it with `SendMessage` what is stuck and to go on,
@@ -504,10 +504,10 @@ and before the `Unanswered questions` line when there is one:
 
 The `reviewers` plugin in this skill's folder, the folder of a Claude Code plugin as well,
 shows the plan's usage, the review sessions and this session in a pane, the Autoreview Cockpit:
-their states,
-as nudging once one busy, or idle with its task out, has written to no transcript for ten minutes,
-unless the user has the review paused, their rounds, tokens and context windows,
+their states, rounds, tokens and context windows,
 and each repository's snapshot in the newest task, and whether the work has changed since.
+A review session shows as nudging once it has written to no transcript for ten minutes
+while busy, or idle with its task out, unless the review is paused.
 The pane opens by itself in a wide enough terminal, and `/reviewers` opens it at any width.
 
 Claude Code loads the plugin only as a session starts,
