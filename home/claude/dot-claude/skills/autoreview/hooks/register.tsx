@@ -23,7 +23,7 @@ const usage = atom({ plugin: 'reviewers', key: 'usage' } as const, { at: 0, wind
 })
 const workDir = atom({ plugin: 'reviewers', key: 'workDir' } as const, '', { shape: 'work-dir-1' })
 
-// The usage windows by the names the pane gives them, in its order
+// The name the pane gives each usage window, in the pane's order
 const WINDOWS: Record<string, string> = { five_hour: '5h', seven_day: 'week', spend_limit: 'spend' }
 
 // A commit as git prints it, from an abbreviation to a full SHA-256 ID
@@ -1591,7 +1591,7 @@ export const register: Register = on => {
       isPollDue = false
       let now = 0
       try {
-        // A failure here costs the usage line alone.
+        // A failure here costs the usage table alone.
         await takeUsage($).catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
         now = await $.clock.now()
         const windows = (await read($, usage)).windows
@@ -2055,19 +2055,32 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
     const { reviewers, developer, snapshots, error, isPaused, weekLimit, fiveHourLimit } = await read($, board)
-    // The shares of the windows at which the review pauses, on a line of their own under the usage
-    const limits = [
-      ...(fiveHourLimit === undefined ? [] : [`5h ${fiveHourLimit}%`]),
-      ...(weekLimit === undefined ? [] : [`week ${weekLimit}%`]),
-    ]
-    // A window that has reset since the reading shows as 0 percent, until a new reading.
-    const windows = (await read($, usage)).windows
-      .filter(one => WINDOWS[one.kind] !== undefined)
-      .sort((a, b) => Object.keys(WINDOWS).indexOf(a.kind) - Object.keys(WINDOWS).indexOf(b.kind))
-      .map(one => {
-        const hasReset = one.resetsAt !== undefined && one.resetsAt <= now
-        return `${WINDOWS[one.kind]} ${hasReset ? 0 : Math.round(one.percentUsed)}%`
-      })
+    // The plan's usage, a row per window that has a reading or a limit:
+    // the share used, 0% once the window has reset since the reading, until a new one;
+    // when it next resets, empty once it has reset; and the share at which the review pauses.
+    // A window with a limit but no reading shows only that share.
+    const readings = (await read($, usage)).windows
+    const limitOf: Record<string, number | undefined> = { five_hour: fiveHourLimit, seven_day: weekLimit }
+    const usageRows = Object.keys(WINDOWS).flatMap(kind => {
+      const one = readings.find(reading => reading.kind === kind)
+      const limit = limitOf[kind]
+      if (one === undefined && limit === undefined) return []
+      const hasReset = one?.resetsAt !== undefined && one.resetsAt <= now
+      return [
+        [
+          WINDOWS[kind] ?? kind,
+          one === undefined ? '' : `${hasReset ? 0 : Math.round(one.percentUsed)}%`,
+          one?.resetsAt === undefined || hasReset ? '' : shortDateTime(one.resetsAt, now),
+          limit === undefined ? '' : `${limit}%`,
+        ],
+      ]
+    })
+    // The window, a share such as 100%, a time such as 11-19 03:03, and a share such as 98%
+    const usageLines = linesOf(
+      [['window', 'used', 'resets', 'pause at'], ...usageRows],
+      [{ width: 5 }, { isNumber: true, width: 4 }, { width: 11 }, { isNumber: true, width: 4 }],
+    )
+    const hasUsage = usageRows.length > 0
     // The tokens of the whole review: the developer's since it began, and the review sessions'
     const total = [developer?.tokens, ...reviewers.map(one => one.tokens)].reduce<Tokens>(
       (sum, one) => ({ input: sum.input + (one?.input ?? 0), output: sum.output + (one?.output ?? 0) }),
@@ -2255,9 +2268,11 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text bold>AUTOREVIEW COCKPIT</Text>
         <Text> </Text>
-        {windows.length > 0 && <Text>Usage: {windows.join(', ')}</Text>}
-        {limits.length > 0 && <Text>Pause at: {limits.join(', ')}</Text>}
-        {(windows.length > 0 || limits.length > 0) && <Text> </Text>}
+        {hasUsage && <Text>{usageLines[0]}</Text>}
+        {hasUsage && <Text dimColor>{ruleOf(usageLines)}</Text>}
+        {hasUsage && usageLines.slice(1).map(line => <Text dimColor>{line}</Text>)}
+        {hasUsage && <Text> </Text>}
+        {hasUsage && <Text> </Text>}
         <Text>DEV AND REVIEWERS{isPaused ? ' (PAUSED)' : ''}</Text>
         <Text> </Text>
         {!hasSessions && <Text dimColor>none</Text>}
