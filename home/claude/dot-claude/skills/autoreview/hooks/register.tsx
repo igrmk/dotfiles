@@ -7,15 +7,14 @@ const PANE = 'reviewers'
 const TITLE = 'Autoreview Cockpit'
 // The width the pane opens at, as a dock may be as narrow as 24 columns, which would wrap its rows:
 // 2 columns past its longest row, 68 columns,
-// a row of the snapshots table, whose branch is cut to fit,
-// to 40 characters at most, with a repo of 4 and 2 review sessions,
+// a row of the snapshots table, whose branch is cut to fit, to 44 characters with a repo of 4,
 // or a row of the sessions table, 68 columns at most, with its label column's header of 4
 const COLUMNS = 70
 
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'reviewers', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-31',
+  shape: 'board-32',
 })
 const closed = atom({ plugin: 'reviewers', key: 'closed' } as const, false, { shape: 'closed-1' })
 const usage = atom({ plugin: 'reviewers', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
@@ -1889,9 +1888,6 @@ export const register: Register = on => {
                 ...(hasNewChanges !== undefined && { hasNewChanges }),
                 ...(hasNewChanges === undefined && where !== undefined && isChecking && { isChecking }),
               }),
-              labels: described
-                .filter(one => commit !== undefined && isSameCommit(one.facts.lastTask?.snapshots ?? [], commit))
-                .map(one => one.label),
             }
           }),
         )
@@ -2207,21 +2203,15 @@ export const register: Register = on => {
     // its repo, by the name of the repository's main worktree's folder,
     // and the branch of its worktree, or the name of its folder when it is detached,
     // or when its worktree is gone, the name of its folder and gone,
-    // its snapshot in the last task the fixing session sent, or unsent when no task has named one,
-    // the review sessions whose last task names that snapshot, by their labels,
+    // its snapshot in the newest task, or unsent when no task has named one,
     // and whether the work there has changed since: yes, which it has when no snapshot was sent,
     // or no, wait while the pane first works that out, error when git fails at it,
     // and nothing when the worktree is gone.
     // Its cells are cut to keep its rows within the pane:
-    // the labels to what leaves the repo and the branch the 4 and 6 characters of their headers,
     // the branch to the room left, and the repo too when the branch is down to 6 characters.
-    const labelsOf = (labels: string[]) => labels.join(labels.every(one => one.length === 1) ? '' : ' ')
-    // The room for the repo, the branch and the labels,
+    // The room for the repo and the branch,
     // left by the gaps and the `snapshot` and `behind` columns
-    const free = COLUMNS - 2 - (2 + 2 + 8 + 2 + 2 + 6)
-    const rwWidth = Math.min(free - 4 - 6, Math.max(2, ...snapshots.map(one => labelsOf(one.labels).length)))
-    // The room for the repo and the branch
-    const room = free - rwWidth
+    const room = COLUMNS - 2 - (2 + 2 + 8 + 2 + 6)
     const longest = Math.max(...snapshots.map(one => (one.repo ?? '').length))
     const repoWidth = Math.max(4, Math.min(longest, room - 6))
     const branchWidth = Math.max(6, room - repoWidth)
@@ -2232,12 +2222,11 @@ export const register: Register = on => {
     }
     const snapshotLines = linesOf(
       [
-        ['repo', 'branch', 'snapshot', 'rw', 'behind'],
+        ['repo', 'branch', 'snapshot', 'behind'],
         ...snapshots.map(one => [
           cut(one.repo ?? '', repoWidth),
           cut(one.isGone ? 'gone' : (one.branch ?? ''), branchWidth),
           one.commit?.slice(0, 8) ?? 'unsent',
-          cut(labelsOf(one.labels), rwWidth),
           one.isGone
             ? ''
             : one.commit === undefined || one.hasNewChanges === true
@@ -2249,7 +2238,7 @@ export const register: Register = on => {
                   : 'error',
         ]),
       ],
-      [{ width: 4 }, { width: 6 }, { width: 8 }, { width: rwWidth }, { width: 6 }],
+      [{ width: 4 }, { width: 6 }, { width: 8 }, { width: 6 }],
     )
     // A round's row is bold while busy, waiting or blocked, or on its task,
     // yellow when nudging, red when failed, and gray otherwise, as is every other row.
