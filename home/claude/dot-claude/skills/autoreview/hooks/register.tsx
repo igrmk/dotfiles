@@ -137,6 +137,8 @@ type Agent = {
   startedAt?: number
 }
 type Kind = NonNullable<Reviewer['task']>
+// How the pane and the nudges name a task
+const TASKS: Record<Kind, string> = { reviewing: 'reviewing fully', verifying: 'verifying' }
 // What a review session's transcript tells,
 // with how many new findings its last result gave each letter
 type Facts = Pick<
@@ -1911,7 +1913,7 @@ export const register: Register = on => {
           if (notice === undefined) continue
           told.set(id, notice)
           telling.add(id)
-          const doing = facts.task === undefined ? 'busy since its result' : `${facts.task.kind}`
+          const doing = facts.task === undefined ? 'busy since its result' : TASKS[facts.task.kind]
           const text =
             `${agent.name ?? label} has been ${doing}, with no write to its transcript ` +
             `or its subagents' for ${elapsed(now - quietSince)}: check on it, per the autoreview skill.`
@@ -2164,14 +2166,14 @@ export const register: Register = on => {
         ...reviewers.map(one => [
           one.label,
           String(one.rounds),
-          // How long one on its task has run, as "reviewing for 12m",
+          // How long one on its task has run, as "reviewing fully for 12m",
           // or a nudging one has been quiet, when a paused one was paused, as its task was taken,
           // or a finished one finished its last round, as "finished at 14:05",
           // and otherwise its state alone, a waiting one as blocked, as either waits on the user.
           one.quietSince !== undefined
             ? `nudging for ${elapsed(now - one.quietSince)}`
             : one.task !== undefined
-              ? `${one.task}${one.since === undefined ? '' : ` for ${elapsed(now - one.since)}`}`
+              ? `${TASKS[one.task]}${one.since === undefined ? '' : ` for ${elapsed(now - one.since)}`}`
               : one.status === 'busy'
                 ? 'busy'
                 : one.status === 'waiting'
