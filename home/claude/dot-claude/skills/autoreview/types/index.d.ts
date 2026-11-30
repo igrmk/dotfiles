@@ -84,7 +84,7 @@ export type Snapshot = {
   // The repository, by the name of its main worktree's folder,
   // and the branch checked out in the snapshot's worktree,
   // or the name of the worktree's folder when it is detached;
-  // both absent when that worktree is gone
+  // when that worktree is gone, its folder's name, as isGone says, and no branch
   repo?: string
   branch?: string
   // Absent when that task names no snapshot of the repository, or no such task is known
@@ -92,8 +92,12 @@ export type Snapshot = {
   // The labels of the review sessions whose last task names that snapshot, withdrawn or not
   labels: string[]
   // Whether a snapshot taken now in its worktree would hold another tree;
-  // absent when it is not known
+  // absent when it is not known, as while the pane first works it out, which isChecking says,
+  // or when git fails at it
   hasNewChanges?: boolean
+  isChecking?: boolean
+  // Whether its worktree is gone, which leaves its repo the name of the worktree's folder
+  isGone?: boolean
 }
 
 export type Board = {

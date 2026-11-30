@@ -16,7 +16,7 @@ const COLUMNS = 70
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'reviewers', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-29',
+  shape: 'board-30',
 })
 const closed = atom({ plugin: 'reviewers', key: 'closed' } as const, false, { shape: 'closed-1' })
 const usage = atom({ plugin: 'reviewers', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
@@ -706,10 +706,12 @@ export const register: Register = on => {
     // Past the cap of changed paths, it also starts once a period after a build that worked.
     // Per directory of the work, the key and the tree cached for it, whether a build runs,
     // when the last one ended and in which period,
-    // and whether a build is due once the wait ends and whether the last build was such a one
+    // and whether a build is due once the wait ends and whether the last build was such a one,
+    // and whether git failed on the last try, as against a first build still running
     type TreeCache = {
       key?: string
       tree?: string
+      hasFailed?: boolean
       isBuilding: boolean
       builtAt: number
       builtPeriod: number
@@ -735,7 +737,10 @@ export const register: Register = on => {
       }
       trees.set(dir, c)
       const status = await run([script, 'status'], { cwd: dir })
-      if (status === undefined) return undefined
+      if (status === undefined) {
+        c.hasFailed = true
+        return undefined
+      }
       const [top = '', , ...entries] = status.split('\0').filter(Boolean)
       const paths = entries.slice(0, MAX_STATS).map(entry => (/^.. /.test(entry) ? entry.slice(3) : entry))
       const stats = await Promise.all(
@@ -784,6 +789,7 @@ export const register: Register = on => {
           if (generation === builds) {
             c.key = key
             c.tree = built
+            c.hasFailed = built === undefined
           }
         } finally {
           c.builtAt = await $.clock.now().catch(() => now)
@@ -1832,11 +1838,20 @@ export const register: Register = on => {
             const path = commit === undefined ? undefined : pathOf(commit)
             const place = path === undefined && file.repos.length === 1 ? dir : line
             const where = (await exists(path)) ? path : (await exists(place)) ? place : undefined
+            // A worktree that is gone shows the name of its folder as its repo.
+            const gone = path ?? place
+            const hasNewChanges = commit === undefined ? undefined : await isDirty(commit, where, currentOf)
+            // Still checking while the tree a snapshot taken now would hold is first being built
+            const cache = where === undefined ? undefined : trees.get(where)
+            const isChecking = cache !== undefined && cache.tree === undefined && cache.hasFailed !== true
             return {
               ...(where !== undefined && (await worktreeAt(where))),
+              ...(where === undefined &&
+                gone !== undefined && { repo: gone.slice(gone.lastIndexOf('/') + 1), isGone: true }),
               ...(commit !== undefined && {
                 commit,
-                hasNewChanges: await isDirty(commit, where, currentOf),
+                ...(hasNewChanges !== undefined && { hasNewChanges }),
+                ...(hasNewChanges === undefined && where !== undefined && isChecking && { isChecking }),
               }),
               labels: described
                 .filter(one => commit !== undefined && isSameCommit(one.facts.lastTask?.snapshots ?? [], commit))
@@ -2142,10 +2157,12 @@ export const register: Register = on => {
     // as a checkout line of the review file names it:
     // its repo, by the name of the repository's main worktree's folder,
     // and the branch of its worktree, or the name of its folder when it is detached,
-    // or ? for each when its worktree is gone,
-    // its snapshot in the last task the fixing session sent,
+    // or when its worktree is gone, the name of its folder and gone,
+    // its snapshot in the last task the fixing session sent, or unsent when no task has named one,
     // the review sessions whose last task names that snapshot, by their labels,
-    // and whether the work there has changed since, or ? when that is not known.
+    // and whether the work there has changed since: yes, which it has when no snapshot was sent,
+    // or no, wait while the pane first works that out, error when git fails at it,
+    // and nothing when the worktree is gone.
     // Its cells are cut to keep its rows within the pane:
     // the labels to what leaves the repo and the branch the 4 and 6 characters of their headers,
     // the branch to the room left, and the repo too when the branch is down to 6 characters.
@@ -2156,7 +2173,7 @@ export const register: Register = on => {
     const rwWidth = Math.min(free - 4 - 6, Math.max(2, ...snapshots.map(one => labelsOf(one.labels).length)))
     // The room for the repo and the branch
     const room = free - rwWidth
-    const longest = Math.max(...snapshots.map(one => (one.repo ?? '?').length))
+    const longest = Math.max(...snapshots.map(one => (one.repo ?? '').length))
     const repoWidth = Math.max(4, Math.min(longest, room - 6))
     const branchWidth = Math.max(6, room - repoWidth)
     // By characters, as linesOf pads them, so that no cut splits a character of two UTF-16 units
@@ -2168,11 +2185,19 @@ export const register: Register = on => {
       [
         ['repo', 'branch', 'snapshot', 'rw', 'behind'],
         ...snapshots.map(one => [
-          cut(one.repo ?? '?', repoWidth),
-          cut(one.branch ?? '?', branchWidth),
-          one.commit?.slice(0, 8) ?? '?',
+          cut(one.repo ?? '', repoWidth),
+          cut(one.isGone ? 'gone' : (one.branch ?? ''), branchWidth),
+          one.commit?.slice(0, 8) ?? 'unsent',
           cut(labelsOf(one.labels), rwWidth),
-          one.hasNewChanges === undefined ? '?' : one.hasNewChanges ? 'yes' : 'no',
+          one.isGone
+            ? ''
+            : one.commit === undefined || one.hasNewChanges === true
+              ? 'yes'
+              : one.hasNewChanges === false
+                ? 'no'
+                : one.isChecking
+                  ? 'wait'
+                  : 'error',
         ]),
       ],
       [{ width: 4 }, { width: 6 }, { width: 8 }, { width: rwWidth }, { width: 6 }],
