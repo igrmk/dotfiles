@@ -5,11 +5,10 @@ import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } fro
 
 const PANE = 'reviewers'
 const TITLE = 'Autoreview Cockpit'
-// Leave 2 columns past the tables' longest row, 68 columns:
+// Leave 2 columns past the longest row, 68 columns:
 // a row of the snapshots table, whose branch is cut to fit,
 // to 40 characters at most, with a repo of 4 and 2 review sessions,
 // and a row of the sessions table, 68 columns at most, with its label column's header of 4,
-// and 1 past the usage line's longest, 69 columns, with every window and both limits at 100%,
 // since the narrowest dock, 24 columns, would wrap them
 const COLUMNS = 70
 
@@ -2056,7 +2055,7 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
     const { reviewers, developer, snapshots, error, isPaused, weekLimit, fiveHourLimit } = await read($, board)
-    // The shares of the windows at which the review pauses
+    // The shares of the windows at which the review pauses, on a line of their own under the usage
     const limits = [
       ...(fiveHourLimit === undefined ? [] : [`5h ${fiveHourLimit}%`]),
       ...(weekLimit === undefined ? [] : [`week ${weekLimit}%`]),
@@ -2256,12 +2255,9 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text bold>AUTOREVIEW COCKPIT</Text>
         <Text> </Text>
-        {windows.length > 0 && (
-          <Text>
-            Usage: {[...windows, ...(limits.length === 0 ? [] : [`pause at ${limits.join(' and ')}`])].join(', ')}
-          </Text>
-        )}
-        {windows.length > 0 && <Text> </Text>}
+        {windows.length > 0 && <Text>Usage: {windows.join(', ')}</Text>}
+        {limits.length > 0 && <Text>Pause at: {limits.join(', ')}</Text>}
+        {(windows.length > 0 || limits.length > 0) && <Text> </Text>}
         <Text>DEV AND REVIEWERS{isPaused ? ' (PAUSED)' : ''}</Text>
         <Text> </Text>
         {!hasSessions && <Text dimColor>none</Text>}
