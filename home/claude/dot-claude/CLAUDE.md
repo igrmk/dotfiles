@@ -37,6 +37,7 @@
 - Before guessing why another Claude session or a subagent behaves as it does, ask it,
   also when the user asks.
 - Answer each question sent mid-turn at the end of that turn's final message.
+- Say things as simply as possible.
 - Say the important thing first and only then why:
   an instruction before its reason, and a consequence before its cause.
 - If any question asked by or to the user is still unanswered,
