@@ -5,11 +5,11 @@ import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } fro
 
 const PANE = 'reviewers'
 const TITLE = 'Autoreview Cockpit'
-// Leave 2 columns past the longest row, 68 columns:
+// The width the pane opens at, as a dock may be as narrow as 24 columns, which would wrap its rows:
+// 2 columns past its longest row, 68 columns,
 // a row of the snapshots table, whose branch is cut to fit,
 // to 40 characters at most, with a repo of 4 and 2 review sessions,
-// and a row of the sessions table, 68 columns at most, with its label column's header of 4,
-// since the narrowest dock, 24 columns, would wrap them
+// or a row of the sessions table, 68 columns at most, with its label column's header of 4
 const COLUMNS = 70
 
 // Change a tag when its value's fields change:
@@ -87,7 +87,7 @@ const CHECKOUT = /^Check out what was reviewed\b.*?(?:\n.*?)??`cd ([^`]+?)(?: &&
 // and of its 5-hour usage at which the review pauses, per the autoreview skill
 const WEEK_LIMIT = /^The review pauses at (\d{1,3})% of the week's usage\.$/m
 const FIVE_HOUR_LIMIT = /^The review pauses at (\d{1,3})% of the 5-hour window's usage\.$/m
-// The line that says the user has the review paused, and the one the 5-hour limit's pause writes
+// The lines that say the review is paused, and the one of them the 5-hour limit's pause writes
 const PAUSED = /^Paused(?: at the 5-hour limit)?\.$/m
 const PAUSED_AT_FIVE_HOURS = /^Paused at the 5-hour limit\.$/m
 
@@ -169,15 +169,16 @@ type Spend = {
   spent: number[]
   reading: Record<string, { id: string; at: number; input: number; output: number; context: number }>
 }
+type Task = { snapshots: string[]; kind: Kind; at: number }
 // What the lines of a transcript read so far tell:
 // the tasks whose results have not come, less those withdrawn,
 // when the task before the current one ended, by its result or its withdrawal,
 // the results sent whose tool results have not come, by their tool uses' IDs,
 // the highest number its results gave each letter, the time of its last line,
-// the tokens of its responses, and the rest of the facts
-type Task = { snapshots: string[]; kind: Kind; at: number }
-// and the time at or before which it leaves lines out,
-// as those that a copy repeats of the session it was copied from
+// the tokens of its responses,
+// the time at or before which it leaves lines out,
+// as those that a copy repeats of the session it was copied from,
+// and the rest of the facts
 type Tally = Omit<Facts, 'task' | 'spent'> & {
   pending: Task[]
   freedAt: number
@@ -223,8 +224,8 @@ function isSameCommit(commits: string[], commit: string): boolean {
 // and return the input tokens that response was answered over, cache reads included.
 // Every line of a response repeats its usage,
 // so a response counts once, when the next one in its file starts.
-// Its usage is the last one of the line, past any a tool's input in it may hold,
-// and its time the line's last, as a string in it holds its quotes escaped.
+// A line's own usage and time come after its content, so take the last of each,
+// past any that a tool's input in it holds.
 function addSpend(spend: Spend, line: string, file = ''): number | undefined {
   if (!line.includes('"type":"assistant"')) return undefined
   const usage = line.slice(line.lastIndexOf('"usage":{'))
@@ -822,7 +823,7 @@ export const register: Register = on => {
 
     // What the review files tell, each cached until its size or time changes, with its path:
     // the sessions their headers name, the count of their findings by letter,
-    // whether the review is paused, by the user or at the 5-hour limit,
+    // whether the review is paused, and whether at the 5-hour limit,
     // the shares of the weekly and 5-hour usage at which it pauses,
     // and the directories of the reviewed repositories
     type Parsed = {
@@ -948,9 +949,9 @@ export const register: Register = on => {
       const [current, then] = await Promise.all([currentOf(where), treeOf(snapshot, where)])
       return current === undefined || then === undefined ? undefined : current !== then
     }
-    // A worktree's repository, by the name of its main worktree's folder,
-    // the name of its own folder, and its git folder,
-    // cached for good once found, as none of them changes
+    // For each worktree's path: its repository's name, the name of its own folder,
+    // and its git folder, cached for good once found, as none of them changes.
+    // A repository's name is the name of its main worktree's folder.
     const layouts = new Map<string, Promise<{ repo: string; folder: string; gitDir: string } | undefined>>()
     const layoutOf = (where: string) => {
       const known = layouts.get(where)
@@ -1217,8 +1218,8 @@ export const register: Register = on => {
     // a list that only gains files, as a session's subagents' does,
     // keeps what was read of the others.
     // Each file is read from the byte where the last read ended, the end of its last complete line,
-    // unless the entry it holds after listing is throttled,
-    // as a new entry, as when a file moved, never is.
+    // unless the entry it holds after listing is throttled;
+    // a new entry, as after a file moved, never is.
     const follow = async <S,>(
       cache: Map<string, Followed<S>>,
       sessionId: string,
@@ -1625,7 +1626,7 @@ export const register: Register = on => {
         // and for the session the conversation goes on in under a new ID,
         // so that a resume the user asks for holds
         // until the window starts anew or the share changes.
-        // While the user has the review paused,
+        // While the review is paused by the user or at the weekly limit, which waits for the user,
         // keep the window's notice as told without telling it,
         // so that the user's resume holds alike;
         // while it is paused at the 5-hour limit, tell the weekly limit all the same,
@@ -1666,7 +1667,8 @@ export const register: Register = on => {
           if (kind === 'five_hour' && file.isPausedAtFiveHours) {
             const told = await $.store.get(toldKey).catch(() => undefined)
             const resumeKey = `${kind}ResumeTold:${file.path}`
-            // An empty one is the notice of a pause that a raise resumed, forgotten
+            // Send no resume with no notice, as the window the pause began in is unknown,
+            // or with one a raise's resume emptied, as that resume went already
             if (typeof told !== 'string' || told === '') continue
             const [toldShare, toldHour] = told.split(':')
             const isNewWindow = hasReset || hourOf(window) !== toldHour
@@ -1833,13 +1835,13 @@ export const register: Register = on => {
         }
 
         // The review's repositories, each as a checkout line of the review file names it,
-        // with its snapshot in the newest task:
+        // with its snapshot in the newest of these tasks:
         // the last one this session's transcript shows it sending,
-        // or the newest a review session got,
+        // and the newest each review session got,
         // as a launch or a resume may pass its prompt from a file,
         // which that transcript does not show,
-        // and this session may have gone on under a new ID, whose transcript holds no task yet:
-        // the snapshot whose path is the line's directory,
+        // and this session may have gone on under a new ID, whose transcript holds no task yet.
+        // That is the task's snapshot whose path is the line's directory,
         // else the one in the line's place when the task names one per line.
         // With no checkout line, each snapshot of that task is a row of its own.
         const sent = [self.lastTask, ...described.map(one => one.facts.lastTask)]
@@ -2096,7 +2098,7 @@ export const register: Register = on => {
     // The first gives each session as a whole, the developer, the fixing session, first:
     // its model and effort, when it started, the findings that carry its letter,
     // how long all its rounds took, each from when its clock started to its result,
-    // so with any time the session spent stuck or idle with its task out,
+    // so counting any time it spent stuck or idle with its task out,
     // the tokens it and its subagents used, input and output, and how full its context window is,
     // and for the developer, the time its turns took and its tokens from when the review began.
     const sessionLines = linesOf(
@@ -2166,10 +2168,10 @@ export const register: Register = on => {
         ...reviewers.map(one => [
           one.label,
           String(one.rounds),
-          // How long one on its task has run, as "reviewing fully for 12m",
-          // or a nudging one has been quiet, when a paused one was paused, as its task was taken,
-          // or a finished one finished its last round, as "finished at 14:05",
-          // and otherwise its state alone, a waiting one as blocked, as either waits on the user.
+          // The state and its time: how long it has been on its task, as "reviewing fully for 12m",
+          // or quiet, as "nudging for 15m"; when a pause took its task, as "paused at 19:02";
+          // when it finished its last round, as "finished at 14:05"; else the state alone,
+          // with waiting shown as blocked, as both wait on the user.
           one.quietSince !== undefined
             ? `nudging for ${elapsed(now - one.quietSince)}`
             : one.task !== undefined
@@ -2215,7 +2217,7 @@ export const register: Register = on => {
     // the branch to the room left, and the repo too when the branch is down to 6 characters.
     const labelsOf = (labels: string[]) => labels.join(labels.every(one => one.length === 1) ? '' : ' ')
     // The room for the repo, the branch and the labels,
-    // left by the gaps, the snapshot and behind
+    // left by the gaps and the `snapshot` and `behind` columns
     const free = COLUMNS - 2 - (2 + 2 + 8 + 2 + 2 + 6)
     const rwWidth = Math.min(free - 4 - 6, Math.max(2, ...snapshots.map(one => labelsOf(one.labels).length)))
     // The room for the repo and the branch
@@ -2263,7 +2265,7 @@ export const register: Register = on => {
       } as const
     }
     const hasRows = reviewers.length > 0
-    // The header and the totals, and a row of a session's at least
+    // At least one session's row, besides the header and the totals
     const hasSessions = sessionLines.length > 2
 
     return (
@@ -2284,7 +2286,7 @@ export const register: Register = on => {
           sessionLines.slice(1, -1).map((line, i) => {
             // A review session running at another effort than it was launched with,
             // as when its job lost it,
-            // shows in yellow, as the autoreview skill puts its flags back on its next resume.
+            // shows in yellow until its next resume puts its flags back.
             const one = reviewers[i - (developer === undefined ? 0 : 1)]
             const isOff =
               one?.launchEffort !== undefined && one.effort !== undefined && one.effort !== one.launchEffort

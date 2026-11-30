@@ -36,7 +36,7 @@ export type Reviewer = {
   // How long its last round took, in milliseconds:
   // from when its clock started, as the pane shows it while it is busy, to its result
   lastRoundMs?: number
-  // How long all its rounds took, in milliseconds, the sum of each one's as the last one's is taken
+  // How long all its rounds took, in milliseconds, each from when its clock started to its result
   totalMs?: number
   // The tokens it and its subagents used, all told,
   // and in its round under way, else in its last one, from when its clock started to its result
@@ -106,7 +106,7 @@ export type Board = {
   reviewers: Reviewer[]
   developer?: Developer
   snapshots: Snapshot[]
-  // Whether the review file says the user has the review paused, or a 5-hour limit has
+  // Whether the review file says the review is paused
   isPaused?: boolean
   // The shares of the plan's weekly and 5-hour usage at which the review pauses, in percent,
   // as the review file gives them
