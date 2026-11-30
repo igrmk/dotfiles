@@ -149,11 +149,12 @@ Check out what was reviewed with `cd <absolute repo path> && <command>`.
 
 Resume `<session name>`: `cd <directory Claude started in> && claude -r <session ID>`
 
-Attach `<review session name>`, session `<session ID>`, from `<directory>`: `claude attach <job ID>`
+Attach `<review session name>`, session `<session ID>`, from `<directory>`, started `<yyyy-mm-dd hh:mm>`: `claude attach <job ID>`
 ```
 
 The Attach line goes only in a fixing session's file, one per review session,
 with the session ID that the `autoreview` skill names,
 the directory the review session was started in, from which a resume of it runs,
+when it started, in local time, which the line keeps when another session ID takes its place,
 and as the job ID the session ID's first 8 characters,
 which `claude attach` takes even where another job's name holds the review session's.

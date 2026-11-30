@@ -256,9 +256,11 @@ and a reply that ends asking something shows you as blocked.
 ```
 
 Then add the review session to the review file, per the `review-file` skill,
-with an Attach line naming its worktree as the directory it was started in, and its session ID:
+with an Attach line naming its worktree as the directory it was started in, its session ID,
 the `sessionId` that `claude agents --json --all` lists for the job ID the launch printed,
-as in `backgrounded · <job ID> · <name>`, which is that ID's first 8 characters.
+as in `backgrounded · <job ID> · <name>`, which is that ID's first 8 characters,
+and when it started, the time of the launch,
+which the `reviewers` plugin shows, as a copy's transcript holds none of the history before it.
 
 Create the file when this session has none, in the default place, where the plugin finds it,
 with a line in its header that says where the review sessions' range starts,
@@ -305,7 +307,10 @@ since a resume finds the session by its ID from any directory and runs it in the
 A flag on a session that ran in the background starts a copy,
 which keeps its history but takes its name only from `-n`:
 use the copy from then on,
-with an Attach line naming the session ID of the job the resume printed and its worktree.
+with an Attach line naming the session ID of the job the resume printed and its worktree,
+and keeping when the session started, as the Attach line it replaces gives it,
+else when it got its first task, as its transcript holds it,
+while the plugin carries the rounds, time and tokens of the session before into the copy's.
 One that ran interactively resumes in place instead, under its own session ID,
 which that job names all the same.
 

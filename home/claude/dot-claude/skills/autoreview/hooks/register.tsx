@@ -73,9 +73,10 @@ const NAME = new RegExp(`${INFIX}[a-z]$`)
 
 // The review file's lines that name sessions, in its header, per the review-file skill:
 // the resume line of its fixing session and an Attach line per review session,
-// which may break the line before "session" or "from", the directory it was started in
+// which may break the line before "session", "from", the directory it was started in,
+// or "started", when it started, in local time, as `2026-11-24 13:47`
 const RESUME = /claude -r ([0-9a-f-]{36})/g
-const ATTACH = /^Attach `([^`]+)`(?:,\s+session `([0-9a-f-]+)`)?(?:,\s+from `[^`]*`)?:/gm
+const ATTACH = /^Attach `([^`]+)`(?:,\s+session `([0-9a-f-]+)`)?(?:,\s+from `[^`]*`)?(?:,\s+started `([^`]+)`)?:/gm
 // The review file's findings, by the letter of their numbers, which is their review session's
 const HEADING = /^### ([A-Z])\d+\./gm
 // A checkout line of the review file's header, one per repository, with the directory it enters,
@@ -813,7 +814,7 @@ export const register: Register = on => {
       size: number
       mtimeMs: number
       ids: string[]
-      attached: { name: string; sessionId?: string }[]
+      attached: { name: string; sessionId?: string; startedAt?: number }[]
       findings: Record<string, number>
       isPaused: boolean
       isPausedAtFiveHours: boolean
@@ -1048,7 +1049,10 @@ export const register: Register = on => {
             size: entry.size,
             mtimeMs: entry.mtimeMs,
             ids: [...header.matchAll(RESUME)].map(([, one = '']) => one),
-            attached: [...header.matchAll(ATTACH)].map(([, name = '', sessionId]) => ({ name, sessionId })),
+            attached: [...header.matchAll(ATTACH)].map(([, name = '', sessionId, started]) => {
+              const startedAt = started === undefined ? Number.NaN : Date.parse(started.replace(' ', 'T'))
+              return { name, sessionId, ...(Number.isFinite(startedAt) && { startedAt }) }
+            }),
             findings,
             // As the autoreview skill writes it while the review is paused
             isPaused: PAUSED.test(header),
@@ -1642,7 +1646,7 @@ export const register: Register = on => {
             const agent = pick(one)
             const label = NAME.test(one.name) ? one.name.slice(-1).toUpperCase() : one.name
             const before = last.reviewers.find(row => row.label === label)
-            return { label, agent, status: statusOf(agent), before }
+            return { label, agent, status: statusOf(agent), before, attachedStart: one.startedAt }
           })
           .sort((a, b) => a.label.localeCompare(b.label))
 
@@ -1690,7 +1694,7 @@ export const register: Register = on => {
             modelId === self.model &&
             ownContext.window > 0 && { percent: Math.round((100 * tokens) / ownContext.window) }),
         })
-        const reviewers = described.map(({ label, agent, status, facts, quietSince }): Reviewer => {
+        const reviewers = described.map(({ label, agent, status, facts, quietSince, attachedStart }): Reviewer => {
           const { task, lastFound, lastTask, spent, context, modelId, withdrawnAt, ...about } = facts
           // The tokens of its round under way, from when its clock started, else of its last one
           const round =
@@ -1711,12 +1715,63 @@ export const register: Register = on => {
             findings: file.findings[label.slice(-1).toUpperCase()] ?? 0,
             ...(lastFound !== undefined && { lastFound: lastFound[label.slice(-1).toUpperCase()] ?? 0 }),
             ...about,
-            startedAt: about.startedAt ?? agent.startedAt,
+            // As its Attach line gives it, which a copy of the session keeps,
+            // else its first task this transcript holds, else when its session started
+            startedAt: attachedStart ?? about.startedAt ?? agent.startedAt,
             tokens: tokensIn(spent),
             ...(round !== undefined && { roundTokens: round }),
             ...(context !== undefined && { context: contextOf(context, modelId) }),
           }
         })
+        // Add to each review session's rounds, time and tokens
+        // those of the sessions it ran as before,
+        // as a resume with flags starts a copy under a new ID, whose transcript holds none of them:
+        // the store keeps, by the review file and the label,
+        // the ID last seen, the totals seen under it, and those of the IDs before it,
+        // which take the last seen totals in once the ID changes.
+        type Totals = { rounds: number; totalMs: number; input: number; output: number }
+        const isTotals = (value: unknown): value is Totals =>
+          typeof value === 'object' &&
+          value !== null &&
+          ['rounds', 'totalMs', 'input', 'output'].every(
+            key => typeof (value as Record<string, unknown>)[key] === 'number',
+          )
+        const plus = (a: Totals, b: Totals): Totals => ({
+          rounds: a.rounds + b.rounds,
+          totalMs: a.totalMs + b.totalMs,
+          input: a.input + b.input,
+          output: a.output + b.output,
+        })
+        const none: Totals = { rounds: 0, totalMs: 0, input: 0, output: 0 }
+        for (const [i, row] of reviewers.entries()) {
+          const id = described[i]?.agent.sessionId
+          if (id === undefined) continue
+          const own: Totals = {
+            rounds: row.rounds,
+            totalMs: row.totalMs ?? 0,
+            input: row.tokens?.input ?? 0,
+            output: row.tokens?.output ?? 0,
+          }
+          const key = `carried:${file.path}:${row.label}`
+          const kept = (await $.store.get(key).catch(() => undefined)) as
+            | { id?: unknown; own?: unknown; before?: unknown }
+            | undefined
+          const keptBefore = isTotals(kept?.before) ? kept.before : none
+          const before =
+            typeof kept?.id !== 'string' || kept.id === id
+              ? keptBefore
+              : plus(keptBefore, isTotals(kept.own) ? kept.own : none)
+          const keeping = { id, own, before }
+          if (JSON.stringify(keeping) !== JSON.stringify(kept)) await $.store.set(key, keeping).catch(() => undefined)
+          if (before.rounds === 0 && before.totalMs === 0 && before.input === 0 && before.output === 0) continue
+          const all = plus(before, own)
+          reviewers[i] = {
+            ...row,
+            rounds: all.rounds,
+            totalMs: all.totalMs,
+            tokens: { input: all.input, output: all.output },
+          }
+        }
         // This session as the developer, with the time its turns took and the tokens it spent
         // since the review began, when its first review session got its first task, or started
         const reviewStart = Math.min(...reviewers.map(one => one.startedAt ?? Infinity))
