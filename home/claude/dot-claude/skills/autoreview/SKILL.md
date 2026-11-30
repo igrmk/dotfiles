@@ -19,6 +19,7 @@ Whenever a message to a review session needs an answer,
 ask in it for the answer with `SendMessage`, since its rules cover only a task's result,
 and not to open the answer with a line that names this skill and a snapshot commit,
 which the `reviewers` plugin takes for the task's result.
+Don't guess why a review session does something: ask it, even when the user asks you why.
 To withdraw a task, as when the user pauses the review,
 send each review session that has it a message whose first line is "Withdraw snapshot <commit>.",
 or for several repositories "Withdraw snapshots <commit>, <commit>.",
