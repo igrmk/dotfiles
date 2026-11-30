@@ -83,6 +83,15 @@ When that directory is the review session's worktree and is gone,
 create the worktree again first, at the snapshot of the task due, or of the one withdrawn,
 with `git worktree prune`, as git keeps a deleted worktree registered,
 then with the launch command's `git worktree add`.
+A resume wakes the session with the options its job keeps,
+the `respawnFlags` of `~/.claude/jobs/<job ID>/state.json`, which a job may have lost,
+leaving the session without its name, effort, settings or rules.
+So when they lack any of the launch's, such as `-n` or `--effort`, or the file is gone,
+resume it instead as an adopted session is resumed, per Older and adopted review sessions,
+with the effort and the model its Attach line gives,
+and use the copy that starts, giving its Attach line the copy's session ID and keeping the rest.
+Give that copy the rules in every task, below the task's opening line,
+as a resume takes no `--append-system-prompt`.
 
 ## Verbs
 
@@ -259,8 +268,9 @@ Then add the review session to the review file, per the `review-file` skill,
 with an Attach line naming its worktree as the directory it was started in, its session ID,
 the `sessionId` that `claude agents --json --all` lists for the job ID the launch printed,
 as in `backgrounded · <job ID> · <name>`, which is that ID's first 8 characters,
-and when it started, the time of the launch,
-which the `reviewers` plugin shows, as a copy's transcript holds none of the history before it.
+when it started, the time of the launch,
+which the `reviewers` plugin shows, as a copy's transcript holds only part of the history before it,
+and the level and the model it was launched with, by which a lost flag is put back.
 
 Create the file when this session has none, in the default place, where the plugin finds it,
 with a line in its header that says where the review sessions' range starts,
@@ -309,8 +319,9 @@ which keeps its history but takes its name only from `-n`:
 use the copy from then on,
 with an Attach line naming the session ID of the job the resume printed and its worktree,
 and keeping when the session started, as the Attach line it replaces gives it,
-else when it got its first task, as its transcript holds it,
-while the plugin carries the rounds, time and tokens of the session before into the copy's.
+else when it got its first task, as its transcript holds it, and the level and the model it runs at,
+while the plugin follows the copy back through the sessions it was copied from,
+whose rounds, time and tokens it adds to the copy's.
 One that ran interactively resumes in place instead, under its own session ID,
 which that job names all the same.
 

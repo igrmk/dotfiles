@@ -44,6 +44,8 @@ export type Reviewer = {
   roundTokens?: Tokens
   // How full its context window is, as its last response reported it
   context?: Context
+  // The level it was launched with, as its Attach line gives it
+  launchEffort?: string
   // When a pause of the review took its task, in milliseconds since the epoch,
   // while the review stays paused and it is idle with no task out
   pausedAt?: number

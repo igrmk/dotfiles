@@ -16,7 +16,7 @@ const COLUMNS = 70
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'reviewers', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-30',
+  shape: 'board-31',
 })
 const closed = atom({ plugin: 'reviewers', key: 'closed' } as const, false, { shape: 'closed-1' })
 const usage = atom({ plugin: 'reviewers', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
@@ -74,9 +74,11 @@ const NAME = new RegExp(`${INFIX}[a-z]$`)
 // The review file's lines that name sessions, in its header, per the review-file skill:
 // the resume line of its fixing session and an Attach line per review session,
 // which may break the line before "session", "from", the directory it was started in,
-// or "started", when it started, in local time, as `2026-11-24 13:47`
+// "started", when it started, in local time, as `2026-11-24 13:47`,
+// "effort", the level it was launched with, or "model"
 const RESUME = /claude -r ([0-9a-f-]{36})/g
-const ATTACH = /^Attach `([^`]+)`(?:,\s+session `([0-9a-f-]+)`)?(?:,\s+from `[^`]*`)?(?:,\s+started `([^`]+)`)?:/gm
+const ATTACH =
+  /^Attach `([^`]+)`(?:,\s+session `([0-9a-f-]+)`)?(?:,\s+from `[^`]*`)?(?:,\s+started `([^`]+)`)?(?:,\s+effort `([a-z]+)`)?(?:,\s+model `[^`]*`)?:/gm
 // The review file's findings, by the letter of their numbers, which is their review session's
 const HEADING = /^### ([A-Z])\d+\./gm
 // A checkout line of the review file's header, one per repository, with the directory it enters,
@@ -173,6 +175,8 @@ type Spend = {
 // the highest number its results gave each letter, the time of its last line,
 // the tokens of its responses, and the rest of the facts
 type Task = { snapshots: string[]; kind: Kind; at: number }
+// and the time at or before which it leaves lines out,
+// as those that a copy repeats of the session it was copied from
 type Tally = Omit<Facts, 'task' | 'spent'> & {
   pending: Task[]
   freedAt: number
@@ -180,6 +184,7 @@ type Tally = Omit<Facts, 'task' | 'spent'> & {
   highest: Record<string, number>
   lastWriteAt?: number
   spend: Spend
+  cutoff?: number
 }
 type Part = {
   type?: string
@@ -299,6 +304,7 @@ function tally(sum: Tally, lines: string[]): void {
     // The time of the session's last line,
     // less one the engine queued for it, as a message on its way
     const [, stamp] = line.startsWith(QUEUED) ? [] : (line.match(TIMESTAMP) ?? [])
+    if (stamp !== undefined && sum.cutoff !== undefined && (Date.parse(stamp) || 0) <= sum.cutoff) continue
     if (stamp !== undefined) sum.lastWriteAt = Math.max(sum.lastWriteAt ?? 0, Date.parse(stamp) || 0)
     const context = addSpend(sum.spend, line)
     if (context !== undefined && !line.includes('"isSidechain":true')) sum.context = context
@@ -408,7 +414,10 @@ function tally(sum: Tally, lines: string[]): void {
 // Return the facts a tally tells, with its oldest task,
 // timed from when it arrived or the task before it ended, whichever is later,
 // and the times and tokens of its responses and of those its subagents' lines told.
-function factsOf({ pending, freedAt, sends, highest, lastWriteAt, spend, ...facts }: Tally, subagents: Spend): Facts {
+function factsOf(
+  { pending, freedAt, sends, highest, lastWriteAt, spend, cutoff, ...facts }: Tally,
+  subagents: Spend,
+): Facts {
   const oldest = pending[0]
   return {
     ...facts,
@@ -820,7 +829,7 @@ export const register: Register = on => {
       size: number
       mtimeMs: number
       ids: string[]
-      attached: { name: string; sessionId?: string; startedAt?: number }[]
+      attached: { name: string; sessionId?: string; startedAt?: number; effort?: string }[]
       findings: Record<string, number>
       isPaused: boolean
       isPausedAtFiveHours: boolean
@@ -1055,9 +1064,14 @@ export const register: Register = on => {
             size: entry.size,
             mtimeMs: entry.mtimeMs,
             ids: [...header.matchAll(RESUME)].map(([, one = '']) => one),
-            attached: [...header.matchAll(ATTACH)].map(([, name = '', sessionId, started]) => {
+            attached: [...header.matchAll(ATTACH)].map(([, name = '', sessionId, started, effort]) => {
               const startedAt = started === undefined ? Number.NaN : Date.parse(started.replace(' ', 'T'))
-              return { name, sessionId, ...(Number.isFinite(startedAt) && { startedAt }) }
+              return {
+                name,
+                sessionId,
+                ...(Number.isFinite(startedAt) && { startedAt }),
+                ...(effort !== undefined && { effort }),
+              }
             }),
             findings,
             // As the autoreview skill writes it while the review is paused
@@ -1309,24 +1323,78 @@ export const register: Register = on => {
     // since a busy session writes to its transcript between most polls.
     const transcripts = new Map<string, Followed<Tally>>()
     const subagentSpends = new Map<string, Followed<Spend>>()
-    const tallyReader: Reader<Tally> = {
-      init: () => ({
-        pending: [],
-        freedAt: 0,
-        rounds: 0,
-        sends: [],
-        highest: {},
-        spend: { spent: [], reading: {} },
-      }),
-      copy: sum => ({ ...sum, pending: [...sum.pending], sends: [...sum.sends], spend: copySpend(sum.spend) }),
+    const copyTally = (sum: Tally): Tally => ({
+      ...sum,
+      pending: [...sum.pending],
+      sends: [...sum.sends],
+      spend: copySpend(sum.spend),
+    })
+    // A tally that starts empty, or for a copy, from its origin's,
+    // whose tasks, withdrawals, results and finding numbers carry on, less its tokens,
+    // with the cutoff at the origin's last line
+    const tallyReaderFrom = (origin: Tally | undefined): Reader<Tally> => ({
+      init: () =>
+        origin === undefined
+          ? { pending: [], freedAt: 0, rounds: 0, sends: [], highest: {}, spend: { spent: [], reading: {} } }
+          : {
+              ...copyTally(origin),
+              spend: { spent: [], reading: {} },
+              ...(origin.lastWriteAt !== undefined && { cutoff: origin.lastWriteAt }),
+            },
+      copy: copyTally,
       add: tally,
+    })
+    // The session a copy was copied from, as a resume with flags makes one under a new ID:
+    // the first other session ID that the attachments of its transcript's first lines name,
+    // cached for good once its transcript is found, as it never changes
+    const origins = new Map<string, string | undefined>()
+    const originOf = async (sessionId: string): Promise<string | undefined> => {
+      if (origins.has(sessionId)) return origins.get(sessionId)
+      const script =
+        'f=$(ls -tr "$HOME"/.claude/projects/*/"$1".jsonl 2>/dev/null | head -n 1) && [ -n "$f" ] && ' +
+        '{ head -n 60 "$f" | grep -o \'"session_id":"[0-9a-f-]*"\' || true; }'
+      const found = await run(['sh', '-c', script, 'sh', sessionId])
+      if (found === undefined) return undefined
+      const origin = (found.match(/[0-9a-f-]{36}/g) ?? []).find(one => one !== sessionId)
+      origins.set(sessionId, origin)
+      return origin
     }
+    // What a review session's transcripts tell, its subagents' included,
+    // of every session it ran as, the first first:
+    // those it was copied from, as far back as their transcripts go, then this one.
+    // A copy repeats the lines of the session it was copied from past that one's last compaction,
+    // so each session goes on from the tally of the one before it,
+    // whose tasks, withdrawals, results and finding numbers carry on,
+    // reading only its lines past that one's last, and adds its tokens to that one's;
+    // it is read anew should that time change, as once its origin turns up.
+    // An earlier session no longer changes, so it is read once and then only stat'ed.
     const describe = async (agent: Agent, now: number, hasStatusChanged: boolean): Promise<Facts> => {
       const sessionId = agent.sessionId ?? ''
       const isThrottled = (entry: { readAt: number }) => !hasStatusChanged && now - entry.readAt < FACTS_MS
-      const own = await follow(transcripts, sessionId, OWN, true, tallyReader, now, isThrottled)
-      const subagents = await follow(subagentSpends, sessionId, SUBAGENTS, false, spendReader, now, isThrottled)
-      const facts = factsOf(own.sum, subagents.sum)
+      const chain = [sessionId]
+      for (let step = 0; step < MAX_SUCCESSORS; step += 1) {
+        const origin = await originOf(chain[0] ?? '')
+        if (origin === undefined || chain.includes(origin)) break
+        chain.unshift(origin)
+      }
+      // Each session's tally goes on from the one before it, and its tokens add to theirs.
+      let origin: Tally | undefined
+      let own: Followed<Tally> | undefined
+      let subagents: Followed<Spend> | undefined
+      const spent: number[] = []
+      for (const id of chain) {
+        const cutoff = origin?.lastWriteAt
+        if (transcripts.get(id)?.sum.cutoff !== cutoff) transcripts.delete(id)
+        own = await follow(transcripts, id, OWN, id === sessionId, tallyReaderFrom(origin), now, isThrottled)
+        subagents = await follow(subagentSpends, id, SUBAGENTS, false, spendReader, now, isThrottled)
+        spent.push(...spentOf(own.sum.spend), ...spentOf(subagents.sum))
+        // A session with no transcript left, as one deleted, passes the one before it on.
+        if (own.paths.length > 0) origin = own.sum
+      }
+      const facts: Facts = {
+        ...factsOf(origin ?? tallyReaderFrom(undefined).init(), { spent: [], reading: {} }),
+        spent,
+      }
       // A background session that has not run yet has only the flags its job was started with.
       if ((facts.model === undefined || facts.effort === undefined) && agent.id !== undefined) {
         try {
@@ -1652,7 +1720,14 @@ export const register: Register = on => {
             const agent = pick(one)
             const label = NAME.test(one.name) ? one.name.slice(-1).toUpperCase() : one.name
             const before = last.reviewers.find(row => row.label === label)
-            return { label, agent, status: statusOf(agent), before, attachedStart: one.startedAt }
+            return {
+              label,
+              agent,
+              status: statusOf(agent),
+              before,
+              attachedStart: one.startedAt,
+              launchEffort: one.effort,
+            }
           })
           .sort((a, b) => a.label.localeCompare(b.label))
 
@@ -1700,84 +1775,42 @@ export const register: Register = on => {
             modelId === self.model &&
             ownContext.window > 0 && { percent: Math.round((100 * tokens) / ownContext.window) }),
         })
-        const reviewers = described.map(({ label, agent, status, facts, quietSince, attachedStart }): Reviewer => {
-          const { task, lastFound, lastTask, spent, context, modelId, withdrawnAt, ...about } = facts
-          // The tokens of its round under way, from when its clock started, else of its last one
-          const round =
-            task !== undefined
-              ? tokensIn(spent, task.since)
-              : about.lastRoundAt !== undefined && about.lastRoundMs !== undefined
-                ? tokensIn(spent, about.lastRoundAt - about.lastRoundMs, about.lastRoundAt)
-                : undefined
-          return {
-            label,
-            status,
-            // On its task while busy, or idle with it out, as while its own background run does it,
-            // and on its status alone otherwise, even with a task out
-            ...((status === 'busy' || status === 'idle') && task && { task: task.kind, since: task.since }),
-            ...(quietSince !== undefined && { quietSince }),
-            // Paused while the review is paused and the pause took its task
-            ...(file.isPaused && status === 'idle' && !task && withdrawnAt !== undefined && { pausedAt: withdrawnAt }),
-            findings: file.findings[label.slice(-1).toUpperCase()] ?? 0,
-            ...(lastFound !== undefined && { lastFound: lastFound[label.slice(-1).toUpperCase()] ?? 0 }),
-            ...about,
-            // As its Attach line gives it, which a copy of the session keeps,
-            // else its first task this transcript holds, else when its session started
-            startedAt: attachedStart ?? about.startedAt ?? agent.startedAt,
-            tokens: tokensIn(spent),
-            ...(round !== undefined && { roundTokens: round }),
-            ...(context !== undefined && { context: contextOf(context, modelId) }),
-          }
-        })
-        // Add to each review session's rounds, time and tokens
-        // those of the sessions it ran as before,
-        // as a resume with flags starts a copy under a new ID, whose transcript holds none of them:
-        // the store keeps, by the review file and the label,
-        // the ID last seen, the totals seen under it, and those of the IDs before it,
-        // which take the last seen totals in once the ID changes.
-        type Totals = { rounds: number; totalMs: number; input: number; output: number }
-        const isTotals = (value: unknown): value is Totals =>
-          typeof value === 'object' &&
-          value !== null &&
-          ['rounds', 'totalMs', 'input', 'output'].every(
-            key => typeof (value as Record<string, unknown>)[key] === 'number',
-          )
-        const plus = (a: Totals, b: Totals): Totals => ({
-          rounds: a.rounds + b.rounds,
-          totalMs: a.totalMs + b.totalMs,
-          input: a.input + b.input,
-          output: a.output + b.output,
-        })
-        const none: Totals = { rounds: 0, totalMs: 0, input: 0, output: 0 }
-        for (const [i, row] of reviewers.entries()) {
-          const id = described[i]?.agent.sessionId
-          if (id === undefined) continue
-          const own: Totals = {
-            rounds: row.rounds,
-            totalMs: row.totalMs ?? 0,
-            input: row.tokens?.input ?? 0,
-            output: row.tokens?.output ?? 0,
-          }
-          const key = `carried:${file.path}:${row.label}`
-          const kept = (await $.store.get(key).catch(() => undefined)) as
-            | { id?: unknown; own?: unknown; before?: unknown }
-            | undefined
-          const keptBefore = isTotals(kept?.before) ? kept.before : none
-          const before =
-            typeof kept?.id !== 'string' || kept.id === id
-              ? keptBefore
-              : plus(keptBefore, isTotals(kept.own) ? kept.own : none)
-          const keeping = { id, own, before }
-          if (JSON.stringify(keeping) !== JSON.stringify(kept)) await $.store.set(key, keeping).catch(() => undefined)
-          if (before.rounds === 0 && before.totalMs === 0 && before.input === 0 && before.output === 0) continue
-          const all = plus(before, own)
-          reviewers[i] = {
-            ...row,
-            rounds: all.rounds,
-            totalMs: all.totalMs,
-            tokens: { input: all.input, output: all.output },
-          }
-        }
+        const reviewers = described.map(
+          ({ label, agent, status, facts, quietSince, attachedStart, launchEffort }): Reviewer => {
+            const { task, lastFound, lastTask, spent, context, modelId, withdrawnAt, ...about } = facts
+            // The tokens of its round under way, from when its clock started, else of its last one
+            const round =
+              task !== undefined
+                ? tokensIn(spent, task.since)
+                : about.lastRoundAt !== undefined && about.lastRoundMs !== undefined
+                  ? tokensIn(spent, about.lastRoundAt - about.lastRoundMs, about.lastRoundAt)
+                  : undefined
+            return {
+              label,
+              status,
+              // On its task while busy, or idle with it out,
+              // as while its own background run does it,
+              // and on its status alone otherwise, even with a task out
+              ...((status === 'busy' || status === 'idle') && task && { task: task.kind, since: task.since }),
+              ...(quietSince !== undefined && { quietSince }),
+              // Paused while the review is paused and the pause took its task
+              ...(file.isPaused &&
+                status === 'idle' &&
+                !task &&
+                withdrawnAt !== undefined && { pausedAt: withdrawnAt }),
+              findings: file.findings[label.slice(-1).toUpperCase()] ?? 0,
+              ...(lastFound !== undefined && { lastFound: lastFound[label.slice(-1).toUpperCase()] ?? 0 }),
+              ...about,
+              // As its Attach line gives it, which a copy of the session keeps,
+              // else its first task this transcript holds, else when its session started
+              startedAt: attachedStart ?? about.startedAt ?? agent.startedAt,
+              ...(launchEffort !== undefined && { launchEffort }),
+              tokens: tokensIn(spent),
+              ...(round !== undefined && { roundTokens: round }),
+              ...(context !== undefined && { context: contextOf(context, modelId) }),
+            }
+          },
+        )
         // This session as the developer, with the time its turns took and the tokens it spent
         // since the review began, when its first review session got its first task, or started
         const reviewStart = Math.min(...reviewers.map(one => one.startedAt ?? Infinity))
@@ -2234,7 +2267,16 @@ export const register: Register = on => {
         {!hasSessions && <Text dimColor>none</Text>}
         {hasSessions && <Text>{sessionLines[0]}</Text>}
         {hasSessions && <Text dimColor>{ruleOf(sessionLines)}</Text>}
-        {hasSessions && sessionLines.slice(1, -1).map(line => <Text dimColor>{line}</Text>)}
+        {hasSessions &&
+          sessionLines.slice(1, -1).map((line, i) => {
+            // A review session running at another effort than it was launched with,
+            // as when its job lost it,
+            // shows in yellow, as the autoreview skill puts its flags back on its next resume.
+            const one = reviewers[i - (developer === undefined ? 0 : 1)]
+            const isOff =
+              one?.launchEffort !== undefined && one.effort !== undefined && one.effort !== one.launchEffort
+            return isOff ? <Text color="warning">{line}</Text> : <Text dimColor>{line}</Text>
+          })}
         {hasSessions && <Text dimColor>{ruleOf(sessionLines)}</Text>}
         {hasSessions && <Text>{sessionLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>}
         {hasRows && <Text> </Text>}
