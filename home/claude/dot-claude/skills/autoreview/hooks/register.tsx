@@ -194,6 +194,7 @@ type Task = { snapshots: string[]; kind: Kind; at: number }
 // when the task before the current one ended, by its result or its withdrawal,
 // the results sent whose tool results have not come, by their tool uses' IDs,
 // the highest number its results gave each letter, the time of its last line,
+// the time of its last turn's last line: a prompt, a tool's result or a response,
 // the tokens of its responses,
 // the time at or before which it leaves lines out,
 // as those that a copy repeats of the session it was copied from,
@@ -205,6 +206,7 @@ type Tally = Omit<Facts, 'task' | 'spent'> & {
   sends: { id: string; at: number; message: string }[]
   highest: Record<string, number>
   lastWriteAt?: number
+  lastTurnAt?: number
   spend: Spend
   cutoff?: number
 }
@@ -330,6 +332,9 @@ function tally(sum: Tally, lines: string[]): void {
     const [, stamp] = line.startsWith(QUEUED) ? [] : (line.match(TIMESTAMP) ?? [])
     if (stamp !== undefined && sum.cutoff !== undefined && (Date.parse(stamp) || 0) <= sum.cutoff) continue
     if (stamp !== undefined) sum.lastWriteAt = Math.max(sum.lastWriteAt ?? 0, Date.parse(stamp) || 0)
+    if (stamp !== undefined && (line.includes('"type":"user"') || line.includes('"type":"assistant"'))) {
+      sum.lastTurnAt = Math.max(sum.lastTurnAt ?? 0, Date.parse(stamp) || 0)
+    }
     const context = addSpend(sum.spend, line)
     if (context !== undefined && !line.includes('"isSidechain":true')) sum.context = context
     for (const [, model, effort] of line.matchAll(MODEL_OR_EFFORT)) {
@@ -439,7 +444,7 @@ function tally(sum: Tally, lines: string[]): void {
 // timed from when it arrived or the task before it ended, whichever is later,
 // and the times and tokens of its responses and of those its subagents' lines told.
 function factsOf(
-  { pending, freedAt, sends, highest, lastWriteAt, spend, cutoff, ...facts }: Tally,
+  { pending, freedAt, sends, highest, lastWriteAt, lastTurnAt, spend, cutoff, ...facts }: Tally,
   subagents: Spend,
 ): Facts {
   const oldest = pending[0]
@@ -1357,7 +1362,7 @@ export const register: Register = on => {
     })
     // A tally that starts empty, or for a copy, from its origin's,
     // whose tasks, withdrawals, results and finding numbers carry on, less its tokens,
-    // reading only the lines past the cutoff given, as a copy's past its origin's last line
+    // reading only the lines past the cutoff given, as a copy's past its origin's last turn
     const tallyReaderFrom = (origin: Tally | undefined, cutoff: number | undefined): Reader<Tally> => ({
       init: () => ({
         ...(origin === undefined
@@ -1398,13 +1403,15 @@ export const register: Register = on => {
     // What a review session's transcripts tell, its subagents' included,
     // of every session it ran as, the first first:
     // those it was copied from, as far back as their transcripts go, then this one.
-    // A copy of one that wrote on after the copy began is no later self of it
+    // A copy of one that took a turn after the copy began is no later self of it
     // but a fork of a session that runs on, such as the user's own, which the user may hand over,
     // so its tally starts anew, from the prompt that starts its first turn.
+    // A session idle in the background takes no turn,
+    // though it may write lines, as the notice of a plugin's reload.
     // A copy repeats the lines of the session it was copied from past that one's last compaction,
     // so each session goes on from the tally of the one before it,
     // whose tasks, withdrawals, results and finding numbers carry on,
-    // reading only its lines past that one's last, and adds its tokens to that one's;
+    // reading only its lines past that one's last turn, and adds its tokens to that one's;
     // it is read anew should that time change, as once its origin turns up.
     // An earlier session that has stopped is read once and then only stat'ed,
     // while one a fork came from is read as it grows.
@@ -1424,12 +1431,12 @@ export const register: Register = on => {
       const spent: number[] = []
       for (const id of chain) {
         const since = origins.get(id)?.since
-        const isFork = since !== undefined && (origin?.lastWriteAt ?? 0) > since
+        const isFork = since !== undefined && (origin?.lastTurnAt ?? 0) > since
         if (isFork) {
           origin = undefined
           spent.length = 0
         }
-        const cutoff = isFork ? since - 1 : origin?.lastWriteAt
+        const cutoff = isFork ? since - 1 : origin?.lastTurnAt
         if (transcripts.get(id)?.sum.cutoff !== cutoff) transcripts.delete(id)
         const reader = tallyReaderFrom(origin, cutoff)
         own = await follow(transcripts, id, OWN, id === sessionId, reader, now, isThrottled)
