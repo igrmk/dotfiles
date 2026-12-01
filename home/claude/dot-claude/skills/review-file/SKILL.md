@@ -69,10 +69,8 @@ the file keeps every finding in place, per the "The file" section.
   Add the session name when it has one,
   from the last `customTitle` in `~/.claude/projects/*/<session ID>.jsonl`,
   and rewrite the header when the user renames the session,
-  and when the conversation goes on under a new session ID,
-  as after the user leaves for the agents view:
-  when the resume line names a session whose transcript's `continued-in` records,
-  the last ones of `~/.claude/projects/*/<session ID>.jsonl`, lead to `$CLAUDE_CODE_SESSION_ID`.
+  and whenever the conversation that ran the review writes the file under a new session ID,
+  as after the user leaves for the agents view, which `$CLAUDE_CODE_SESSION_ID` then gives.
   Another conversation that updates the file leaves the resume line alone,
   except per the "Review sessions" section.
 - Whenever you create the file, give the command to open it:
@@ -127,8 +125,7 @@ keeps one file for the findings of all of them, with no letter in its name.
 - Under the resume line in the header, add an attach line per review session,
   as in the "Header" section.
   A conversation that adds review sessions to a file another conversation started
-  points the resume line at itself, as on a rename,
-  since the `reviewers` plugin finds a fixing session's file by that line.
+  points the resume line at itself, as on a rename.
 
 ## Paths
 

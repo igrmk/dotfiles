@@ -71,13 +71,6 @@ case ${1-} in
   '')
     # Carry set -e into the substitution, which bash does outside its POSIX mode only when told
     snapshot_tree=$(set -e; tree)
-    # Tell the reviewers plugin of the Claude Code session that runs this where the work is,
-    # since a `cd` in a subshell around this script leaves the session's own directory elsewhere
-    if [ -n "${CLAUDE_CODE_SESSION_ID-}" ] && [ -n "${HOME-}" ]; then
-      work="$HOME/.claude/reviewers-work"
-      { mkdir -p "$work" && git rev-parse --show-toplevel >"$work/$CLAUDE_CODE_SESSION_ID"; } \
-        2>/dev/null || true
-    fi
     if head=$(git rev-parse -q --verify 'HEAD^{commit}'); then
       if [ "$snapshot_tree" = "$head_tree" ]; then
         echo "$head"
