@@ -47,6 +47,10 @@
 - Before starting a piece of work, look for a matching task in the todo list, per the `todo` skill,
   and when one matches, move it to `### In Progress`.
   Skip this when the `todo` skill would do nothing else.
+- Commit finished changes without asking, and before installing or deploying them.
+- Never push, tags included, unless the user asks, as committing does not imply it,
+  except for the todo skill's push of each todo list edit,
+  as the todo repository's `CLAUDE.md` asks.
 - Keep a commit subject under 70 characters; make it longer only when it cannot be said in 70.
 - Fold a change that belongs in an unpushed commit into it with `git commit --fixup` and autosquash,
   never a follow-up commit, but first check with `git status` that the commit is still unpushed,
