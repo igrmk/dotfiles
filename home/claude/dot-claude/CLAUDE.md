@@ -56,6 +56,8 @@
   never a follow-up commit, but first check with `git status` that the commit is still unpushed,
   as the user may have pushed it; the same goes for an amend or a squash.
 - Write plain-text prose docs and code comments per the `reflow` skill.
+- Refer to a section of a doc by its title in quotes and the word "section",
+  as `per the "Usage limits" section`, never by its bare title.
 - In `--` comments, mark list items with `*`, not `-`.
 - Describe in a comment or doc what the thing is and does for good,
   not how it differs from its previous states or what it replaces;

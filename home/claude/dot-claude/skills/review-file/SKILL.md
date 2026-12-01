@@ -9,18 +9,18 @@ description: >-
 
 Write the findings per the `format-findings` skill to a file.
 Its re-rendering rules, which drop, group or narrow findings, are for the reply:
-the file keeps every finding in place, per The file.
+the file keeps every finding in place, per the "The file" section.
 
 ## The file
 
 - Start the file only in the conversation where the user ran the review,
   never in a review agent or its subagents, and never in a review session:
-  its fixing session keeps the file, per Review sessions.
+  its fixing session keeps the file, per the "Review sessions" section.
   In another conversation, update the file the user names instead of starting one.
 - Write it where the user says,
   by default in the reviewed repo's main worktree
   to `.claude/reviews/<feature-name>-<prefix>-<YYYY-MM-DD>-<seq>.review`.
-  Keep one file per conversation and letter, except per Review sessions.
+  Keep one file per conversation and letter, except per the "Review sessions" section.
   Leave out `-<prefix>` when no letter was given,
   and add `-<seq>`, numbered from 2, only when another conversation already used the name.
   For a review of several repos, the default place is the directory the session was started in,
@@ -74,7 +74,7 @@ the file keeps every finding in place, per The file.
   when the resume line names a session whose transcript's `continued-in` records,
   the last ones of `~/.claude/projects/*/<session ID>.jsonl`, lead to `$CLAUDE_CODE_SESSION_ID`.
   Another conversation that updates the file leaves the resume line alone,
-  except per Review sessions.
+  except per the "Review sessions" section.
 - Whenever you create the file, give the command to open it:
   the reviewed repo's checkout command from the header, followed by `&& vi <path>`,
   the path relative to the directory that command enters when the file is under it, else absolute.
@@ -101,15 +101,17 @@ keeps one file for the findings of all of them, with no letter in its name.
   which keeps that file read-only, and not the files opened from it.
 
 - Add each finding as it arrives, keeping the review session's wording,
-  and give it the layout of The file where it lacks it:
-  plain labels, its locations as the `path:line` of Paths, and wrapped per The file.
+  and give it the layout of the "The file" section where it lacks it:
+  plain labels, its locations as the `path:line` of the "Paths" section,
+  and wrapped per the "The file" section.
   Replace it when the review session renders it again, such as with its Path's line moved,
   or as partly fixed, with a `- Progress:` field,
   keeping the outcome fields this session gave it, and its status,
   unless the rendering finds it left, which makes it Open,
   or disputes its decline, which makes it Disputed,
   and merging the new rendering's `- Progress:` field into the one it has.
-- Change only its status, the outcome fields that go with it and its line numbers, per The file.
+- Change only its status, the outcome fields that go with it and its line numbers,
+  per the "The file" section.
 - Add each finding the user reports from outside the review sessions,
   such as a colleague's MR comment, as it comes, with who raised it in its Details.
   Keep the label its reporter gave it, such as P1,
@@ -122,7 +124,8 @@ keeps one file for the findings of all of them, with no letter in its name.
   Keep a bare number the reporter gave, as E3 for 3, unless another finding has it,
   and number the rest after the highest number with that letter in the file,
   as numbers go per letter.
-- Under the resume line in the header, add an attach line per review session, as in Header.
+- Under the resume line in the header, add an attach line per review session,
+  as in the "Header" section.
   A conversation that adds review sessions to a file another conversation started
   points the resume line at itself, as on a rename,
   since the `reviewers` plugin finds a fixing session's file by that line.

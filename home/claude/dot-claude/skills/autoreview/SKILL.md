@@ -43,7 +43,8 @@ as a `/code-review` runs as `@code-review`, goes on where it stopped instead, at
 send it again, telling the review session below its opening line
 to send that run a message to go on rather than starting it again,
 saying that the subagents it started stopped with it, so that it sends each of them one too,
-and send what changed meanwhile after it, as a report, per "When the work changes otherwise".
+and send what changed meanwhile after it, as a report,
+per the "When the work changes otherwise" section.
 
 Each review session works in a worktree of its own,
 `<main worktree>/.claude/worktrees/<name>-rw-<letter>`,
@@ -91,7 +92,8 @@ with the job ID its Attach line gives:
 the flags its job was started with, which a resume wakes it with.
 When they lack any of `-n`, `--effort`, `--permission-mode`, `--settings` or `--model`,
 as for a session started by hand or under older rules, or the file is gone,
-resume it instead as an adopted session is resumed, per Older and adopted review sessions,
+resume it instead as an adopted session is resumed,
+per the "Older and adopted review sessions" section,
 with the effort and the model its Attach line gives,
 and use the copy that starts, giving its Attach line the copy's session ID and keeping the rest.
 Give that copy the rules in every task, below the task's opening line,
@@ -111,14 +113,14 @@ else resume the session its Attach line names with that prompt, as an adopted se
 
 The first argument names what to do, else it is `add`:
 
-- `add` starts a review session, with the arguments below, per Start a review session,
+- `add` starts a review session, with the arguments below, per the "Start a review session" section,
   resuming the review first when the user has it paused.
 - `pause` pauses the review, as above.
 - `resume` resumes it, as above.
 - `end` ends it, as above.
 - `limit <N>`, as `limit 80`, pauses the review once the plan's weekly usage reaches N percent,
   `limit 5h <N>` once its 5-hour usage does, and `limit off` and `limit 5h off` drop them,
-  per Usage limits.
+  per the "Usage limits" section.
 
 ## Usage limits
 
@@ -152,7 +154,7 @@ Tell the arguments apart by their values:
 - a model that `claude --model` takes, such as `opus` or `fable`, else `opus`,
   with a spoken name, such as `opus5.5`, turned into its ID, `claude-opus-5-5`;
 - `warm`, which starts the review session warm, on the last report sent to the others,
-  instead of a `/code-review` of the whole target, as Start a review session says;
+  instead of a `/code-review` of the whole target, as the "Start a review session" section says;
 - `limit <N>` or `limit 5h <N>`, as `limit 85`, which sets a limit as the `limit` verb does;
 - anything else is the target,
   else the range from `git merge-base <remote>/HEAD <commit>` to the snapshot,
@@ -190,7 +192,7 @@ Take a snapshot, then,
 with the next letter that no Attach line or finding heading of the review file carries
 and no `<name>-rw-<letter>` uses,
 whether `claude agents --json --all` lists it or `git worktree list` holds a worktree of it,
-`<name>-rw-<letter>` or one with `-<folder>` added, per Several repositories,
+`<name>-rw-<letter>` or one with `-<folder>` added, per the "Several repositories" section,
 create the review session's worktree at the snapshot and start the review session in it.
 When the letters up to `z` are all taken, ask the user instead.
 
@@ -292,7 +294,7 @@ Create the file when this session has none, in the default place, where the plug
 with a line in its header that says where the review sessions' range starts,
 as "The review sessions review from `<commit>`.", which you keep current as tasks change the target,
 and move past the default branch's commits that the work takes in, by a rebase or a merge,
-to the newest of them, per Other sessions' commits,
+to the newest of them, per the "Other sessions' commits" section,
 and with "Waiting for findings." under the header,
 so that the user can open it right away and watch the findings come in.
 The line sits above the status lines, where "Nothing left." goes,
@@ -435,7 +437,7 @@ as a review session starts a task only once it has sent the result of the one be
 When nothing that changed since the last snapshot sent has to do with the work,
 as when the only change is another session's commit to other files,
 send it to no review session, as there is nothing in it to review,
-unless the user asked to check it, per Other sessions' commits.
+unless the user asked to check it, per the "Other sessions' commits" section.
 Take a snapshot instead and put it in the review file's header,
 as "Nothing new to review at `<commit>`.",
 or for several repositories "Nothing new to review at `<commit>`, `<commit>`.",
@@ -443,7 +445,7 @@ in the order of the checkout lines, in place of any such line before,
 so that the `reviewers` plugin shows the work as not changed since.
 Take the line out once a task goes out,
 naming in it the commits that went to no review session as other sessions' work,
-per Other sessions' commits.
+per the "Other sessions' commits" section.
 
 ## Other sessions' commits
 
@@ -456,9 +458,9 @@ When the user asks to check them, such as pulled updates,
 the review sessions check, as a change,
 those that have to do with the work, such as by touching its files,
 and the rest only when the user asks for those as well:
-take a snapshot and send every review session a report of the updates they check,
-per "When the work changes otherwise",
-that asks to check them, not naming them as other sessions' work, which `/check-fixes` leaves out.
+take a snapshot and send every review session a report asking to check those updates,
+not naming them as other sessions' work, which `/check-fixes` leaves out,
+per the "When the work changes otherwise" section.
 
 ## Several repositories
 
@@ -504,7 +506,8 @@ Take the repositories in the order the target names them:
 
 When the work takes in another repository later,
 create each review session's worktree there as for a new one,
-and give it the rules naming every worktree in every task, per Older and adopted review sessions,
+and give it the rules naming every worktree in every task,
+per the "Older and adopted review sessions" section,
 since those it got at launch name only the first ones;
 where its settings do not allow moving the new worktree, the rules' temporary worktree serves.
 

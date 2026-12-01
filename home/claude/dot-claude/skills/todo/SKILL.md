@@ -68,7 +68,7 @@ or the name in the current repository's `origin` URL.
 ## No request
 
 With no request, print up to five open tasks to take on now, and change nothing.
-Take them in the order the Order section gives, leaving out group 3 unless group 2 is empty:
+Take them in the order the "Order" section gives, leaving out group 3 unless group 2 is empty:
 in a project with tasks of its own, other projects' tasks would only get in the way.
 
 ## Request
@@ -92,4 +92,4 @@ it is a new project tag: add its row to `TAGS.md` in the same commit.
 Any other new tag goes on the task as given, unless it looks like a typo: then ask.
 
 Tags alone print up to five open tasks that have all of them, and change nothing.
-Take them in the order the Order section gives.
+Take them in the order the "Order" section gives.

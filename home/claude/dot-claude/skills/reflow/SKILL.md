@@ -13,7 +13,7 @@ Wrapping moves line breaks and never changes meaning.
 It rewords only a sentence you wrote in this task that cannot fit, keeping every fact.
 "Prose" means plain-text prose docs, such as Markdown and Gherkin, and code comments.
 Any other rewording, and cutting bloat, belong to the `rephrase` skill.
-Write new prose per its Rewrite section: read `../rephrase/SKILL.md`, do not run it.
+Write new prose per its "Rewrite" section: read `../rephrase/SKILL.md`, do not run it.
 
 ## Scope
 
@@ -82,7 +82,7 @@ shorten it if you wrote it in this task, else let it run over.
 
 1. Settle the scope, the destination and the width.
 2. Wrap. Rewrap only paragraphs in scope.
-3. Re-read Wrap, then re-check every line:
+3. Re-read the "Wrap" section, then re-check every line:
    it ends at the longest pause that fits and splits no phrase.
    Fix any that does not.
 4. Report touched files in one line.

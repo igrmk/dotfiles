@@ -13,7 +13,8 @@ argument-hint: "[focus]"
 # check-fixes
 
 A follow-up review of the fixes for the findings last rendered in this conversation,
-and for the findings of the review file the request names, as Check each finding picks them.
+and for the findings of the review file the request names,
+as the "Check each finding" section picks them.
 Report only; never fix anything.
 A request may name where to look hardest, such as a finding, a file or a concern:
 check that first and most closely, and still check the rest.
