@@ -101,7 +101,27 @@ const FAST_MS = 30000
 // How long the list of a review session's transcript files stays cached,
 // and how long a lookup that found no successor stays cached
 const TRANSCRIPTS_MS = 60000
-// How many times a fixing session may go on under a new session ID and keep its review file
+// What finds in a transcript the session it was copied from and when it began, as originOf has it:
+// the time of the last prompt up to the line that first names its own session ID,
+// and the last other session ID before that line, printing - for either one not found
+const ORIGIN_AWK = [
+  '/"type":"user"/ && match($0, /"timestamp":"[^"]*"/) { prompt = substr($0, RSTART + 13, RLENGTH - 14) }',
+  '{',
+  '  line = $0',
+  '  while (match(line, /"session_id":"[0-9a-f-]*"/)) {',
+  '    id = substr(line, RSTART + 14, RLENGTH - 15)',
+  '    if (id == me) {',
+  '      found = 1',
+  '      exit',
+  '    }',
+  '    last = id',
+  '    line = substr(line, RSTART + RLENGTH)',
+  '  }',
+  '}',
+  'END { print (last == "" ? "-" : last), (found && prompt != "" ? prompt : "-") }',
+].join('\n')
+// How many times a session may go on under a new session ID and keep what came before:
+// a fixing session its review file, a review session its rounds, time and tokens
 const MAX_SUCCESSORS = 5
 // How many main worktrees where fixing sessions found their review files all sessions keep
 const MAX_FILE_ROOTS = 10
@@ -177,6 +197,7 @@ type Task = { snapshots: string[]; kind: Kind; at: number }
 // the tokens of its responses,
 // the time at or before which it leaves lines out,
 // as those that a copy repeats of the session it was copied from,
+// or those a fork has from before its first turn,
 // and the rest of the facts
 type Tally = Omit<Facts, 'task' | 'spent'> & {
   pending: Task[]
@@ -187,6 +208,8 @@ type Tally = Omit<Facts, 'task' | 'spent'> & {
   spend: Spend
   cutoff?: number
 }
+// The session a copy was copied from and when the copy began, in milliseconds since the epoch
+type Copied = { origin?: string; since?: number }
 type Part = {
   type?: string
   text?: string
@@ -791,6 +814,8 @@ export const register: Register = on => {
       c.wasFollowUp = c.isFollowUpDue
       c.isFollowUpDue = false
       c.isBuilding = true
+      // A build under way is the last try, whatever failed before it
+      c.hasFailed = false
       c.builtPeriod = period
       const builds = generation
       void (async () => {
@@ -1332,49 +1357,63 @@ export const register: Register = on => {
     })
     // A tally that starts empty, or for a copy, from its origin's,
     // whose tasks, withdrawals, results and finding numbers carry on, less its tokens,
-    // with the cutoff at the origin's last line
-    const tallyReaderFrom = (origin: Tally | undefined): Reader<Tally> => ({
-      init: () =>
-        origin === undefined
-          ? { pending: [], freedAt: 0, rounds: 0, sends: [], highest: {}, spend: { spent: [], reading: {} } }
-          : {
-              ...copyTally(origin),
-              spend: { spent: [], reading: {} },
-              ...(origin.lastWriteAt !== undefined && { cutoff: origin.lastWriteAt }),
-            },
+    // reading only the lines past the cutoff given, as a copy's past its origin's last line
+    const tallyReaderFrom = (origin: Tally | undefined, cutoff: number | undefined): Reader<Tally> => ({
+      init: () => ({
+        ...(origin === undefined
+          ? { pending: [], freedAt: 0, rounds: 0, sends: [], highest: {} }
+          : copyTally(origin)),
+        spend: { spent: [], reading: {} },
+        ...(cutoff !== undefined && { cutoff }),
+      }),
       copy: copyTally,
       add: tally,
     })
-    // The session a copy was copied from, as a resume with flags makes one under a new ID:
-    // the first other session ID that the attachments of its transcript's first lines name,
-    // cached for good once its transcript is found, as it never changes
-    const origins = new Map<string, string | undefined>()
-    const originOf = async (sessionId: string): Promise<string | undefined> => {
-      if (origins.has(sessionId)) return origins.get(sessionId)
+    // The session a copy was copied from, as a resume with flags makes one under a new ID,
+    // and when the copy began:
+    // the last other session ID that its transcript's lines name before its own,
+    // as a copy of a copy repeats the first session's lines before those of the copy between,
+    // and the time of the last prompt up to the line that first names its own,
+    // the one its first turn starts with,
+    // cached for good once that line is found, or once its transcript names no other session,
+    // as neither changes
+    const origins = new Map<string, Copied>()
+    const originOf = async (sessionId: string): Promise<Copied | undefined> => {
+      const cached = origins.get(sessionId)
+      if (cached) return cached
       const script =
         'f=$(ls -tr "$HOME"/.claude/projects/*/"$1".jsonl 2>/dev/null | head -n 1) && [ -n "$f" ] && ' +
-        '{ head -n 60 "$f" | grep -o \'"session_id":"[0-9a-f-]*"\' || true; }'
-      const found = await run(['sh', '-c', script, 'sh', sessionId])
+        'awk -v me="$1" "$2" "$f"'
+      const found = await run(['sh', '-c', script, 'sh', sessionId, ORIGIN_AWK])
       if (found === undefined) return undefined
-      const origin = (found.match(/[0-9a-f-]{36}/g) ?? []).find(one => one !== sessionId)
-      origins.set(sessionId, origin)
-      return origin
+      const [origin = '-', at = '-'] = found.trim().split(' ')
+      const since = Date.parse(at)
+      const copied: Copied = {
+        ...(origin !== '-' && { origin }),
+        ...(Number.isFinite(since) && { since }),
+      }
+      if (copied.origin === undefined || copied.since !== undefined) origins.set(sessionId, copied)
+      return copied
     }
     // What a review session's transcripts tell, its subagents' included,
     // of every session it ran as, the first first:
     // those it was copied from, as far back as their transcripts go, then this one.
+    // A copy of one that wrote on after the copy began is no later self of it
+    // but a fork of a session that runs on, such as the user's own, which the user may hand over,
+    // so its tally starts anew, from the prompt that starts its first turn.
     // A copy repeats the lines of the session it was copied from past that one's last compaction,
     // so each session goes on from the tally of the one before it,
     // whose tasks, withdrawals, results and finding numbers carry on,
     // reading only its lines past that one's last, and adds its tokens to that one's;
     // it is read anew should that time change, as once its origin turns up.
-    // An earlier session no longer changes, so it is read once and then only stat'ed.
+    // An earlier session that has stopped is read once and then only stat'ed,
+    // while one a fork came from is read as it grows.
     const describe = async (agent: Agent, now: number, hasStatusChanged: boolean): Promise<Facts> => {
       const sessionId = agent.sessionId ?? ''
       const isThrottled = (entry: { readAt: number }) => !hasStatusChanged && now - entry.readAt < FACTS_MS
       const chain = [sessionId]
       for (let step = 0; step < MAX_SUCCESSORS; step += 1) {
-        const origin = await originOf(chain[0] ?? '')
+        const origin = (await originOf(chain[0] ?? ''))?.origin
         if (origin === undefined || chain.includes(origin)) break
         chain.unshift(origin)
       }
@@ -1384,16 +1423,23 @@ export const register: Register = on => {
       let subagents: Followed<Spend> | undefined
       const spent: number[] = []
       for (const id of chain) {
-        const cutoff = origin?.lastWriteAt
+        const since = origins.get(id)?.since
+        const isFork = since !== undefined && (origin?.lastWriteAt ?? 0) > since
+        if (isFork) {
+          origin = undefined
+          spent.length = 0
+        }
+        const cutoff = isFork ? since - 1 : origin?.lastWriteAt
         if (transcripts.get(id)?.sum.cutoff !== cutoff) transcripts.delete(id)
-        own = await follow(transcripts, id, OWN, id === sessionId, tallyReaderFrom(origin), now, isThrottled)
+        const reader = tallyReaderFrom(origin, cutoff)
+        own = await follow(transcripts, id, OWN, id === sessionId, reader, now, isThrottled)
         subagents = await follow(subagentSpends, id, SUBAGENTS, false, spendReader, now, isThrottled)
         spent.push(...spentOf(own.sum.spend), ...spentOf(subagents.sum))
         // A session with no transcript left, as one deleted, passes the one before it on.
         if (own.paths.length > 0) origin = own.sum
       }
       const facts: Facts = {
-        ...factsOf(origin ?? tallyReaderFrom(undefined).init(), { spent: [], reading: {} }),
+        ...factsOf(origin ?? tallyReaderFrom(undefined, undefined).init(), { spent: [], reading: {} }),
         spent,
       }
       // A background session that has not run yet has only the flags its job was started with.
@@ -1804,7 +1850,8 @@ export const register: Register = on => {
               ...(lastFound !== undefined && { lastFound: lastFound[label.slice(-1).toUpperCase()] ?? 0 }),
               ...about,
               // As its Attach line gives it, which a copy of the session keeps,
-              // else its first task this transcript holds, else when its session started
+              // else its first task, as the transcripts of the sessions it ran as hold it,
+              // else when its session started
               startedAt: attachedStart ?? about.startedAt ?? agent.startedAt,
               ...(launchEffort !== undefined && { launchEffort }),
               tokens: tokensIn(spent),

@@ -19,7 +19,8 @@ export type Reviewer = {
   // as when it waits on what never comes, on a background run left after its result,
   // or runs a long command; its row then shows it nudging, with how long
   quietSince?: number
-  // When it got its first task, else when its session started, in milliseconds since the epoch
+  // When it started, as its Attach line gives it, else when it got its first task,
+  // else when its session started, in milliseconds since the epoch
   startedAt?: number
   // The model and the effort it last ran with, such as `Opus 5.5` and `max`
   model?: string
