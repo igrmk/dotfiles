@@ -417,8 +417,7 @@ That task names the letter they now carry when it got another, as its transcript
 
 ## When the work changes otherwise
 
-Every change to the repository's tree goes to every review session, not only fixes of findings,
-since a snapshot carries only that tree.
+Every change to the work goes to every review session, not only fixes of findings.
 Once a change other than a fix is done, such as one the user asked for,
 take a snapshot and send every review session the report of what changed
 since the last snapshot sent, with the review file's path, opening with:
@@ -432,6 +431,19 @@ a review session gets `/code-review` only as it starts, unless warm, or when the
 as each costs a whole review per review session.
 Send the report even while a task is out, rather than withdrawing that task to widen it,
 as a review session starts a task only once it has sent the result of the one before.
+
+When nothing that changed since the last snapshot sent has to do with the work,
+as when the only change is another session's commit to other files,
+send it to no review session, as there is nothing in it to review,
+unless the user asked to check it, per Other sessions' commits.
+Take a snapshot instead and put it in the review file's header,
+as "Nothing new to review at `<commit>`.",
+or for several repositories "Nothing new to review at `<commit>`, `<commit>`.",
+in the order of the checkout lines, in place of any such line before,
+so that the `reviewers` plugin shows the work as not changed since.
+Take the line out once a task goes out,
+naming in it the commits that went to no review session as other sessions' work,
+per Other sessions' commits.
 
 ## Other sessions' commits
 

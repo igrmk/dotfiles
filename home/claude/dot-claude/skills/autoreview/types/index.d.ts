@@ -95,7 +95,9 @@ export type Snapshot = {
   branch?: string
   // Absent when that task names no snapshot of the repository, or no such task is known
   commit?: string
-  // Whether a snapshot taken now in its worktree would hold another tree;
+  // Whether a snapshot taken now in its worktree would hold a tree other than that commit's,
+  // and other than that of the review file's snapshot of a change with nothing new to review,
+  // when the file gives one;
   // absent when it is not known, as while the pane first works it out, which isChecking says,
   // or when git fails at it
   hasNewChanges?: boolean

@@ -98,6 +98,9 @@ const FIVE_HOUR_LIMIT = /^The review pauses at (\d{1,3})% of the 5-hour window's
 // The lines that say the review is paused, and the one of them the 5-hour limit's pause writes
 const PAUSED = /^Paused(?: at the 5-hour limit)?\.$/m
 const PAUSED_AT_FIVE_HOURS = /^Paused at the 5-hour limit\.$/m
+// The line that gives the snapshot of a change with nothing new to review,
+// which went to no review session, as a commit per repository in the order of the checkout lines
+const NOTHING_NEW = new RegExp(`^Nothing new to review at (\`${COMMIT}\`(?:, \`${COMMIT}\`)*)\\.$`, 'm')
 
 // A row with a clock redraws every tick.
 // Polls come every few seconds while a review session is busy, else rarely,
@@ -886,7 +889,8 @@ export const register: Register = on => {
     // the sessions their headers name, the count of their findings by letter,
     // whether the review is paused, and whether at the 5-hour limit,
     // the shares of the weekly and 5-hour usage at which it pauses,
-    // and the directories of the reviewed repositories
+    // the directories of the reviewed repositories,
+    // and the snapshots of a change with nothing new to review
     type Parsed = {
       path: string
       size: number
@@ -899,6 +903,7 @@ export const register: Register = on => {
       weekLimit?: number
       fiveHourLimit?: number
       repos: string[]
+      nothingNewAt: string[]
     }
     const files = new Map<string, Parsed>()
     // The directory where the work is, as the state keeps it, else the store, which a resume keeps,
@@ -1143,6 +1148,7 @@ export const register: Register = on => {
             weekLimit: shareOf(WEEK_LIMIT.exec(header)?.[1]),
             fiveHourLimit: shareOf(FIVE_HOUR_LIMIT.exec(header)?.[1]),
             repos: [...header.matchAll(CHECKOUT)].map(([, dir = '']) => dir),
+            nothingNewAt: [...(NOTHING_NEW.exec(header)?.[1] ?? '').matchAll(/[0-9a-f]+/g)].map(([one]) => one),
           }
           files.set(path, file)
         }
@@ -1933,28 +1939,34 @@ export const register: Register = on => {
         // That is the task's snapshot whose path is the line's directory,
         // else the one in the line's place when the task names one per line.
         // With no checkout line, each snapshot of that task is a row of its own.
+        // Each row also takes the commit at its place in the review file's line
+        // of a change with nothing new to review, when that line gives one per row.
         const sent = [self.lastTask, ...described.map(one => one.facts.lastTask)]
           .filter((one): one is Sent => one !== undefined)
           .sort((a, b) => b.at - a.at)[0]
         const named = Object.entries(sent?.pathOf ?? {})
         const pathOf = (commit: string) =>
           named.find(([one]) => one.startsWith(commit) || commit.startsWith(one))?.[1]
-        const rows: { line?: string; commit?: string }[] =
+        const nothingNewOf = (i: number, count: number) =>
+          file.nothingNewAt.length === count ? file.nothingNewAt[i] : undefined
+        const rows: { line?: string; commit?: string; nothingNew?: string }[] =
           file.repos.length > 0
             ? file.repos.map((line, i) => ({
                 line,
                 commit:
                   named.find(([, path]) => path === line)?.[0] ??
                   (sent?.snapshots.length === file.repos.length ? sent.snapshots[i] : undefined),
+                nothingNew: nothingNewOf(i, file.repos.length),
               }))
-            : (sent?.snapshots ?? []).map(commit => ({
-                line: sent?.snapshots.length === 1 ? dir : undefined,
+            : (sent?.snapshots ?? []).map((commit, i, all) => ({
+                line: all.length === 1 ? dir : undefined,
                 commit,
+                nothingNew: nothingNewOf(i, all.length),
               }))
         const exists = (path: string | undefined) =>
           path === undefined ? Promise.resolve(false) : $.fs.stat(path).then(() => true, () => false)
         const snapshots = await Promise.all(
-          rows.map(async ({ line, commit }): Promise<Snapshot> => {
+          rows.map(async ({ line, commit, nothingNew }): Promise<Snapshot> => {
             // Its worktree: the path the task named with it while that exists,
             // else the line's directory,
             // or for a review of one repository whose task named no path,
@@ -1965,7 +1977,13 @@ export const register: Register = on => {
             const where = (await exists(path)) ? path : (await exists(place)) ? place : undefined
             // A worktree that is gone shows the name of its folder as its repo.
             const gone = path ?? place
-            const hasNewChanges = commit === undefined ? undefined : await isDirty(commit, where, currentOf)
+            // New changes are those past the snapshot sent
+            // and past the snapshot of a change with nothing new to review,
+            // when the file gives one.
+            const isPastSent = commit === undefined ? undefined : await isDirty(commit, where, currentOf)
+            const isPastNothingNew =
+              isPastSent === true && nothingNew !== undefined ? await isDirty(nothingNew, where, currentOf) : undefined
+            const hasNewChanges = isPastNothingNew === false ? false : isPastSent
             // Still checking while the tree a snapshot taken now would hold is first being built
             const cache = where === undefined ? undefined : trees.get(where)
             const isChecking = cache !== undefined && cache.tree === undefined && cache.hasFailed !== true
@@ -2001,7 +2019,8 @@ export const register: Register = on => {
           if (notice === undefined) continue
           told.set(id, notice)
           telling.add(id)
-          // Named as its row names it, with the task finished by its result or withdrawal
+          // Its state as its row names it: its task while one is out,
+          // else talking or finishing the task its last result or withdrawal ended
           const doing =
             facts.task !== undefined
               ? TASKS[facts.task.kind]
@@ -2263,7 +2282,8 @@ export const register: Register = on => {
           // The state and its time: how long it has been on its task,
           // as "reviewing fully for 2h 12m", or quiet, as "nudging for 15m 04s";
           // busy with no task out, talking once it took up a message or the user's text,
-          // else finishing its last task, as after its result or on its background run's notice;
+          // else finishing its last task,
+          // as after its result, or on its background run's notice or hand-back;
           // when a pause took its task, as "paused at 19:02";
           // when it finished its last round, as "finished at 14:05"; else the state alone,
           // with waiting shown as blocked, as both wait on the user.
@@ -2305,7 +2325,9 @@ export const register: Register = on => {
     // and the branch of its worktree, or the name of its folder when it is detached,
     // or when its worktree is gone, the name of its folder and gone,
     // its snapshot in the newest task, or unsent when no task has named one,
-    // and whether the work there has changed since: yes, which it has when no snapshot was sent,
+    // and whether the work there has changed since,
+    // past any change the review file says has nothing new to review:
+    // yes, which it has when no snapshot was sent,
     // or no, wait while the pane first works that out, error when git fails at it,
     // and nothing when the worktree is gone.
     // Its cells are cut to keep its rows within the pane:
