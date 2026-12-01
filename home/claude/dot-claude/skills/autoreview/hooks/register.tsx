@@ -2309,7 +2309,7 @@ export const register: Register = on => {
       [{ width: 4 }, { width: 6 }, { width: 8 }, { width: 6 }],
     )
     // A round's row is bold while busy, waiting or blocked, or on its task,
-    // yellow when nudging, red when failed, and gray otherwise, as is every other row.
+    // yellow when nudging, red when failed, and gray otherwise.
     const styleOf = (one: Reviewer | undefined) => {
       const isWorking =
         one?.status === 'busy' || one?.status === 'waiting' || one?.status === 'blocked' || one?.task !== undefined
@@ -2319,6 +2319,18 @@ export const register: Register = on => {
         bold: isWorking || hasFailed || isQuiet,
         dimColor: !isWorking && !hasFailed && !isQuiet,
         color: hasFailed ? 'error' : isQuiet ? 'warning' : undefined,
+      } as const
+    }
+    // A snapshot's row is bold while it is behind the work there, as another round will follow,
+    // red when git failed at telling, and gray otherwise, as a round's row is.
+    const snapshotStyleOf = (one: Snapshot | undefined) => {
+      const isShown = one !== undefined && one.isGone !== true
+      const isBehind = isShown && (one.commit === undefined || one.hasNewChanges === true)
+      const hasFailed = isShown && !isBehind && one.hasNewChanges === undefined && one.isChecking !== true
+      return {
+        bold: isBehind || hasFailed,
+        dimColor: !isBehind && !hasFailed,
+        color: hasFailed ? 'error' : undefined,
       } as const
     }
     const hasRows = reviewers.length > 0
@@ -2372,7 +2384,15 @@ export const register: Register = on => {
         {snapshots.length > 0 && <Text> </Text>}
         {snapshots.length > 0 && <Text>{snapshotLines[0]}</Text>}
         {snapshots.length > 0 && <Text dimColor>{ruleOf(snapshotLines)}</Text>}
-        {snapshots.length > 0 && snapshotLines.slice(1).map(line => <Text dimColor>{line}</Text>)}
+        {snapshots.length > 0 &&
+          snapshotLines.slice(1).map((line, i) => {
+            const style = snapshotStyleOf(snapshots[i])
+            return (
+              <Text bold={style.bold} dimColor={style.dimColor} color={style.color}>
+                {line}
+              </Text>
+            )
+          })}
         {error !== undefined && <Text> </Text>}
         {error !== undefined && (
           <Text color="error">
