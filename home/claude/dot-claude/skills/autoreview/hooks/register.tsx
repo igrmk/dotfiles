@@ -477,6 +477,19 @@ function elapsed(ms: number): string {
   return days > 0 ? `${days}d` : hours > 0 ? `${hours}h` : minutes > 0 ? `${minutes}m` : `${seconds}s`
 }
 
+// Return ms in its two highest units, as `21m 04s`, `4h 19m` or `4d 03h`,
+// or in seconds alone under a minute, as `18s`, so that it takes 7 columns up to `99d 23h`.
+function elapsedInTwoUnits(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  const minutes = Math.floor(seconds / 60)
+  const hours = Math.floor(minutes / 60)
+  const days = Math.floor(hours / 24)
+  const two = (part: number) => String(part).padStart(2, '0')
+  if (days > 0) return `${days}d ${two(hours % 24)}h`
+  if (hours > 0) return `${hours}h ${two(minutes % 60)}m`
+  return minutes > 0 ? `${minutes}m ${two(seconds % 60)}s` : `${seconds}s`
+}
+
 // Return a count of tokens in 4 columns at most:
 // as it is under a thousand, as `987`,
 // else in thousands or millions, to one decimal under ten, as `1.2k` or `3.4M`,
@@ -1968,7 +1981,7 @@ export const register: Register = on => {
           const doing = facts.task === undefined ? 'busy since its result' : TASKS[facts.task.kind]
           const text =
             `${agent.name ?? label} has been ${doing}, with no write to its transcript ` +
-            `or its subagents' for ${elapsed(now - quietSince)}: check on it, per the autoreview skill.`
+            `or its subagents' for ${elapsedInTwoUnits(now - quietSince)}: check on it, per the autoreview skill.`
           void $.prompt
             .submit({ text })
             .then(async ran => {
@@ -2218,14 +2231,15 @@ export const register: Register = on => {
         ...reviewers.map(one => [
           one.label,
           String(one.rounds),
-          // The state and its time: how long it has been on its task, as "reviewing fully for 12m",
-          // or quiet, as "nudging for 15m"; when a pause took its task, as "paused at 19:02";
+          // The state and its time: how long it has been on its task,
+          // as "reviewing fully for 2h 12m", or quiet, as "nudging for 15m 04s";
+          // when a pause took its task, as "paused at 19:02";
           // when it finished its last round, as "finished at 14:05"; else the state alone,
           // with waiting shown as blocked, as both wait on the user.
           one.quietSince !== undefined
-            ? `nudging for ${elapsed(now - one.quietSince)}`
+            ? `nudging for ${elapsedInTwoUnits(now - one.quietSince)}`
             : one.task !== undefined
-              ? `${TASKS[one.task]}${one.since === undefined ? '' : ` for ${elapsed(now - one.since)}`}`
+              ? `${TASKS[one.task]}${one.since === undefined ? '' : ` for ${elapsedInTwoUnits(now - one.since)}`}`
               : one.status === 'busy'
                 ? 'busy'
                 : one.status === 'waiting'
@@ -2235,18 +2249,18 @@ export const register: Register = on => {
                     : one.status === 'idle' && one.lastRoundAt !== undefined
                       ? `finished at ${shortDateTime(one.lastRoundAt, now)}`
                       : one.status,
-          one.lastRoundMs !== undefined ? elapsed(one.lastRoundMs) : '',
+          one.lastRoundMs !== undefined ? elapsedInTwoUnits(one.lastRoundMs) : '',
           one.lastFound !== undefined ? String(one.lastFound) : '',
           ...tokenCells(one.roundTokens),
         ]),
       ],
-      // The label, the round's number to 999, a state such as finished at 11-19 03:03,
-      // a duration such as 12m, the new findings to 99999, and token counts such as 1.2M
+      // The label, the round's number to 999, a state such as reviewing fully for 99d 23h,
+      // a duration such as 99d 23h, the new findings to 99999, and token counts such as 1.2M
       [
         { width: 2 },
         { isNumber: true, width: 3 },
-        { width: 23 },
-        { isNumber: true, width: 4 },
+        { width: 27 },
+        { isNumber: true, width: 7 },
         { isNumber: true, width: 5 },
         { isNumber: true, width: 4 },
         { isNumber: true, width: 4 },
