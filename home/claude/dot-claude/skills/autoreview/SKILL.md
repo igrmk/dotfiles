@@ -265,6 +265,8 @@ Never remove your own worktree.
 Write no review file, edit no file of the work and offer to edit none,
 as the fixing session makes every change:
 report a problem you notice in the result of the task, or in your reply when the user asks.
+Name in the result each action your task needs that auto mode refused or could not evaluate,
+for the fixing session to put to the user.
 
 Send the result of each task to <name> with SendMessage, even when nothing is left,
 with a first line above the result naming the autoreview skill and the snapshot commit,
@@ -381,7 +383,9 @@ That task names the letter they now carry when it got another, as its transcript
   For a prompt only the user can answer, ask the user,
   who answers it in `claude attach <job ID>`, as its Attach line gives it.
 - Tell the user in the reply about every check a review session says it skipped,
-  such as one that would restart a shared service, since no other step passes it on.
+  such as one that would restart a shared service, since no other step passes it on,
+  and count each action a review session names as one auto mode refused or could not evaluate
+  as an unanswered question until the user decides on it, as with this session's own.
 - Fix the ones you agree with and decline the rest with reasons, unless the user asks to choose.
   Make the simplest change that covers each failure, which may be simpler than the suggested fix,
   as a check that replaces a parser, and say so in the report;

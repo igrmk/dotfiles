@@ -42,6 +42,8 @@
   an instruction before its reason, and a consequence before its cause.
 - If any question asked by or to the user is still unanswered,
   end the reply with `Unanswered questions: N`, where N is how many are unanswered
+- Never drop an action the work needs because auto mode refuses or cannot evaluate it:
+  count it as an unanswered question until the user decides on it.
 - Before starting a piece of work, look for a matching task in the todo list, per the `todo` skill,
   and when one matches, move it to `### In Progress`.
   Skip this when the `todo` skill would do nothing else.
