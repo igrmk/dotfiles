@@ -51,12 +51,14 @@ const TASK_OR_RESULT = new RegExp(`${opening(COMMITS)}|${withdrawal(COMMITS)}|"n
 // A line's time, and the opening of a line the engine writes as it queues a message for the session
 const TIMESTAMP = /"timestamp":"([^"]+)"/
 const QUEUED = '{"type":"queue-operation"'
-// What a turn takes up as it starts or goes on: a prompt, as the user's text,
-// or a message or the notice of a background run, which the engine writes as meta,
-// or either of the two queued while a turn runs; a reminder is meta too, and no prompt
+// What a turn takes up as it starts or goes on, at once or queued while a turn runs:
+// the user's text, a message, the notice of a background run,
+// or a subagent's hand-back of its report.
+// The engine writes a message and a hand-back as meta, as it does a reminder, which is no prompt.
 const PROMPT = /"type":"user","message":\{"role":"user","content":"|"type":"queued_command","prompt":"/
 const MESSAGE = /"(?:content|prompt)":"(?:Another Claude session sent a message:\\n)?<cross-session-message /
-const NOTICE = /"(?:content|prompt)":"<task-notification>/
+const NOTICE =
+  /"(?:content|prompt)":"(?:Another Claude session sent a message:\\n)?(?:<task-notification>|<agent-message [^>]*>\\n\[Subagent hand-back\])/
 const NOT_ITS_OWN = /"(?:isSidechain|isCompactSummary)":true/
 // The model and the effort a transcript records for each request
 const MODEL_OR_EFFORT = /"model":"(claude-[^"]*)"|"effort":"(low|medium|high|xhigh|max)"/g
@@ -346,7 +348,7 @@ function tally(sum: Tally, lines: string[]): void {
       sum.lastTurnAt = Math.max(sum.lastTurnAt ?? 0, Date.parse(stamp) || 0)
     }
     // A message or the user's text makes it talk, past the task it last ended,
-    // and the notice of its own background run has it finish that task.
+    // and the notice or hand-back of its own background run has it finish that task.
     if (stamp !== undefined && PROMPT.test(line) && !NOT_ITS_OWN.test(line)) {
       if (NOTICE.test(line)) sum.talkingSince = undefined
       else if (MESSAGE.test(line) || !line.includes('"isMeta":true')) sum.talkingSince = Date.parse(stamp) || 0
