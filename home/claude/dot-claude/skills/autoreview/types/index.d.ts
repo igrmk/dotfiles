@@ -126,7 +126,8 @@ declare module 'claude-code' {
     reviewers: {
       board: Shaped<Board>
       usage: Shaped<Usage>
-      // Whether the user closed the pane by hand, so that it stays closed until `/reviewers`
+      // Whether the user closed the pane by hand,
+      // so that it stays closed until `/autoreview-cockpit`
       closed: Shaped<boolean>
       // The directory where the work is, as the worktree this session stepped out of, keeping it;
       // empty until the session first enters or leaves a worktree or takes a snapshot,

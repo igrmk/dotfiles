@@ -4,7 +4,7 @@ import type { EngineInterface, Register, SessionRateLimit, Timer } from 'claude-
 import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } from '../types'
 
 const PANE = 'reviewers'
-const TITLE = 'Autoreview Cockpit'
+const TITLE = 'Cockpit'
 // The width the pane opens at, as a dock may be as narrow as 24 columns, which would wrap its rows:
 // 2 columns past its longest row, 68 columns,
 // a row of the snapshots table, whose branch is cut to fit, to 44 characters with a repo of 4,
@@ -688,10 +688,15 @@ export const register: Register = on => {
     // When this handler started, as on a reload, to tell the records written before it
     const handlerStartedAt = await $.clock.now()
 
-    await $.command.register({
-      name: 'reviewers',
-      description: 'Show the Autoreview Cockpit: the plan\'s usage, this session and its review sessions',
-    })
+    // The command that shows the Cockpit, named after the autoreview skill,
+    // as the engine refuses a name that a skill or a built-in takes;
+    // one it refuses goes without, rather than stop the start, and the poll with it.
+    await $.command
+      .register({
+        name: 'autoreview-cockpit',
+        description: 'Show the Autoreview Cockpit: the plan\'s usage, this session and its review sessions',
+      })
+      .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
 
     // A pane keeps the width it was opened with until it is opened again, which sets it anew,
     // and a reload leaves it open, so open it again in place, as after a change to COLUMNS.
@@ -2087,7 +2092,7 @@ export const register: Register = on => {
         )
 
         // Keep the pane up while the session has review sessions, as after an unload closed it,
-        // unless the user closed it by hand: then it stays closed until `/reviewers`.
+        // unless the user closed it by hand: then it stays closed until `/autoreview-cockpit`.
         if (!(await read($, closed)) && !(await $.ui.panes()).some(pane => pane.id === PANE)) {
           await $.ui.open({ id: PANE, title: TITLE, columns: COLUMNS })
         }
@@ -2110,7 +2115,7 @@ export const register: Register = on => {
     return started
   })
 
-  on('command.run', { command: 'reviewers' }, async $ => {
+  on('command.run', { command: 'autoreview-cockpit' }, async $ => {
     await update($, closed, () => false)
     await $.ui.open({ id: PANE, title: TITLE, columns: COLUMNS })
     return { text: 'Autoreview Cockpit opened.' }
