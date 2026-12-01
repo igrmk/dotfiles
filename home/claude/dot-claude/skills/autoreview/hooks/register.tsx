@@ -14,7 +14,7 @@ const COLUMNS = 70
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'reviewers', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-32',
+  shape: 'board-33',
 })
 const closed = atom({ plugin: 'reviewers', key: 'closed' } as const, false, { shape: 'closed-1' })
 const usage = atom({ plugin: 'reviewers', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
@@ -51,6 +51,13 @@ const TASK_OR_RESULT = new RegExp(`${opening(COMMITS)}|${withdrawal(COMMITS)}|"n
 // A line's time, and the opening of a line the engine writes as it queues a message for the session
 const TIMESTAMP = /"timestamp":"([^"]+)"/
 const QUEUED = '{"type":"queue-operation"'
+// What a turn takes up as it starts or goes on: a prompt, as the user's text,
+// or a message or the notice of a background run, which the engine writes as meta,
+// or either of the two queued while a turn runs; a reminder is meta too, and no prompt
+const PROMPT = /"type":"user","message":\{"role":"user","content":"|"type":"queued_command","prompt":"/
+const MESSAGE = /"(?:content|prompt)":"(?:Another Claude session sent a message:\\n)?<cross-session-message /
+const NOTICE = /"(?:content|prompt)":"<task-notification>/
+const NOT_ITS_OWN = /"(?:isSidechain|isCompactSummary)":true/
 // The model and the effort a transcript records for each request
 const MODEL_OR_EFFORT = /"model":"(claude-[^"]*)"|"effort":"(low|medium|high|xhigh|max)"/g
 // The ID of the message an assistant line holds a part of,
@@ -176,6 +183,9 @@ type Facts = Pick<
   // When a withdrawal took the last of its tasks out, until it gets another,
   // as a result frees no task while none is out
   withdrawnAt?: number
+  // When it last took up a message or the user's text, past its last result or withdrawal,
+  // as it then talks rather than finishes its task
+  talkingSince?: number
 }
 // A task as sent: its snapshots, one per repository, when it was sent,
 // and the path of each snapshot's worktree that it names, by the snapshot's commit
@@ -335,6 +345,12 @@ function tally(sum: Tally, lines: string[]): void {
     if (stamp !== undefined && (line.includes('"type":"user"') || line.includes('"type":"assistant"'))) {
       sum.lastTurnAt = Math.max(sum.lastTurnAt ?? 0, Date.parse(stamp) || 0)
     }
+    // A message or the user's text makes it talk, past the task it last ended,
+    // and the notice of its own background run has it finish that task.
+    if (stamp !== undefined && PROMPT.test(line) && !NOT_ITS_OWN.test(line)) {
+      if (NOTICE.test(line)) sum.talkingSince = undefined
+      else if (MESSAGE.test(line) || !line.includes('"isMeta":true')) sum.talkingSince = Date.parse(stamp) || 0
+    }
     const context = addSpend(sum.spend, line)
     if (context !== undefined && !line.includes('"isSidechain":true')) sum.context = context
     for (const [, model, effort] of line.matchAll(MODEL_OR_EFFORT)) {
@@ -444,12 +460,13 @@ function tally(sum: Tally, lines: string[]): void {
 // timed from when it arrived or the task before it ended, whichever is later,
 // and the times and tokens of its responses and of those its subagents' lines told.
 function factsOf(
-  { pending, freedAt, sends, highest, lastWriteAt, lastTurnAt, spend, cutoff, ...facts }: Tally,
+  { pending, freedAt, sends, highest, lastWriteAt, lastTurnAt, spend, cutoff, talkingSince, ...facts }: Tally,
   subagents: Spend,
 ): Facts {
   const oldest = pending[0]
   return {
     ...facts,
+    ...(talkingSince !== undefined && talkingSince > freedAt && { talkingSince }),
     spent: [...spentOf(spend), ...spentOf(subagents)],
     task: oldest && { kind: oldest.kind, since: Math.max(oldest.at, freedAt) },
   }
@@ -1845,7 +1862,8 @@ export const register: Register = on => {
         })
         const reviewers = described.map(
           ({ label, agent, status, facts, quietSince, attachedStart, launchEffort }): Reviewer => {
-            const { task, lastFound, lastTask, spent, context, modelId, withdrawnAt, ...about } = facts
+            const { task, lastFound, lastTask, spent, context, modelId, withdrawnAt, talkingSince, ...about } =
+              facts
             // The tokens of its round under way, from when its clock started, else of its last one
             const round =
               task !== undefined
@@ -1861,6 +1879,9 @@ export const register: Register = on => {
               // and on its status alone otherwise, even with a task out
               ...((status === 'busy' || status === 'idle') && task && { task: task.kind, since: task.since }),
               ...(quietSince !== undefined && { quietSince }),
+              // Busy with no task out,
+              // having taken up a message or the user's text since its last result or withdrawal
+              ...(status === 'busy' && !task && talkingSince !== undefined && { isTalking: true }),
               // Paused while the review is paused and the pause took its task
               ...(file.isPaused &&
                 status === 'idle' &&
@@ -1978,7 +1999,13 @@ export const register: Register = on => {
           if (notice === undefined) continue
           told.set(id, notice)
           telling.add(id)
-          const doing = facts.task === undefined ? 'busy since its result' : TASKS[facts.task.kind]
+          // Named as its row names it, with the task finished by its result or withdrawal
+          const doing =
+            facts.task !== undefined
+              ? TASKS[facts.task.kind]
+              : facts.talkingSince !== undefined
+                ? 'talking'
+                : 'finishing its last task'
           const text =
             `${agent.name ?? label} has been ${doing}, with no write to its transcript ` +
             `or its subagents' for ${elapsedInTwoUnits(now - quietSince)}: check on it, per the autoreview skill.`
@@ -2233,6 +2260,8 @@ export const register: Register = on => {
           String(one.rounds),
           // The state and its time: how long it has been on its task,
           // as "reviewing fully for 2h 12m", or quiet, as "nudging for 15m 04s";
+          // busy with no task out, talking once it took up a message or the user's text,
+          // else finishing its last task, as after its result or on its background run's notice;
           // when a pause took its task, as "paused at 19:02";
           // when it finished its last round, as "finished at 14:05"; else the state alone,
           // with waiting shown as blocked, as both wait on the user.
@@ -2241,7 +2270,9 @@ export const register: Register = on => {
             : one.task !== undefined
               ? `${TASKS[one.task]}${one.since === undefined ? '' : ` for ${elapsedInTwoUnits(now - one.since)}`}`
               : one.status === 'busy'
-                ? 'busy'
+                ? one.isTalking
+                  ? 'talking'
+                  : 'finishing'
                 : one.status === 'waiting'
                   ? 'blocked'
                   : one.pausedAt !== undefined

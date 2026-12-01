@@ -13,6 +13,9 @@ export type Reviewer = {
   task?: 'reviewing' | 'verifying'
   // When it started on that task, in milliseconds since the epoch
   since?: number
+  // While busy with no task out, whether it took up a message or the user's text
+  // since its last result or withdrawal, so that it talks rather than finishes its last task
+  isTalking?: boolean
   // When it or a subagent of its last wrote to a transcript, in milliseconds since the epoch,
   // while it is busy, or idle with its task out, and has written nothing for ten minutes since,
   // unless the review is paused,
