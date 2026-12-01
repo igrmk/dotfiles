@@ -17,5 +17,8 @@ Ask the unanswered questions, the same ones the `Unanswered questions: N` line c
   - its options as a list, the recommended one first
 - If a question has a few options, ask it in a dialog with the AskUserQuestion tool.
   Add the option `Decide later`, which leaves the question unanswered.
-  Use checkboxes when the user may pick more than one.
+  Use checkboxes when the user may pick more than one,
+  and when it fits, as the dialog takes four options at most,
+  put first the option `All`, which picks every option but `Decide later`,
+  before the recommended one.
 - With none, say `No unanswered questions`.
