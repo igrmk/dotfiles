@@ -2274,7 +2274,7 @@ export const register: Register = on => {
         {hasSessions &&
           sessionLines.slice(1, -1).map((line, i) => {
             // A review session running at another effort than it was launched with,
-            // as when its job lost it,
+            // as when a resume left out its flags,
             // shows in yellow until its next resume puts its flags back.
             const one = reviewers[i - (developer === undefined ? 0 : 1)]
             const isOff =

@@ -84,15 +84,26 @@ When that directory is the review session's worktree and is gone,
 create the worktree again first, at the snapshot of the task due, or of the one withdrawn,
 with `git worktree prune`, as git keeps a deleted worktree registered,
 then with the launch command's `git worktree add`.
-A resume wakes the session with the options its job keeps,
-the `respawnFlags` of `~/.claude/jobs/<job ID>/state.json`, which a job may have lost,
-leaving the session without its name, effort, settings or rules.
-So when they lack any of the launch's, such as `-n` or `--effort`, or the file is gone,
+Before resuming a review session, read the `respawnFlags` of `~/.claude/jobs/<job ID>/state.json`,
+with the job ID its Attach line gives:
+the flags its job was started with, which a resume wakes it with.
+When they lack any of `-n`, `--effort`, `--permission-mode`, `--settings` or `--model`,
+as for a session started by hand or under older rules, or the file is gone,
 resume it instead as an adopted session is resumed, per Older and adopted review sessions,
 with the effort and the model its Attach line gives,
 and use the copy that starts, giving its Attach line the copy's session ID and keeping the rest.
 Give that copy the rules in every task, below the task's opening line,
 as a resume takes no `--append-system-prompt`.
+A plain resume may instead start a copy, as when the session still runs.
+It then prints "backgrounded · <job ID>" with a new job ID and no name,
+and the copy's job keeps only `--model`,
+so the copy runs without the session's effort, settings or rules,
+under the session's name for its first seconds and then under a name of its own.
+Once `ListAgents` lists the copy under a name of its own,
+which `claude agents --json` gives for the job ID the resume printed,
+send it the withdrawal of its task, unless the prompt was a withdrawal, as a pause does.
+Then send the session the same prompt with `SendMessage` when `ListAgents` lists it,
+else resume the session its Attach line names with that prompt, as an adopted session is resumed.
 
 ## Verbs
 
@@ -271,7 +282,7 @@ the `sessionId` that `claude agents --json --all` lists for the job ID the launc
 as in `backgrounded · <job ID> · <name>`, which is that ID's first 8 characters,
 when it started, the time of the launch,
 which the `reviewers` plugin shows, as a copy's transcript holds only part of the history before it,
-and the level and the model it was launched with, by which a lost flag is put back.
+and the level and the model it was launched with, which a resume puts back when its job lacks them.
 
 Create the file when this session has none, in the default place, where the plugin finds it,
 with a line in its header that says where the review sessions' range starts,
@@ -362,11 +373,11 @@ That task names the letter they now carry when it got another, as its transcript
   When one is blocked on its task,
   as its turn ended on a question or it waits on a prompt only the user can answer,
   the plugin sends this session a message once.
-  Then read the end of its transcript, and answer its question,
-  as its turn has ended, by resuming it, as above, with the answer as the prompt,
-  asking for no answer but the result,
-  or ask the user, as for a prompt,
-  which the user answers in `claude attach <job ID>`, as its Attach line gives it.
+  Then read the end of its transcript.
+  Answer its question with `SendMessage`, or, once `ListAgents` no longer lists it,
+  by resuming it, as above, with the answer as the prompt, asking for no answer but the result.
+  For a prompt only the user can answer, ask the user,
+  who answers it in `claude attach <job ID>`, as its Attach line gives it.
 - Tell the user in the reply about every check a review session says it skipped,
   such as one that would restart a shared service, since no other step passes it on.
 - Fix the ones you agree with and decline the rest with reasons, unless the user asks to choose.
