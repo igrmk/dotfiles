@@ -18,6 +18,8 @@ export type Reviewer = {
   isTalking?: boolean
   // When it or a subagent of its last wrote to a transcript, in milliseconds since the epoch,
   // while it is busy, or idle with its task out, and has written nothing for ten minutes since,
+  // once the fixing session has nudged it since,
+  // with a message with text that is no task and no withdrawal,
   // unless the review is paused,
   // as when it waits on what never comes, on a background run left after its result,
   // or runs a long command; its row then shows it nudging, with how long

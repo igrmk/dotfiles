@@ -1509,12 +1509,21 @@ export const register: Register = on => {
 
     // What this session's own transcript tells, and the tokens its subagents' tell:
     // the model and the effort it last ran with, the last task it sent,
+    // when it last sent each session a message with text that is no task and no withdrawal,
+    // as a nudge, where a subscription to its idle sends it none,
     // the tokens of its responses,
     // and for each of its turns, when it ended and how long it took, two numbers in a row
-    type SelfTally = { spend: Spend; model?: string; effort?: string; lastTask?: Sent; turns: number[] }
+    type SelfTally = {
+      spend: Spend
+      model?: string
+      effort?: string
+      lastTask?: Sent
+      nudged: Record<string, number>
+      turns: number[]
+    }
     const selfReader: Reader<SelfTally> = {
-      init: () => ({ spend: { spent: [], reading: {} }, turns: [] }),
-      copy: sum => ({ ...sum, spend: copySpend(sum.spend), turns: [...sum.turns] }),
+      init: () => ({ spend: { spent: [], reading: {} }, nudged: {}, turns: [] }),
+      copy: sum => ({ ...sum, spend: copySpend(sum.spend), nudged: { ...sum.nudged }, turns: [...sum.turns] }),
       add: (sum, lines) => {
         for (const line of lines) {
           addSpend(sum.spend, line)
@@ -1528,7 +1537,8 @@ export const register: Register = on => {
             if (model !== undefined) sum.model = model
             if (effort !== undefined) sum.effort = effort
           }
-          if (!line.includes('"type":"assistant"') || !SENT.test(line)) continue
+          if (!line.includes('"type":"assistant"')) continue
+          if (!SENT.test(line) && !line.includes('"name":"SendMessage"')) continue
           let entry
           try {
             entry = JSON.parse(line)
@@ -1537,7 +1547,15 @@ export const register: Register = on => {
           }
           if (entry.isSidechain) continue
           const at = Date.parse(entry.timestamp)
-          for (const part of partsOf(entry.message?.content)) sum.lastTask = sentBy(part, at) ?? sum.lastTask
+          for (const part of partsOf(entry.message?.content)) {
+            const task = sentBy(part, at)
+            sum.lastTask = task ?? sum.lastTask
+            if (task !== undefined || part.type !== 'tool_use' || part.name !== 'SendMessage') continue
+            const to = String(part.input?.to ?? '')
+            const message = String(part.input?.message ?? '').trim()
+            if (to === '' || message === '' || /^Withdraw snapshots? /.test(message)) continue
+            sum.nudged[to] = Math.max(sum.nudged[to] ?? 0, at)
+          }
         }
       },
     }
@@ -1576,7 +1594,7 @@ export const register: Register = on => {
       const isThrottled = (entry: { readAt: number }) => now - entry.readAt < FACTS_MS
       const spent: number[] = []
       const turns: number[] = []
-      let told: Omit<SelfTally, 'spend' | 'turns'> = {}
+      let told: Omit<SelfTally, 'spend' | 'turns'> = { nudged: {} }
       let until = -Infinity
       for (const id of chain) {
         const own = await follow(ownTranscripts, id, OWN, true, selfReader, now, isThrottled)
@@ -1594,11 +1612,14 @@ export const register: Register = on => {
           last = Math.max(last, at)
           if (at > until) turns.push(at, itsTurns[i + 1] ?? 0)
         }
+        const nudged = { ...told.nudged }
+        for (const [to, at] of Object.entries(rest.nudged)) nudged[to] = Math.max(nudged[to] ?? 0, at)
         told = {
           model: rest.model ?? told.model,
           effort: rest.effort ?? told.effort,
           lastTask:
             (rest.lastTask?.at ?? -Infinity) >= (told.lastTask?.at ?? -Infinity) ? rest.lastTask : told.lastTask,
+          nudged,
         }
         until = last
       }
@@ -1891,7 +1912,10 @@ export const register: Register = on => {
               // as while its own background run does it,
               // and on its status alone otherwise, even with a task out
               ...((status === 'busy' || status === 'idle') && task && { task: task.kind, since: task.since }),
-              ...(quietSince !== undefined && { quietSince }),
+              // Nudging only once this session has nudged it since it went quiet,
+              // as the silence alone has the plugin ask this session to check on it
+              ...(quietSince !== undefined &&
+                (self.nudged[agent.name ?? ''] ?? 0) >= quietSince && { quietSince }),
               // Busy with no task out,
               // having taken up a message or the user's text since its last result or withdrawal
               ...(status === 'busy' && !task && talkingSince !== undefined && { isTalking: true }),

@@ -538,8 +538,9 @@ The `reviewers` plugin in this skill's folder, the folder of a Claude Code plugi
 shows the plan's usage, the review sessions and this session in a pane, the Autoreview Cockpit:
 their states, rounds, tokens and context windows,
 and each repository's snapshot in the newest task, and whether the work has changed since.
-A review session shows as nudging once it has written to no transcript for ten minutes
-while busy, or idle with its task out, unless the review is paused.
+A review session shows as nudging once this session has sent it a message to go on,
+after it wrote to no transcript for ten minutes while busy, or idle with its task out,
+unless the review is paused.
 The pane opens by itself in a wide enough terminal, and `/autoreview-cockpit` opens it at any width.
 
 Claude Code loads the plugin only as a session starts,
