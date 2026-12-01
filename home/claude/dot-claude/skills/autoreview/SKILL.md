@@ -14,6 +14,8 @@ argument-hint: "add [level] [model] [warm] [limit [5h] <N>] [target] | pause | r
 This session is the fixing session `<name>`, its name as `ListAgents` shows it.
 It starts review sessions named `<name>-rw-<letter>` in the background
 and gives them every task they do, and the two pass tasks and results with `SendMessage`.
+In replies to the user, call a review session by its letter in uppercase, as its findings carry it,
+such as A for `<name>-rw-a`.
 
 Whenever a message to a review session needs an answer,
 ask in it for the answer with `SendMessage`, since its rules cover only a task's result,
