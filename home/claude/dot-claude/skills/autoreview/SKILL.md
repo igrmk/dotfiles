@@ -199,9 +199,16 @@ with `git worktree add --detach '<its worktree>' '<commit>'`,
 then start it with the Agent tool:
 
 - `description`: `rw-<letter>`, by which the `reviewers` plugin knows it;
-- `subagent_type`: `general-purpose`, with no `isolation`,
-  as its worktrees are this session's to make, in every repository of the work,
-  wherever this session runs;
+- `subagent_type`: `reviewers:reviewer`, the `reviewers` plugin's agent type for a review session,
+  whose prompt cache lasts an hour,
+  as a review session waits between tasks longer than the five minutes of other subagents' cache,
+  which would have it write its whole context again after each wait,
+  else `general-purpose`, which keeps the five-minute cache,
+  when the Agent tool lists no `reviewers:reviewer`,
+  as in a session that loaded the plugin before it had the type,
+  until the user runs `/reload-plugins`, per the "Autoreview Cockpit" section;
+  with no `isolation`, as its worktrees are this session's to make,
+  in every repository of the work, wherever this session runs;
 - `model` and `effort`: the model and the level the arguments give;
 - `prompt`: the rules below, then its first task:
 
@@ -619,6 +626,8 @@ and before the `Unanswered questions` line when there is one:
 ```
 ````
 
+## Autoreview Cockpit
+
 The `reviewers` plugin in this skill's folder, the folder of a Claude Code plugin as well,
 shows the plan's usage, the review sessions and this session in a pane, the Autoreview Cockpit:
 the usage as this session's responses report it,
@@ -647,23 +656,8 @@ from when this session first sent it a message to go on until its next report,
 or a task or a withdrawal goes to it.
 The pane opens by itself in a wide enough terminal, and `/autoreview-cockpit` opens it at any width.
 
-Claude Code loads the plugin only as a session starts,
-so a session started before the plugin was installed shows no pane until it restarts.
-To show the pane in such a session without a restart, when the user asks for it,
-load the plugin-authoring skill,
-which has Claude Code watch this session's mods folder,
-the folder `~/.claude/dev-mods/<session ID>`,
-and link this skill's folder into it,
-never copy it, since a copy misses every later change to the plugin:
-
-```bash
-mkdir -p ~/.claude/dev-mods/"$CLAUDE_CODE_SESSION_ID" &&
-  ln -sfn "<this skill's folder>" ~/.claude/dev-mods/"$CLAUDE_CODE_SESSION_ID"/reviewers
-```
-
-The pane loads when the turn ends, once the mods are on:
-the auto and bypass permission modes turn them on unasked, dontAsk never does,
-and any other mode asks the user first.
-Once the session restarts, remove the link before anything else:
-Claude Code then loads the plugin from this skill's folder as well,
-and with both loaded the pane vanishes.
+Claude Code loads the plugin as a session starts and on `/reload-plugins`, which only the user runs,
+so a session started before the plugin was installed, or before it had its agent type,
+shows no pane, or lacks the type, until the user runs it or restarts the session:
+ask the user for `/reload-plugins` when the user asks for the pane in such a session,
+and when a review session is started as `general-purpose` for want of the type.
