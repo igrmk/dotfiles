@@ -80,7 +80,8 @@ and stops only as the session ends, as on a reboot,
 while `SendMessage` to its agent ID starts it again with its whole context,
 even in a later run of this session, as its transcript keeps it.
 So once this session runs again after such a stop,
-send each review session whose run did not finish with its task out a message to go on with that task.
+send each review session whose run did not finish, with its task out,
+a message to go on with that task.
 
 ## Verbs
 
@@ -132,7 +133,7 @@ Tell the arguments apart by their values:
 - `warm`, which starts the review session warm, on the last report sent to the others,
   instead of a `/code-review` of the whole target, as the "Start a review session" section says;
 - `limit <N>` or `limit 5h <N>`, as `limit 85`, which sets a limit as the `limit` verb does;
-- anything else is the target,
+- anything else is the target, as commits, ranges or a branch,
   else the range from `git merge-base <remote>/HEAD <commit>` to the snapshot,
   with `<remote>` the remote whose range holds the fewest commits, of those with a `HEAD`,
   as a fork's branch may track the fork, or nothing, while its work starts at `upstream`:
@@ -140,8 +141,10 @@ Tell the arguments apart by their values:
   so that unpushed commits on the local default branch count too,
   or for a branch stacked on another of the work, from `git merge-base <that branch> <commit>`,
   so that no commit is reviewed twice.
-  A later review session's range starts where the review file's header says the range starts,
-  so that a push meanwhile narrows none.
+  Keep the target as ranges of commits in the state file's `target`,
+  as `["a..b", "c..d"]` for the commits b and d of a, b, c and d,
+  as each range leaves out its start.
+  A later review session reviews the state file's `target`, so that a push meanwhile narrows none.
   When no remote has a `HEAD`, or the range is empty, ask the user for the target.
 
 ## Snapshot
@@ -190,6 +193,8 @@ or when the letters up to `z` are all taken, ask the user instead:
 The task's second line names the snapshot's worktree, as every task does,
 per the "Snapshot" section,
 and its last one the review file for the rules' numbering, whether or not it exists yet.
+Its `<target>` is the state file's `target`, each open range ending at the snapshot,
+as `the ranges a..b and c..<commit> in <repository>`.
 With `warm`, the task is instead the last report sent to the other review sessions,
 as they got it, opening with the snapshots just taken, every repository's,
 and naming the snapshots that the report's changes start from, as "Compare <commit> with <commit>.",
@@ -228,7 +233,8 @@ Before each task, move it to the snapshot commit the task names with git checkou
 and clear the untracked files earlier tasks left in it with git clean -f -d -e .autoreview-keep,
 each as a command of its own, as a compound command may be refused,
 so that the task and every subagent it starts read the snapshot.
-Keep the empty file .autoreview-keep in your worktree, made with touch at your first task,
+Before each task, make the empty file .autoreview-keep in your worktree with touch,
+as a command of its own, unless it is there,
 as Claude Code may remove a worktree with no untracked file once your run ends.
 Never remove your worktree.
 If it is gone, or moving it is refused, do none of the task,
@@ -276,7 +282,8 @@ and write it in the same step as each line of the review file it mirrors:
   ],
   "paused": "user",
   "limits": {"week": 80, "fiveHour": 90},
-  "nothingNewAt": ["<commit>"]
+  "nothingNewAt": ["<commit>"],
+  "target": {"<repository path>": ["<commit>..<commit>", "<commit>.."]}
 }
 ```
 
@@ -294,7 +301,13 @@ per the "Adopted review sessions" section,
 `paused` is `"user"` while the file says "Paused." and `"five-hour"`
 while it says "Paused at the 5-hour limit.", and is left out otherwise,
 `limits` holds the shares of the usage limits, leaving out a window with none,
-and `nothingNewAt` the commits of the line "Nothing new to review at", while there is one.
+`nothingNewAt` the commits of the line "Nothing new to review at", while there is one,
+and `target` what the review sessions review, per repository by its path,
+as ranges of the work's own commits: `<start>..<end>`,
+and the last left open as `<start>..` while this session adds commits there,
+taking each of them in.
+Keep it current as tasks change the target, per the "Other sessions' commits" section,
+and when a rebase or a squash gives the work's commits new hashes, rewrite its ranges to them.
 When the review began under another version of the `reviewers` plugin,
 whose figures this one cannot read, `before` holds what this session did until then,
 as that plugin kept it, in the shape of a review session's `before`,
@@ -311,11 +324,7 @@ It counts the rounds from the first task that passes through this session after 
 so a review begun before has none of its earlier rounds.
 
 Create the file when this session has none, in the default place, where the plugin finds it,
-with a line in its header that says where the review sessions' range starts,
-as "The review sessions review from `<commit>`.", which you keep current as tasks change the target,
-and move past the default branch's commits that the work takes in, by a rebase or a merge,
-to the newest of them, per the "Other sessions' commits" section,
-and with "Waiting for findings." under the header,
+with "Waiting for findings." under the header,
 so that the user can open it right away and watch the findings come in.
 The line sits above the status lines, where "Nothing left." goes,
 and comes back whenever a task is sent.
@@ -491,10 +500,15 @@ wait until it is done.
 ## Other sessions' commits
 
 On a branch that other sessions commit to as well, such as a shared main,
-the default target and the changes between snapshots hold their commits too,
-as they do the default branch's commits that the work takes in, by a rebase onto it or a merge.
-Whenever a task's range holds such commits, name them in the task as other sessions' work,
-so that the review session reviews and checks only this session's.
+their commits land among the work's,
+as do the default branch's commits that the work takes in, by a rebase onto it or a merge.
+Keep them out of the state file's `target`, so that no review session reviews them:
+once commits of other sessions land on top of the work,
+close the open range at the work's last commit before them,
+and open the next one at the newest of them, as `<that commit>..`,
+moving its start on to each later one that lands before this session's next commit.
+Leave them out of the reports too, which tell this session's changes alone,
+or name them there as other sessions' work when a diff between snapshots holds them.
 When the user asks to check them, such as pulled updates,
 the review sessions check, as a change,
 those that have to do with the work, such as by touching its files,
@@ -522,7 +536,7 @@ Take the repositories in that order:
 
 - Place the review file, with its checkout lines,
   as the `review-file` skill gives them for several repositories,
-  and give it a line per repository of where the review sessions' range starts there.
+  and give the state file's `target` the ranges of each repository.
 - A review session's worktree is of the repository this session runs in,
   as the Agent tool's isolation gives it, and it may write nowhere else.
   So it reads a snapshot taken in another worktree of that repository in its own worktree,
@@ -537,15 +551,15 @@ Take the repositories in that order:
   as for a task of one,
   by which the plugin tells the worktree of each snapshot,
   as the worktrees of a repository hold each other's commits.
-- Give `/code-review` one target that names every repository's range alike,
-  as `the range <start>..<commit> in <repository path> and the range ...`:
+- Give `/code-review` one target that names every repository's ranges alike,
+  as `the ranges a..b and c..<commit> in <repository path> and the ranges ...`:
   one review of them all finds what it would in each,
   where a review per repository multiplies the cost by their number.
 
 A session with several review files, as from before a split of the work counted as one review,
 merges them into the first:
-move the others' findings, checkout lines and range lines into it,
-and their state files' review sessions into its state file,
+move the others' findings and checkout lines into it,
+and their state files' review sessions and `target` ranges into its state file,
 taking them out of the others, so that the plugin finds the first alone.
 
 ## End of every reply

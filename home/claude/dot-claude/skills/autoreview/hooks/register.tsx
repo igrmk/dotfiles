@@ -336,10 +336,18 @@ type AgentFacts = Total & { parent?: string; model?: string; context?: number; a
 // and the model and the effort it last ran with
 type DevFacts = Total & { ms: number; model?: string; effort?: string }
 
+// The agents whose last run an error of the API or an interrupt ended,
+// as one gone from the agent list with its task out failed only then,
+// while a run that reports its worktree gone ends with its task out by design
+const failedRuns = new Set<string>()
+
 // The session's cost after its last response, from which the next one's rise counts, once read,
 // and each agent's own cost as the agent list last gave it, from which its next rise counts
 let lastCost: number | undefined
 const agentCosts = new Map<string, number>()
+// What the agents' listed rises ran ahead of the session's, as a response lands between the reads,
+// which the next rise of the session's pays before the main loop takes any
+let costDebt = 0
 // The report each agent last handed back by its SubagentHandback call, by its ID,
 // which its turn's end reads in place of its answer
 const handbacks = new Map<string, string>()
@@ -491,6 +499,11 @@ type Rounds = {
   // less the time between this session's turns with no task out
   lastFixMs?: number
   agents?: Record<string, AgentFacts>
+  // Each agent's own cost as the agent list last gave it, by its ID,
+  // from which its next rise counts,
+  // kept apart from its figures, which folding into its parent takes out,
+  // so that a reload of the plugin goes on from it
+  listedCosts?: Record<string, number>
   dev?: DevFacts
 }
 
@@ -620,24 +633,43 @@ async function noteTurnStart($: EngineInterface, at: number): Promise<void> {
   await writeRounds($)
 }
 
+// An agent's own cost as the agent list gives it, which an engine before it gave one leaves out
+function listedCostOf(one: object): number | undefined {
+  return (one as { cost?: { usd?: number } }).cost?.usd
+}
+
 // Give each agent of this session the rise in its own cost since it was last read,
 // as the agent list gives it, and this session's main loop the rest of the session's rise,
 // once the review is known; before, only note where the rises count from.
-async function shareCost($: EngineInterface, all: Rounds | undefined): Promise<void> {
+// Where the list gives no agent's cost, the loop that stepped or compacted takes the whole rise.
+async function shareCost($: EngineInterface, all: Rounds | undefined, agentId: string | undefined): Promise<void> {
   const cost = (await $.session.usage()).cost?.usd
-  const listed = await $.agent.list().catch(() => [])
+  const listed = await $.agent.list().catch(() => undefined)
+  // Without the list, leave the session's cost where it was, so that the next call bills this rise
+  if (listed === undefined) return
   let agentsRise = 0
+  let isListed = false
   for (const one of listed) {
-    const usd = one.cost?.usd
+    const usd = listedCostOf(one)
     if (usd === undefined) continue
-    const rise = Math.max(0, usd - (agentCosts.get(one.id) ?? 0))
+    isListed = true
+    const kept = all === undefined ? undefined : (all.listedCosts ??= {})
+    const last = kept?.[one.id] ?? agentCosts.get(one.id) ?? 0
+    // A listed cost below the last counts from 0, as one that started anew after a restart
+    const rise = usd >= last ? usd - last : usd
     agentCosts.set(one.id, usd)
+    if (kept !== undefined) kept[one.id] = usd
     agentsRise += rise
     if (all !== undefined && rise > 0) agentIn(all, one.id).cost += rise
   }
   const rise = cost === undefined || lastCost === undefined ? 0 : Math.max(0, cost - lastCost)
   lastCost = cost ?? lastCost
-  if (all !== undefined) devIn(all).cost += Math.max(0, rise - agentsRise)
+  if (all === undefined) return
+  const owed = rise - agentsRise - costDebt
+  costDebt = owed < 0 ? -owed : 0
+  const rest = Math.max(0, owed)
+  if (isListed || agentId === undefined) devIn(all).cost += rest
+  else agentIn(all, agentId).cost += rest
 }
 
 // Write the rounds file soon, or at once, as steps come fast.
@@ -1082,7 +1114,7 @@ export const register: Register = on => {
     const usage = response?.usage
     const all = await noteActive($, e.agentId)
     // The rises count from the last response, whether or not the review was known then.
-    if (usage) await shareCost($, all)
+    if (usage) await shareCost($, all, e.agentId)
     if (all === undefined) return response
     if (usage) {
       const input = usage.input_tokens + usage.cache_creation_input_tokens
@@ -1102,7 +1134,7 @@ export const register: Register = on => {
     const compacted = await next(e)
     const usage = 'usage' in compacted ? compacted.usage : undefined
     const all = await noteActive($, e.agentId)
-    await shareCost($, all)
+    await shareCost($, all, e.agentId)
     if (all !== undefined) {
       if (usage !== undefined) {
         const one = e.agentId === undefined ? devIn(all) : agentIn(all, e.agentId)
@@ -1113,8 +1145,8 @@ export const register: Register = on => {
     }
     return compacted
   })
-  // Keep the report an agent hands back by its SubagentHandback call, as its turn's answer then
-  // holds none of it, for its turn's end to read.
+  // Keep the report an agent hands back by its SubagentHandback call, for its turn's end to read,
+  // as its turn's answer may lack it.
   on('tool.call', { agentId: /./ }, async ($, e, next) => {
     // The tool is the engine's own, which the typed tool names leave out
     if (String(e.tool) !== 'SubagentHandback') return next(e)
@@ -1147,20 +1179,25 @@ export const register: Register = on => {
       await noteTurnEnd($, endedAt, startedAt).catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
     }
     const agent = e.agentId
+    // Every agent's turn end takes its hand-back out, so that none is kept or read again
+    const handedBack = agent === undefined ? undefined : handbacks.get(agent)
+    if (agent !== undefined) handbacks.delete(agent)
     const one = agent === undefined ? undefined : await reviewerOf($, agent)
     if (one !== undefined) {
       await unnudge($, one.name)
       // Its result line opens the report, or follows a warning the engine put before it,
       // there only as the rules give it, maybe in marks,
       // as a report may name a result further on that it is not
-      const report = handbacks.get(agent ?? '') ?? e.answer ?? ''
-      handbacks.delete(agent ?? '')
+      const report = handedBack ?? e.answer ?? ''
       const lines = report.trim().split('\n')
       const later = lines.slice(1, 5).findIndex(line => EXACT_RESULT_LINE.test(line.trim()))
       const at = RESULT_LINE.test(lines[0]?.trim() ?? '') ? 0 : later >= 0 ? later + 1 : -1
       // A run that an error or an interrupt ended gave no result, whatever it wrote
       const isEnded = e.reason === 'error' || e.reason === 'aborted'
-      if (at >= 0 && !isEnded) {
+      if (agent !== undefined && isEnded) failedRuns.add(agent)
+      else if (agent !== undefined) failedRuns.delete(agent)
+      // A report a hand-back delivered stands, though the run then ended on an error
+      if (at >= 0 && (handedBack !== undefined || !isEnded)) {
         await noteResult($, one.name, agent, lines.slice(at).join('\n').trim(), await $.clock.now())
       }
       void pollNow()
@@ -1207,7 +1244,8 @@ export const register: Register = on => {
     // and each agent's from its own, as after a reload
     lastCost ??= (await $.session.usage().catch(() => undefined))?.cost?.usd
     for (const one of await $.agent.list().catch(() => [])) {
-      if (one.cost !== undefined && !agentCosts.has(one.id)) agentCosts.set(one.id, one.cost.usd)
+      const usd = listedCostOf(one)
+      if (usd !== undefined && !agentCosts.has(one.id)) agentCosts.set(one.id, usd)
     }
 
     // The command that shows the Autoreview Cockpit, `autoreview-cockpit`,
@@ -1765,12 +1803,13 @@ export const register: Register = on => {
         // A review session's state, by its agent's in the agent list:
         // busy while it runs a turn, is about to, or waits on an Agent call of its own,
         // as on its @code-review, failed once it failed or was stopped,
-        // or once the list dropped it with its task out, as a failed run leaves the list,
+        // or once the list dropped it with its task out after a run an error or an interrupt ended,
+        // as a failed run leaves the list,
         // and idle otherwise, as between its turns,
         // and once it ended or the list dropped it, as a message goes on with it then
-        const statusOf = (agent: AgentInfo | undefined, isOut: boolean): Reviewer['status'] =>
+        const statusOf = (id: string | undefined, agent: AgentInfo | undefined, isOut: boolean): Reviewer['status'] =>
           agent === undefined
-            ? isOut
+            ? isOut && id !== undefined && failedRuns.has(id)
               ? 'failed'
               : 'idle'
             : agent.status === 'running' || agent.status === 'pending' || agent.status === 'waiting'
@@ -1782,7 +1821,7 @@ export const register: Register = on => {
           .map(one => {
             const label = NAME.test(one.name) ? one.name.slice(-1).toUpperCase() : one.name
             const isOut = (all.reviewers[one.name]?.pending.length ?? 0) > 0
-            const status = statusOf(listed.find(agent => agent.id === one.agent), isOut)
+            const status = statusOf(one.agent, listed.find(agent => agent.id === one.agent), isOut)
             const tree = one.agent === undefined ? undefined : spent[one.agent]
             const own = describe(all.reviewers[one.name], tree ?? NONE)
             // With what it did before its adoption added, its round under way aside
