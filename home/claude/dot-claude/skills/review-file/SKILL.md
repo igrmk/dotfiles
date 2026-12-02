@@ -114,7 +114,7 @@ keeps one file for the findings of all of them, with no letter in its name.
   such as a colleague's MR comment, as it comes, with who raised it in its Details.
   Keep the label its reporter gave it, such as P1,
   unless another finding in the file has it or another reporter carries its letter:
-  one whose findings carry it, or a review session whose name or Attach line carries it,
+  one whose findings carry it, or a review session whose name carries it,
   as one that has not reported yet still numbers its findings with it.
   Give the others a letter of the reporter's own that its labels do not use,
   as those go on with numbers of their own:
@@ -122,9 +122,7 @@ keeps one file for the findings of all of them, with no letter in its name.
   Keep a bare number the reporter gave, as E3 for 3, unless another finding has it,
   and number the rest after the highest number with that letter in the file,
   as numbers go per letter.
-- Under the resume line in the header, add an attach line per review session,
-  as in the "Header" section.
-  A conversation that adds review sessions to a file another conversation started
+- A conversation that adds review sessions to a file another conversation started
   points the resume line at itself, as on a rename.
 
 ## Paths
@@ -148,14 +146,4 @@ keeps one file for the findings of all of them, with no letter in its name.
 Check out what was reviewed with `cd <absolute repo path> && <command>`.
 
 Resume `<session name>`: `cd <directory Claude started in> && claude -r <session ID>`
-
-Attach `<review session name>`, session `<session ID>`, from `<directory>`, started `<yyyy-mm-dd hh:mm>`, effort `<level>`, model `<model>`: `claude attach <job ID>`
 ```
-
-The Attach line goes only in a fixing session's file, one per review session,
-with the session ID that the `autoreview` skill names,
-the directory the review session was started in, from which a resume of it runs,
-when it started, in local time, which the line keeps when another session ID takes its place,
-the level and the model it was launched with,
-and as the job ID the session ID's first 8 characters,
-which `claude attach` takes even where another job's name holds the review session's.

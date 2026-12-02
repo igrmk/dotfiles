@@ -1,31 +1,32 @@
-// A review session of this session, as the autoreview skill names it: `<session name>-rw-<letter>`
+// A review session of this session, a background subagent of its,
+// as the autoreview skill names it: `<session name>-rw-<letter>`
 export type Reviewer = {
   // Its letter, such as `A`, as its findings carry it, or its whole name when it is named otherwise
   label: string
-  // Its session's name, as `<session name>-rw-<letter>`
+  // Its name, as `<session name>-rw-<letter>`
   name: string
-  // When neither busy nor waiting, blocked as its job ended its turn needing an answer on a task,
-  // failed as its job ended on an error, and idle otherwise,
-  // as when its session has ended, or when it asked the user something with no task out
-  status: 'busy' | 'waiting' | 'blocked' | 'failed' | 'idle'
-  // The task whose result it has not sent yet, unless withdrawn,
-  // while it is busy on it, or idle with it out, as while its own background run does it:
+  // Its state, by its agent's in the agent list:
+  // busy while it runs a turn, is about to, or is held, as on an Agent call of its own,
+  // failed once it failed or was stopped, and idle otherwise, as between its turns,
+  // and once it ended or the list dropped it, as a message goes on with it then
+  status: 'busy' | 'failed' | 'idle'
+  // The task whose result it has not handed back yet, unless withdrawn,
+  // while it is busy on it, or idle with it out, as when its turn ended with no result:
   // a first review, or a check of what was updated since, fixes and other changes alike.
   // A row neither busy nor idle leaves it out.
   task?: 'reviewing' | 'verifying'
   // When it started on that task, or busy with no task out,
-  // when it took up the message or text that started its talk, else when it started finishing:
-  // when its last task ended, by its result or its withdrawal, or later,
-  // when a notice or hand-back of its own background run had it finish anew,
-  // as by starting one of its turns, in milliseconds since the epoch
+  // when the message that started its talk went to it, else when it started finishing:
+  // when its last task ended, by its result or its withdrawal, in milliseconds since the epoch
   since?: number
-  // While busy with no task out, whether it took up a message or the user's text
+  // While busy with no task out, whether a message went to it
   // since its last result or withdrawal, so that it talks rather than finishes its last task
   isTalking?: boolean
-  // When it started, as its Attach line gives it, else when it got its first task,
-  // else when its session started, in milliseconds since the epoch
+  // When it started, as its entry in the state file gives it, else when it got its first task,
+  // in milliseconds since the epoch
   startedAt?: number
-  // The model and the effort it last ran with, such as `Opus 5.5` and `max`
+  // The model it last ran with, else the one it was started with, such as `Opus 5.5`,
+  // and the effort it was started with, such as `max`
   model?: string
   effort?: string
   // How many tasks it was given, first reviews and checks alike, less those withdrawn
@@ -42,8 +43,7 @@ export type Reviewer = {
   lastRoundMs?: number
   // How long all its rounds took, in milliseconds, each from when its clock started to its result
   totalMs?: number
-  // The tokens it and its subagents used since its facts file started,
-  // with its whole cost, its history before that file included,
+  // The tokens it and its subagents used while the review was known,
   // and in its round under way, else in its last one, from when its clock started to its result,
   // with their cost
   tokens?: Tokens
@@ -52,15 +52,13 @@ export type Reviewer = {
   agents?: number
   // How full its context window is, as its last response reported it
   context?: Context
-  // The level it was launched with, as its Attach line gives it
-  launchEffort?: string
   // When a pause of the review took its task, in milliseconds since the epoch,
   // while the review stays paused and it is idle with no task out
   pausedAt?: number
 }
 
 // Tokens a session used: input, cache writes included, which leaves out cache reads, and output,
-// with their cost in US dollars, or a session's whole cost, where known
+// with their cost in US dollars, where known
 export type Tokens = { input: number; output: number; cost?: number }
 
 // How full a session's context window is: the input tokens its last response was answered over,
@@ -70,10 +68,10 @@ export type Context = { tokens: number; percent?: number }
 // The fixing session, which the pane calls the developer:
 // the model and the effort it last ran with,
 // when the review began, in milliseconds since the epoch,
-// how long its turns that ended since then took, in milliseconds,
-// the tokens it and its subagents used since then, with their cost,
-// or its whole cost while the review counts it from its start, how full its context window is,
-// and how many agents work as it now, itself and its subagents
+// how long its turns took since then, in milliseconds,
+// the tokens that no review session's tree used since then, its own and its other subagents',
+// with their cost, how full its context window is,
+// and how many agents work as it now, itself and its subagents outside the review sessions' trees
 export type Developer = {
   model?: string
   effort?: string
@@ -96,7 +94,7 @@ export type Developer = {
   lastFixMs?: number
 }
 
-// A reading of the plan's usage, as a session's last response reported it:
+// A reading of the plan's usage, as this session last measured it:
 // when it was taken, in milliseconds since the epoch,
 // and its windows, such as `five_hour` at 34 percent, with when each resets
 export type Usage = {
@@ -136,7 +134,7 @@ export type Board = {
   weekLimit?: number
   fiveHourLimit?: number
   // A failure of the pane's own that keeps the rows from being current,
-  // such as `claude agents` failing, and when it began, in milliseconds since the epoch
+  // such as a poll that failed, and when it began, in milliseconds since the epoch
   error?: { text: string; since: number }
 }
 
@@ -150,19 +148,19 @@ declare module 'claude-code' {
       closed: Shaped<boolean>
       // The path of this session's review file, whose state file lists this session's ID
       // and review sessions,
-      // as a write, a message or a command of its own named it or its state file,
+      // as a write, a message, a launch or a command of its own named it or its state file,
       // as the store recalled it after a restart, or as found in the repository's review folder;
       // empty until then, and again once the state file lacks this session or every review session,
       // or the review file or the state file is gone
       review: Shaped<string>
       // Whether the Cockpit shows tokens as input and output, or costs in their place
       unit: Shaped<'tokens' | 'dollars'>
-      // For each review session told of as quiet, by name: when it last did anything then,
+      // For each review session told of as quiet, by name: when its tree last did anything then,
       // which marks its quiet stretch, and how long quiet it is to be before the next notice
       quietTold: Shaped<Record<string, { activeAt: number; due: number }>>
       // When this session first nudged each review session, by name,
       // in milliseconds since the epoch, with a message that opens "Go on.",
-      // until a message from it comes, or a task or a withdrawal goes to it,
+      // until its turn ends with a report, or a task or a withdrawal goes to it,
       // so that its row shows it nudging since then,
       // while it is busy, or idle with its task out, and the review runs
       nudged: Shaped<Record<string, number>>

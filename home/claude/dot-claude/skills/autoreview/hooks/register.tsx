@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionRateLimit, Timer } from 'claude-code'
+import type { AgentInfo, EngineInterface, Register, SessionRateLimit, Timer } from 'claude-code'
 
 import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } from '../types'
 
@@ -12,15 +12,13 @@ const TITLE = 'Autoreview Cockpit'
 const COLUMNS = 75
 
 // Change a tag when its value's fields change:
-// it declines what an earlier version stored, which outlives a reload,
-// and for the plan's usage, a reading another version wrote to a facts file.
+// it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'reviewers', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-39',
+  shape: 'board-40',
 })
 const closed = atom({ plugin: 'reviewers', key: 'closed' } as const, false, { shape: 'closed-1' })
-const USAGE_SHAPE = 'usage-4'
 const usage = atom({ plugin: 'reviewers', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
-  shape: USAGE_SHAPE,
+  shape: 'usage-4',
 })
 const review = atom({ plugin: 'reviewers', key: 'review' } as const, '', { shape: 'review-1' })
 const unit = atom({ plugin: 'reviewers', key: 'unit' } as const, 'tokens' as 'tokens' | 'dollars', {
@@ -44,21 +42,19 @@ const COMMIT = '[0-9a-f]{7,64}'
 const COMMITS = `${COMMIT}(?:, ${COMMIT})*`
 // The opening of a task the autoreview skill hands a review session, with its snapshots
 const opening = (commits: string) => `Snapshots? ${commits}: run /`
-// The opening of a withdrawal of the tasks whose snapshots it names, one or several
-const withdrawal = (commits: string) => `Withdraw snapshots? ${commits}\\.`
-// A withdrawal by its opening line, as the autoreview skill sends one
-const WITHDRAWAL = new RegExp(`(?:^|<cross-session-message[^>]*>\\s*)${withdrawal(`(${COMMITS})`)}`)
+// A withdrawal of the tasks whose snapshots it names, one or several, by its opening line,
+// as the autoreview skill sends one
+const WITHDRAWAL = new RegExp(`^Withdraw snapshots? (${COMMITS})\\.`)
 // A nudge by its opening line, as the autoreview skill sends one
 const NUDGE = /^Go on\./
-// The name of the session a message that reaches this one comes from
-const FROM = /<cross-session-message [^>]*from-name="([^"]*)"/
 // A task the fixing session sent, by its opening,
-// which starts a message or a launch's or a resume's prompt:
-// the snapshots and the skill it runs
+// which starts a message or a line of a launch's prompt: the snapshots and the skill it runs
 const SENT = new RegExp(`^${opening(`(${COMMITS})`)}(code-review|check-fixes)`)
+// The line of a launch's prompt that opens its first task, after the rules
+const FIRST_TASK = new RegExp(`^${opening(COMMITS)}`, 'm')
 // A line of a task below its opening that names a repository's path and its snapshot,
-// maybe as a list item, or as the last line of a command's quoted prompt
-const PATH = new RegExp(`^(?:- )?(/[^\\n:]*): (${COMMIT})(?:'\\s*\\)?)?$`, 'gm')
+// maybe as a list item
+const PATH = new RegExp(`^(?:- )?(/[^\\n:]*): (${COMMIT})$`, 'gm')
 // The first line a review session opens its result with, per the autoreview skill,
 // "Result for snapshot <commit>.", as a session may word it a little otherwise:
 // in either letter case, after marks such as `**`, the skill's name and a word,
@@ -71,37 +67,32 @@ const RESULT_LINE = new RegExp(
   `^\\W*(?:(?:autoreview|add-review)(?:\\s+and\\s+(?:autoreview|add-review))?(?::?\\s+[\\w/-]+)?:?(?:\\s+[\\w/-]+)?\\s+)?results?(?:\\s+of\\s+\\S+)?\\s+for\\s+snapshots?:?\\s+(?:[\\w-]+\\s+)?\`?${COMMIT}`,
   'i',
 )
-// A finding's heading in a result, such as `### A12.`, or `## A12.` per the format-findings skill
-const RESULT_HEADING = /^#{2,3} ([A-Z]\d+)\. /gm
-// The infix of a review session's name, `<session name>-rw-<letter>`, per the autoreview skill
-const INFIX = '-rw-'
-const NAME = new RegExp(`${INFIX}[a-z]$`)
+// A result line as the rules give it, maybe in marks, as `**`, or with its commits in backticks,
+// as the one after a warning the engine put first must be
+const MARKED_COMMIT = `\`?${COMMIT}\`?`
+const EXACT_RESULT_LINE = new RegExp(`^\\W*Results? for snapshots? ${MARKED_COMMIT}(?:, ${MARKED_COMMIT})*\\.\\W*$`)
+// A finding's heading in a result, such as `### A12.`, or `## A12.` per the format-findings skill,
+// with a colon after the number in place of the period, as `## A12:`
+const RESULT_HEADING = /^#{2,3} ([A-Z]\d+)[.:] /gm
+// A review session's name, `<session name>-rw-<letter>`, per the autoreview skill,
+// which its Agent call gives as its description
+const NAME = /-rw-[a-z]$/
 
 // The review file's findings, by the letter of their numbers, which is their review session's
 const HEADING = /^### ([A-Z])\d+\./gm
 
 // A path to a review file or its state file, `<review>.review` or `<review>.state.json`,
-// as a write, a message or a command names it: the review's path without the extension
+// as a write, a message, a launch or a command names it: the review's path without the extension
 const REVIEW_PATH = /(\/[^\s'"`]*\/\.claude\/reviews\/[^\s'"`/]+?)\.(?:review|state\.json)(?![\w-]|\.\w)/g
-// A command that launches or resumes a review session in the background, with its name or ID,
-// and the job it printed
-const LAUNCH = /\bclaude --bg\b/
-const LAUNCH_NAME = /(?:^|\s)-n '([^']+)'/
-const RESUMED = /--resume '([0-9a-f-]{36})'/
-const BACKGROUNDED = /backgrounded · ([0-9a-f]{8})/
 
 // A row with a clock redraws every tick.
 // Polls come every few seconds while a review session is busy, else rarely,
-// and right after a command or a message that may start or wake one.
+// and right after a launch or a message that may start or wake one.
 const TICK_MS = 1000
 const POLL_MS = 3000
 const IDLE_POLL_MS = 30000
-// How long the fast polls go on after a launch or a message, before a new review session shows busy
+// How long the fast polls go on after a launch or a message, before a review session shows busy
 const FAST_MS = 30000
-// How long the list of sessions stays cached while no session's status file changes,
-// and for less time while a row is busy or waiting
-const AGENTS_MS = 300000
-const LIVE_AGENTS_MS = 30000
 // How long a gap between polls means the machine slept, whose time counts as no quiet time
 const AWAKE_MS = 120000
 // How long a review session, busy or idle with its task out,
@@ -121,15 +112,9 @@ const BEHIND_MS = 300000
 const MAX_STATS = 1000
 const MAX_STATS_MS = 60000
 
-// A session as `claude agents` lists it, with the state of its job, such as `blocked` or `failed`
-type Agent = {
-  id?: string
-  sessionId?: string
-  name?: string
-  status?: string
-  state?: string
-  startedAt?: number
-}
+// The states of an agent's loop while it works, as the agent list gives them
+const LIVE: AgentInfo['status'][] = ['pending', 'running', 'waiting']
+
 type Kind = NonNullable<Reviewer['task']>
 // How the pane and the notices name a task
 const TASKS: Record<Kind, string> = { reviewing: 'reviewing fully', verifying: 'verifying' }
@@ -139,13 +124,30 @@ type Sent = { snapshots: string[]; at: number; pathOf: Record<string, string> }
 // Tokens, input with cache writes and output, and their cost in US dollars
 type Total = { input: number; output: number; cost: number }
 const NONE: Total = { input: 0, output: 0, cost: 0 }
-const NONE_MS: Total & { ms: number } = { ...NONE, ms: 0 }
 // A task out: its snapshots, its kind, when it came,
-// and the totals of the sessions it is for when its round started, once it has
+// and the totals of the review session it is for when its round started, once it has
 type Task = { snapshots: string[]; kind: Kind; at: number; start?: Total }
 // Whether a task names a commit among its snapshots, either of the two maybe abbreviated
 function holds(task: Task, commit: string): boolean {
   return isSameCommit(task.snapshots, commit)
+}
+
+// Whether two lists of snapshots name the same commits, each maybe abbreviated
+function isSameSnapshots(one: string[], other: string[]): boolean {
+  return one.length === other.length && other.every(commit => isSameCommit(one, commit))
+}
+
+// Start a round of this session's at a task sent at `at`, a report when it runs /check-fixes,
+// which ends the fixing of the round before
+function startRound(all: Rounds, snapshots: string[], at: number, isReport: boolean): void {
+  all.roundSnapshots = snapshots
+  // A round that found nothing had nothing to fix, so its span keeps the last fixing's time.
+  if (all.roundFound === true && all.firstResultAt !== undefined) all.lastFixMs = at - all.firstResultAt
+  if (isReport) all.reports = (all.reports ?? 0) + 1
+  all.roundIsReport = isReport
+  all.roundAt = at
+  delete all.firstResultAt
+  delete all.roundFound
 }
 
 // Whether a list of commits holds a commit, either of the two maybe abbreviated
@@ -235,9 +237,9 @@ function quietNotice(
   return quiet < due ? undefined : { activeAt, due: 2 * quiet }
 }
 
-// Return when this session first nudged a review session it has had no message from since,
+// Return when this session first nudged a review session it has had no report from since,
 // while it is busy, or idle with its task out, and the review runs,
-// so that blocked, failed and paused show over a nudge
+// so that failed and paused show over a nudge
 function nudgedAtOf(one: Reviewer | undefined, nudges: Record<string, number>, isPaused?: boolean) {
   const isWatched = one?.status === 'busy' || (one?.status === 'idle' && one.task !== undefined)
   return one === undefined || !isWatched || isPaused === true ? undefined : nudges[one.name]
@@ -290,86 +292,63 @@ function readingOf(rateLimits: readonly SessionRateLimit[], at: number): Usage {
   }
 }
 
-// Take the newest reading of the plan's usage among this session and the sessions given,
-// each kept in its facts file from its own responses,
-// so that the pane stays current while the review sessions work and this session waits.
-// The review sessions run on this session's login, as it starts them.
-async function takeUsage($: EngineInterface, ids: string[] = []): Promise<void> {
-  const all = await Promise.all([await $.session.id(), ...ids].map(id => factsNow($, id)))
-  const last = await read($, usage)
-  const newest = all.reduce((best, facts) => (facts?.usage && facts.usage.at > best.at ? facts.usage : best), last)
-  if (newest !== last) await update($, usage, () => newest)
-}
+// How long a change that steps, turns or tools make waits before the rounds file is written,
+// as a turn's steps come close together
+const WRITE_MS = 2000
 
-// The folder where every session keeps a facts file of its own, `<session ID>.json`,
-// which the Cockpit of the session it reviews for reads,
-// and how long one is kept after its last write
-const FACTS = '.claude/reviewers/sessions'
-const FACTS_KEPT_MS = 30 * 24 * 3600000
-// How long a change waits before the facts file is written, as a turn's steps come close together
-const FACTS_WRITE_MS = 2000
+// What the rounds file tells of an agent of this session that ran while the review was known,
+// a review session, a subagent or a subagent's own:
+// the tokens and the cost of its responses, the agent that spawned it, '' for the main loop,
+// once known, the model and the input tokens, cache reads included, of its last response,
+// and when it last made a request, got a response, or started or ended a tool or a turn
+type AgentFacts = Total & { parent?: string; model?: string; context?: number; activeAt?: number }
 
-// What a session tells of itself in its facts file
-type SessionFacts = {
-  // The model and the effort its main loop last ran with
-  model?: string
-  effort?: string
-  // The input tokens its main loop's last response was answered over, cache reads included
-  context?: number
-  // Its tokens since the file started, its own responses' and its subagents',
-  // input with cache writes and output, and their cost in US dollars,
-  // each response's cost as the rise it made in the session's cost
-  totals: Total
-  // What the session cost that the file did not count, as its history before the file:
-  // as much as its whole cost, which Claude Code totals from its first launch,
-  // passed the file's count at a load, kept apart so that rounds, which count the rises alone,
-  // never take it in, while the tables' totals add it
-  costBefore?: number
-  // When it or a subagent of its last made a request, got a response, or started or ended a tool
-  activeAt?: number
-  // When it sent its last result
-  resultAt?: number
-  // When the message or the user's text that started its talk came, past its last result:
-  // one that starts a turn, or comes while no talk is under way, starts a talk,
-  // and one queued into a talk goes on with it
-  talkingSince?: number
-  // When a notice or hand-back of its own background run last had it finish its last task anew,
-  // past its last result: one that starts a turn, or one queued into a talk, which it ends,
-  // while one queued while it finishes its last task goes on with that
-  wokeSince?: number
-  // How long the turns of its main loop took, all told, in milliseconds
-  turnsMs: number
-  // How many subagents of its run now
-  subagents: number
-  // Its newest reading of the plan's usage, from a response that reported the plan's windows,
-  // which a session on an API key never gets
-  usage?: Usage
-}
+// What the rounds file tells of this session's main loop since the review began:
+// the tokens and the cost of its responses, how long its turns took, in milliseconds,
+// and the model and the effort it last ran with
+type DevFacts = Total & { ms: number; model?: string; effort?: string }
 
-// Return the facts a facts file holds, or undefined when it holds none,
-// with its usage reading only when it carries the usage's tag,
-// so that a reading another version of the plugin wrote counts as none.
-function factsIn(text: string): SessionFacts | undefined {
-  try {
-    const parsed = JSON.parse(text) as SessionFacts & { usage?: { shape?: unknown } }
-    if (typeof parsed?.totals?.cost !== 'number' || typeof parsed.turnsMs !== 'number') return undefined
-    const { shape, ...usage } = parsed.usage ?? {}
-    return { ...parsed, usage: shape === USAGE_SHAPE ? (usage as Usage) : undefined }
-  } catch {
-    return undefined
-  }
-}
+// The session's cost after its last response, from which the next one's rise counts, once read
+let lastCost: number | undefined
+// Whether its main loop runs a turn now
+let isInTurn = false
 
 // What a review's state file, `<review>.state.json`, tells, as the fixing session writes it,
-// per the autoreview skill: the fixing session's IDs, the review sessions as their Attach lines
-// give them, whether the review is paused and how, the shares of the plan's usage
+// per the autoreview skill: the fixing session's IDs, the review sessions,
+// whether the review is paused and how, the shares of the plan's usage
 // at which it pauses, and the snapshots of a change with nothing new to review
 type StateFile = {
   sessions?: string[]
-  reviewers?: { name?: string; session?: string; started?: string; effort?: string; model?: string }[]
+  reviewers?: { name: string; agent?: string; started?: string; effort?: string; model?: string; before?: Before }[]
   paused?: 'user' | 'five-hour'
   limits?: { week?: number; fiveHour?: number }
   nothingNewAt?: string[]
+  before?: Before
+}
+
+// What the rounds file lacks of what a review session or this session did
+// before the plugin of this version ran the review:
+// its tokens and cost, how long its rounds took, or this session's turns, in milliseconds,
+// and a review session's rounds and its last round's time and findings.
+// An adopted review session's holds its rounds and their times only under a new name,
+// and this session's holds no rounds, as the rounds file keeps its reports.
+type Before = Total & { rounds: number; ms: number; lastMs?: number; lastFound?: number }
+
+// Return the figures a state file gives as `before`, or undefined when it gives none.
+function beforeIn(value: unknown): Before | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const figures = value as Record<string, unknown>
+  const count = (one: unknown) => (typeof one === 'number' && Number.isFinite(one) ? one : 0)
+  return {
+    rounds: count(figures.rounds),
+    ms: count(figures.ms),
+    input: count(figures.input),
+    output: count(figures.output),
+    cost: count(figures.cost),
+    ...(typeof figures.lastMs === 'number' && Number.isFinite(figures.lastMs) && { lastMs: figures.lastMs }),
+    ...(typeof figures.lastFound === 'number' &&
+      Number.isFinite(figures.lastFound) && { lastFound: figures.lastFound }),
+  }
 }
 
 // Return what a state file holds, or undefined when it holds nothing of the kind,
@@ -383,7 +362,7 @@ function stateIn(text: string): StateFile | undefined {
     return undefined
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
-  const { sessions, reviewers, paused, limits, nothingNewAt } = parsed as Record<string, unknown>
+  const { sessions, reviewers, paused, limits, nothingNewAt, before } = parsed as Record<string, unknown>
   const strings = (value: unknown) =>
     Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : undefined
   const stringOf = (value: unknown) => (typeof value === 'string' ? value : undefined)
@@ -394,15 +373,17 @@ function stateIn(text: string): StateFile | undefined {
     reviewers: Array.isArray(reviewers)
       ? reviewers.flatMap(one => {
           if (typeof one !== 'object' || one === null) return []
-          const { name, session, started, effort, model } = one as Record<string, unknown>
+          const { name, agent, started, effort, model, before: its } = one as Record<string, unknown>
           if (typeof name !== 'string') return []
+          const earlier = beforeIn(its)
           return [
             {
               name,
-              session: stringOf(session),
+              agent: stringOf(agent),
               started: stringOf(started),
               effort: stringOf(effort),
               model: stringOf(model),
+              ...(earlier !== undefined && { before: earlier }),
             },
           ]
         })
@@ -410,23 +391,30 @@ function stateIn(text: string): StateFile | undefined {
     paused: paused === 'user' || paused === 'five-hour' ? paused : undefined,
     limits: { week: share(shares.week), fiveHour: share(shares.fiveHour) },
     nothingNewAt: strings(nothingNewAt),
+    before: beforeIn(before),
   }
 }
 
+// Return what the state file of the review at a path holds.
+async function stateAt($: EngineInterface, path: string): Promise<StateFile | undefined> {
+  return stateIn(await $.fs.read(path.replace(/\.review$/, '.state.json')).catch(() => ''))
+}
+
 // What the plugin keeps of a review in its rounds file, `<review>.rounds.json`,
-// from the tasks, withdrawals and results that pass through the fixing session:
-// for each review session, by name, the sessions it ran as, each with when it began,
-// its tasks out, when its last task ended, how many rounds it was given,
+// from the tasks, withdrawals, results and steps that pass through the fixing session:
+// for each review session, by name, its tasks out, when its last task ended,
+// how many rounds it was given,
 // when it got its first task, when its last round ended and how long it took,
 // how long all its rounds took, how many new findings its last result gave,
-// when a withdrawal took the last of its tasks out, and what its last round spent;
+// when a withdrawal took the last of its tasks out, when the last message other than a task
+// or a withdrawal went to it, and what its last round spent;
 // the newest task sent, the highest number each letter's findings had in the results,
-// and this session's totals when the review's first task went out
+// every agent of this session that ran while the review was known, by ID,
+// and this session's main loop since the review began
 type Rounds = {
   reviewers: Record<
     string,
     {
-      sessions: { id: string; since: number }[]
       pending: Task[]
       freedAt: number
       rounds: number
@@ -437,17 +425,17 @@ type Rounds = {
       lastFound?: number
       // How many findings its last result gave, new or not, as one left partly fixed or disputed
       lastLeft?: number
+      // The snapshots its last result answered
+      lastSnapshots?: string[]
       withdrawnAt?: number
+      talkedAt?: number
       lastRoundTotal?: Total
     }
   >
   lastTask?: Sent
   highest: Record<string, number>
-  devStart?: Total & { ms: number }
-  // The sessions devStart was taken over, the only ones whose totals tell a drop below it
-  devIds?: string[]
   // This session's rounds: the reports it sent, one per round,
-  // as a /check-fixes task by message or a resume at a new snapshot,
+  // as a /check-fixes task by message at a new snapshot,
   // or again at the round's snapshot to a session that gave a result in the round,
   // less those withdrawn,
   // the snapshots of the round under way, and when it began, as its first task went out,
@@ -462,6 +450,8 @@ type Rounds = {
   roundFound?: boolean
   firstResultAt?: number
   lastFixMs?: number
+  agents?: Record<string, AgentFacts>
+  dev?: DevFacts
 }
 
 // The rounds of this session's review, as its rounds file holds them, once read,
@@ -471,8 +461,10 @@ let roundsPath = ''
 // The rounds file's stamp as the plugin last read or wrote it
 let roundsStamp = ''
 // How many writes of the rounds file are under way,
-// while which the file may hold a write whose stamp is not noted yet
+// while which the file may hold a write whose stamp is not noted yet,
+// and the write that waits
 let roundsWriting = 0
+let roundsTimer: Timer | undefined
 
 // Return the rounds of the review at a path, read from its rounds file the first time.
 async function roundsOf($: EngineInterface, path: string): Promise<Rounds> {
@@ -517,10 +509,77 @@ async function writeRounds($: EngineInterface): Promise<void> {
   }
 }
 
+// Write the rounds file soon, or at once, as steps come fast.
+function keepRounds($: EngineInterface, isNow = false): void {
+  if (roundsTimer !== undefined && !isNow) return
+  roundsTimer?.cancel()
+  roundsTimer = $.clock.after(isNow ? 0 : WRITE_MS, () => {
+    roundsTimer = undefined
+    void writeRounds($)
+  })
+}
+
 // Return a review session's rounds, kept from now on.
 function reviewerIn(all: Rounds, name: string): Rounds['reviewers'][string] {
-  all.reviewers[name] ??= { sessions: [], pending: [], freedAt: 0, rounds: 0 }
+  all.reviewers[name] ??= { pending: [], freedAt: 0, rounds: 0 }
   return all.reviewers[name]
+}
+
+// Return an agent's facts, kept from now on.
+function agentIn(all: Rounds, id: string): AgentFacts {
+  const agents = (all.agents ??= {})
+  agents[id] ??= { ...NONE }
+  return agents[id]
+}
+
+// Return the facts of this session's main loop, kept from now on.
+function devIn(all: Rounds): DevFacts {
+  all.dev ??= { ...NONE, ms: 0 }
+  return all.dev
+}
+
+// Note that an agent of this session did something now,
+// and return the rounds of this session's review, while it is known.
+async function noteActive($: EngineInterface, agentId: string | undefined): Promise<Rounds | undefined> {
+  const at = await $.clock.now()
+  const path = await read($, review)
+  if (path === '') return undefined
+  const all = await roundsOf($, path)
+  if (agentId !== undefined) agentIn(all, agentId).activeAt = at
+  return all
+}
+
+// Return the agent at the top of an agent's tree, the one the main loop spawned,
+// by the parents kept, or the agent itself while its parent is not known.
+function topOf(agents: Record<string, AgentFacts>, id: string): string {
+  const seen = new Set([id])
+  let top = id
+  for (;;) {
+    const parent = agents[top]?.parent
+    if (!parent || seen.has(parent)) return top
+    seen.add(parent)
+    top = parent
+  }
+}
+
+// Return what each tree of agents spent, by the agent at its top,
+// with when an agent of it last did anything.
+function treesOf(agents: Record<string, AgentFacts>): Record<string, Total & { activeAt: number }> {
+  const trees: Record<string, Total & { activeAt: number }> = {}
+  for (const [id, one] of Object.entries(agents)) {
+    const tree = (trees[topOf(agents, id)] ??= { ...NONE, activeAt: 0 })
+    tree.input += one.input
+    tree.output += one.output
+    tree.cost += one.cost
+    tree.activeAt = Math.max(tree.activeAt, one.activeAt ?? 0)
+  }
+  return trees
+}
+
+// Return what a review session's tree of agents spent, by the agent at its top.
+function spentIn(all: Rounds, agent: string | undefined): Total {
+  const tree = agent === undefined ? undefined : treesOf(all.agents ?? {})[agent]
+  return tree === undefined ? { ...NONE } : { input: tree.input, output: tree.output, cost: tree.cost }
 }
 
 // Return the sum of two counts of tokens, the second maybe missing.
@@ -542,21 +601,13 @@ function sumOf(totals: Total[]): Total {
   )
 }
 
-// Return the whole cost of the sessions one review session or this conversation ran as,
-// the oldest first: the first one's cost before its file, and every one's rises,
-// as a copy's cost before starts at its original's last saved cost, which may lag its spend
-function wholeCostOf(all: SessionFacts[]): number {
-  return (all[0]?.costBefore ?? 0) + sumOf(all.map(facts => facts.totals)).cost
-}
-
-// Whether a total is below its start, as after facts files started anew
+// Whether a total is below its start, as should the figures it was taken from drop
 function isBelow(now: Total, start: Total): boolean {
   return now.input < start.input || now.output < start.output || now.cost < start.cost
 }
 
-// Return what was spent from one total to another, each field at least 0,
-// as a facts file gone drops a total below its start;
-// the poll moves a start to 0 only on a reset, as after facts files started anew,
+// Return what was spent from one total to another, each field at least 0;
+// the poll moves a start to 0 on a reset, should the figures it was taken from drop,
 // so that the growth after it counts from 0.
 function since(now: Total, start: Total): Total {
   return {
@@ -566,59 +617,27 @@ function since(now: Total, start: Total): Total {
   }
 }
 
-// Return the sessions a review session ran as, the oldest first:
-// those its launches and resumes started, in the order they started,
-// after its state file's entry's, as its Attach line names it, when they lack that one,
-// as for a session launched before rounds files were kept.
-function chainIn(all: Rounds, state: StateFile | undefined, name: string): string[] {
-  const listed = state?.reviewers?.find(one => one.name === name)?.session
-  const started = (all.reviewers[name]?.sessions ?? []).map(session => session.id)
-  return listed === undefined || started.includes(listed) ? started : [listed, ...started]
-}
-
-// Return the facts a session's facts file holds now, this session's from memory.
-async function factsNow($: EngineInterface, id: string): Promise<SessionFacts | undefined> {
-  if (id === (await $.session.id())) return ownFacts($)
-  const home = (await $.env.get('HOME')) ?? ''
-  return factsIn(await $.fs.read(`${home}/${FACTS}/${id}.json`).catch(() => ''))
-}
-
-// Return the totals of sessions, with how long their turns took, as their facts files give them.
-async function totalsOf($: EngineInterface, ids: string[]): Promise<Total & { ms: number }> {
-  const all = (await Promise.all(ids.map(id => factsNow($, id)))).filter(
-    (facts): facts is SessionFacts => facts !== undefined,
-  )
-  return { ...sumOf(all.map(facts => facts.totals)), ms: all.reduce((ms, facts) => ms + facts.turnsMs, 0) }
-}
-
-// The tasks, withdrawals, launches and results the hooks saw while this session's review
-// was not known yet, as under a new session ID, kept to note once it is
+// The tasks, withdrawals and results the hooks saw while this session's review was not known yet,
+// as under a new session ID, kept to note once it is,
+// each with its review session's name and agent, and for a task, whether a launch carried it
 const held: {
-  kind: 'sent' | 'result' | 'launched'
+  kind: 'sent' | 'result'
   name: string
+  agent?: string
   text: string
   at: number
-  isNew?: boolean
-  // This session's totals when a task was sent, from which the DEV row counts
-  dev?: Total & { ms: number }
-  // Whether a launch or a resume carried the task, rather than a message
   isLaunch?: boolean
 }[] = []
 
-// Return this session's review and its state, or hold what the hooks saw while it is not known.
-async function reviewNow(
-  $: EngineInterface,
-  seen: (typeof held)[number],
-): Promise<{ path: string; state?: StateFile } | undefined> {
+// Return the path of this session's review, or hold what the hooks saw while it is not known.
+async function reviewNow($: EngineInterface, seen: (typeof held)[number]): Promise<string | undefined> {
   const path = await read($, review)
-  if (path === '') {
-    held.push(seen.kind === 'sent' ? { ...seen, dev: await totalsOf($, [await $.session.id()]) } : seen)
-    return undefined
-  }
-  return { path, state: stateIn(await $.fs.read(path.replace(/\.review$/, '.state.json')).catch(() => '')) }
+  if (path !== '') return path
+  held.push(seen)
+  return undefined
 }
 
-// Remember this session's review once a write, a message or a command of its own names
+// Remember this session's review once a write, a message, a launch or a command of its own names
 // a review file or its state file whose state file lists this session's ID and review sessions,
 // unless the one in use still does.
 async function learnReview($: EngineInterface, text: string): Promise<void> {
@@ -629,22 +648,16 @@ async function learnReview($: EngineInterface, text: string): Promise<void> {
     const id = await $.session.id()
     // Keep the review in use while it is one, as while a merge edits the other files.
     if (current !== '') {
-      const kept = stateIn(await $.fs.read(current.replace(/\.review$/, '.state.json')).catch(() => ''))
+      const kept = await stateAt($, current)
       if (kept?.sessions?.includes(id) && kept.reviewers?.length) return
     }
-    const state = stateIn(await $.fs.read(`${base}.state.json`).catch(() => ''))
+    const state = await stateAt($, path)
     if (!state?.sessions?.includes(id) || !state.reviewers?.length) continue
     await update($, review, () => path)
     await $.store.set(`review:${id}`, path).catch(() => undefined)
-    // The state file's other sessions have ended,
-    // so their totals now are those when the task was held.
-    const others = (state.sessions ?? []).filter(one => one !== id)
-    const before = others.length > 0 ? await totalsOf($, others) : undefined
     for (const seen of held.splice(0)) {
-      const dev = seen.dev && before ? { ...sumOf([seen.dev, before]), ms: seen.dev.ms + before.ms } : seen.dev
-      if (seen.kind === 'sent') await noteSent($, seen.name, seen.text, seen.at, seen.isNew, dev, seen.isLaunch)
-      else if (seen.kind === 'result') await noteResult($, seen.name, seen.text, seen.at)
-      else await noteLaunched($, seen.name, seen.text, seen.at)
+      if (seen.kind === 'sent') await noteSent($, seen.name, seen.agent, seen.text, seen.at, seen.isLaunch)
+      else await noteResult($, seen.name, seen.agent, seen.text, seen.at)
     }
     return
   }
@@ -675,27 +688,43 @@ async function recallReview($: EngineInterface): Promise<void> {
   }
 }
 
-// Note a task or a withdrawal this session sends a review session, by message or command.
-// A task that a launch of a new session carries starts at no totals,
-// as the session has spent nothing,
-// though a task held until the state file names the session
-// is noted after the session may have worked on it.
+// Return the review session an agent ID or a name is of, with its agent:
+// by its entry in the state file of this session's review,
+// else by its Agent call's description, which is its name, as before the state file names it.
+async function reviewerOf($: EngineInterface, key: string): Promise<{ name: string; agent?: string } | undefined> {
+  const listed = (await $.agent.list().catch(() => [])).find(one => one.id === key || one.name === key)
+  const id = listed?.id ?? key
+  const path = await read($, review)
+  const state = path === '' ? undefined : await stateAt($, path)
+  const entry = state?.reviewers?.find(one => one.agent === id || one.name === key)
+  if (entry !== undefined) return { name: entry.name, agent: entry.agent ?? listed?.id }
+  if (listed === undefined || !NAME.test(listed.description)) return undefined
+  return { name: listed.description, agent: listed.id }
+}
+
+// Note a task, a withdrawal or another message this session sends a review session,
+// by message or by the launch of its agent.
+// A task that a launch carries starts at no totals, as the agent has spent nothing yet.
 async function noteSent(
   $: EngineInterface,
   name: string,
+  agent: string | undefined,
   text: string,
   at: number,
-  isNew = false,
-  dev?: Total & { ms: number },
   isLaunch = false,
 ): Promise<void> {
-  // Only a task or a withdrawal, as a session that never knows a review holds what it notes
-  if (!SENT.test(text) && !WITHDRAWAL.test(text)) return
-  const known = await reviewNow($, { kind: 'sent', name, text, at, isNew, isLaunch })
-  if (known === undefined) return
-  const all = await roundsOf($, known.path)
+  // Another message starts its talk, while a review is known
+  if (!SENT.test(text) && !WITHDRAWAL.test(text)) {
+    const path = await read($, review)
+    if (path === '') return
+    reviewerIn(await roundsOf($, path), name).talkedAt = at
+    await writeRounds($)
+    return
+  }
+  const path = await reviewNow($, { kind: 'sent', name, agent, text, at, isLaunch })
+  if (path === undefined) return
+  const all = await roundsOf($, path)
   const one = reviewerIn(all, name)
-  const totals = async () => totalsOf($, chainIn(all, known.state, name))
   const [, withdrawnList] = text.match(WITHDRAWAL) ?? []
   if (withdrawnList !== undefined) {
     const withdrawn = withdrawnList.split(/, /)
@@ -704,7 +733,7 @@ async function noteSent(
     // The task under way ends with its withdrawal, and the next one starts then, as on a result.
     if (one.pending[0] !== undefined && isWithdrawn(one.pending[0])) {
       one.freedAt = at
-      if (kept[0] !== undefined) kept[0].start = await totals()
+      if (kept[0] !== undefined) kept[0].start = spentIn(all, agent)
     }
     if (kept.length === 0 && one.pending.length > 0) one.withdrawnAt = at
     one.rounds -= one.pending.length - kept.length
@@ -716,7 +745,7 @@ async function noteSent(
     if (all.roundIsReport === true && round.length > 0 && round.every(commit => isSameCommit(withdrawn, commit))) {
       all.reports = Math.max(0, (all.reports ?? 0) - 1)
       all.roundIsReport = false
-      // so that the task sent again on a resume, at the same snapshot when nothing changed,
+      // so that the task sent again, at the same snapshot when nothing changed,
       // starts the round anew
       delete all.roundSnapshots
     }
@@ -731,39 +760,33 @@ async function noteSent(
   const kind: Kind = skill === 'code-review' ? 'reviewing' : 'verifying'
   const isSame = (task: Task) =>
     task.kind === kind && task.snapshots.length === snapshots.length && snapshots.every(commit => holds(task, commit))
-  // A task sent by message or a resume at a snapshot other than the round's
+  // A task sent by message at a snapshot other than the round's
   // starts a round of this session's,
   // and one that runs /check-fixes is a report, which ends its fixing since the first result,
   // as is one at the round's snapshot to a session that gave a result in the round
   // and holds no such task,
   // as a report that only declines goes at an unchanged snapshot;
-  // one a new session's launch carries, as its first, starts none
-  const last = all.roundSnapshots ?? []
-  const isNewSnapshot = last.length !== snapshots.length || snapshots.some(commit => !isSameCommit(last, commit))
+  // one a launch carries, as a review session's first, starts none,
+  // unless every review session holds it, per the poll,
+  // nor does a task the review session holds already, as one sent again after a failed run
+  const isHeld = one.pending.some(isSame)
+  const isNewSnapshot = !isSameSnapshots(all.roundSnapshots ?? [], snapshots)
+  // Its result in the round answered this very snapshot, not an earlier one
+  // that a report held for it waited on, or came before results kept what they answered
   const isReportAgain =
-    skill === 'check-fixes' && (one.lastRoundAt ?? -1) >= (all.roundAt ?? 0) && !one.pending.some(isSame)
-  if ((isNewSnapshot || isReportAgain) && !isLaunch) {
-    all.roundSnapshots = snapshots
-    // A round that found nothing had nothing to fix, so its span keeps the last fixing's time.
-    if (all.roundFound === true && all.firstResultAt !== undefined) all.lastFixMs = at - all.firstResultAt
-    if (skill === 'check-fixes') all.reports = (all.reports ?? 0) + 1
-    all.roundIsReport = skill === 'check-fixes'
-    all.roundAt = at
-    delete all.firstResultAt
-    delete all.roundFound
+    skill === 'check-fixes' &&
+    (one.lastRoundAt ?? -1) >= (all.roundAt ?? 0) &&
+    (one.lastSnapshots === undefined || isSameSnapshots(one.lastSnapshots, snapshots))
+  if ((isNewSnapshot || isReportAgain) && !isLaunch && !isHeld) {
+    startRound(all, snapshots, at, skill === 'check-fixes')
   }
   all.lastTask = { snapshots, at, pathOf }
-  if (!one.pending.some(isSame)) {
+  if (!isHeld) {
     one.startedAt ??= at
     one.withdrawnAt = undefined
-    const start = isNew ? NONE : await totals()
+    const start = isLaunch ? { ...NONE } : spentIn(all, agent)
     one.pending.push({ snapshots, kind, at, ...(one.pending.length === 0 && { start }) })
     one.rounds += 1
-  }
-  // This session's totals when the review's first task went out, from which its row counts
-  if (all.devStart === undefined) {
-    all.devIds = known.state?.sessions ?? [await $.session.id()]
-    all.devStart = dev ?? (await totalsOf($, all.devIds))
   }
   await writeRounds($)
 }
@@ -780,7 +803,7 @@ async function floorOf($: EngineInterface, name: string): Promise<number | undef
 
 // Start a review session's quiet watch anew once a send has moved where it counts from,
 // as a task to one with none out or the withdrawal of the task under way does,
-// but not a task queued behind another or one sent again, as by a resume,
+// but not a task queued behind another or one sent again,
 // so that its next notice comes QUIET_MS after that, not at a due doubled before it.
 async function unquiet($: EngineInterface, name: string, before: number | undefined): Promise<void> {
   if ((await read($, quietTold))[name] === undefined || (await floorOf($, name)) === before) return
@@ -793,14 +816,40 @@ async function unnudge($: EngineInterface, name: string): Promise<void> {
   await update($, nudged, all => Object.fromEntries(Object.entries(all).filter(([one]) => one !== name)))
 }
 
-// Note a review session's result as it reaches this session:
+// Note a task, a withdrawal or another message that goes to a review session,
+// by message or by the launch of its agent:
+// a nudge starts its nudging, unless one it has not answered has,
+// and a task or a withdrawal ends it.
+async function noteTo(
+  $: EngineInterface,
+  to: { name: string; agent?: string },
+  text: string,
+  at: number,
+  isLaunch = false,
+): Promise<void> {
+  const before = await floorOf($, to.name)
+  await noteSent($, to.name, to.agent, text, at, isLaunch)
+  if (NUDGE.test(text)) await update($, nudged, all => (all[to.name] === undefined ? { ...all, [to.name]: at } : all))
+  if (SENT.test(text) || WITHDRAWAL.test(text)) {
+    await unnudge($, to.name)
+    await unquiet($, to.name, before)
+  }
+}
+
+// Note a review session's result as its turn hands it back to this session:
 // it ends the oldest task out whose snapshots its first line names, with those before it,
 // and gives as new findings those of its own letter whose numbers pass the highest
 // that earlier results gave, which every result raises, whether or not it ends a task.
-async function noteResult($: EngineInterface, name: string, body: string, at: number): Promise<void> {
-  const known = await reviewNow($, { kind: 'result', name, text: body, at })
-  if (known === undefined) return
-  const all = await roundsOf($, known.path)
+async function noteResult(
+  $: EngineInterface,
+  name: string,
+  agent: string | undefined,
+  body: string,
+  at: number,
+): Promise<void> {
+  const path = await reviewNow($, { kind: 'result', name, agent, text: body, at })
+  if (path === undefined) return
+  const all = await roundsOf($, path)
   const one = reviewerIn(all, name)
   const first = body.split('\n')[0] ?? ''
   const named = (first.match(new RegExp(COMMIT, 'g')) ?? []).filter(commit =>
@@ -831,13 +880,14 @@ async function noteResult($: EngineInterface, name: string, body: string, at: nu
   one.lastRoundMs = at - Math.max(one.pending[0]?.at ?? at, one.freedAt)
   one.totalMs = (one.totalMs ?? 0) + one.lastRoundMs
   // What the round spent, and where the next one starts
-  const totals = await totalsOf($, chainIn(all, known.state, name))
+  const totals = spentIn(all, agent)
   const start = one.pending[0]?.start
   if (start !== undefined) one.lastRoundTotal = since(totals, start)
   else delete one.lastRoundTotal
   // Whether the task the result answers is of the round under way, not a late one of an earlier
   const answered = one.pending[i]
   const isRound = answered !== undefined && (all.roundSnapshots ?? []).every(commit => holds(answered, commit))
+  if (answered !== undefined) one.lastSnapshots = answered.snapshots
   one.pending.splice(0, i + 1)
   if (one.pending[0] !== undefined) one.pending[0].start = totals
   one.freedAt = at
@@ -849,175 +899,7 @@ async function noteResult($: EngineInterface, name: string, body: string, at: nu
   await writeRounds($)
 }
 
-// Note the session a launch or a resume of a review session started, from the job it printed,
-// as `claude agents --json --all` gives that job's session ID.
-async function noteLaunched($: EngineInterface, name: string, job: string, at: number): Promise<void> {
-  const known = await reviewNow($, { kind: 'launched', name, text: job, at })
-  if (known === undefined) return
-  const path = known.path
-  try {
-    const ran = await $.process.run(['claude', 'agents', '--json', '--all'], { timeoutMs: 20000 })
-    const agents = JSON.parse(ran.stdout) as Agent[]
-    const id = agents.find(agent => agent.id?.startsWith(job))?.sessionId
-    if (id === undefined) return
-    const one = reviewerIn(await roundsOf($, path), name)
-    if (one.sessions.some(session => session.id === id)) return
-    one.sessions.push({ id, since: at })
-    await writeRounds($)
-  } catch (error) {
-    $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' })
-  }
-}
-
-// Return the name of the review session that ran as a session, as this session's review gives it:
-// its rounds file, else its state file.
-async function nameOf($: EngineInterface, id: string): Promise<string | undefined> {
-  const path = await read($, review)
-  if (path === '' || id === '') return undefined
-  const all = await roundsOf($, path)
-  const kept = Object.entries(all.reviewers).find(([, one]) => one.sessions.some(session => session.id === id))
-  if (kept !== undefined) return kept[0]
-  const state = stateIn(await $.fs.read(path.replace(/\.review$/, '.state.json')).catch(() => ''))
-  return state?.reviewers?.find(one => one.session === id)?.name
-}
-
-// This session's facts, as its file holds them, once read,
-// the session they are of, as an in-process resume changes it,
-// the subagents that run now, by their IDs, whether its main loop runs a turn now,
-// and the write of its facts file that waits
-let facts: SessionFacts | undefined
-let factsSession = ''
-const running = new Set<string>()
-let isInTurn = false
-let factsTimer: Timer | undefined
-// The session's cost after its last response in this process, from which the next one's rise counts
-let lastCost = 0
-
-// Return this session's facts, read from its file the first time, as after a reload.
-async function ownFacts($: EngineInterface): Promise<SessionFacts> {
-  const id = await $.session.id()
-  if (facts !== undefined && factsSession === id) return facts
-  const home = (await $.env.get('HOME')) ?? ''
-  const kept = factsIn(await $.fs.read(`${home}/${FACTS}/${id}.json`).catch(() => ''))
-  factsSession = id
-  facts = kept ?? { totals: { input: 0, output: 0, cost: 0 }, turnsMs: 0, subagents: 0 }
-  const usd = (await $.session.usage()).cost?.usd
-  lastCost = usd ?? 0
-  // What the session's whole cost passes the file's count by, as its history before the file
-  if (usd !== undefined && usd > facts.totals.cost + (facts.costBefore ?? 0)) {
-    facts.costBefore = usd - facts.totals.cost
-  }
-  running.clear()
-  return facts
-}
-
-// Write this session's facts file, through a file of its own renamed over it,
-// so that no session reads it half written.
-async function writeFacts($: EngineInterface): Promise<void> {
-  const own = await ownFacts($)
-  own.subagents = running.size
-  const home = (await $.env.get('HOME')) ?? ''
-  const path = `${home}/${FACTS}/${factsSession}.json`
-  try {
-    await $.fs.write(`${path}.new`, JSON.stringify({ ...own, usage: own.usage && { shape: USAGE_SHAPE, ...own.usage } }))
-    await $.process.run(['mv', `${path}.new`, path])
-  } catch (error) {
-    $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' })
-  }
-}
-
-// Write this session's facts file soon, or at once.
-function keepFacts($: EngineInterface, isNow = false): void {
-  if (factsTimer !== undefined && !isNow) return
-  factsTimer?.cancel()
-  factsTimer = $.clock.after(isNow ? 0 : FACTS_WRITE_MS, () => {
-    factsTimer = undefined
-    void writeFacts($)
-  })
-}
-
-// Note that this session or a subagent of its did something now, and return its facts.
-async function noteActive($: EngineInterface, agentId?: string): Promise<SessionFacts> {
-  const own = await ownFacts($)
-  own.activeAt = await $.clock.now()
-  if (agentId !== undefined) running.add(agentId)
-  return own
-}
-
 export const register: Register = on => {
-  // Keep this session's facts from its turns, its responses and its tools,
-  // for the Cockpit of the session it reviews for.
-  on('turn.start', async ($, e, next) => {
-    const started = await next(e)
-    await noteActive($, e.agentId)
-    if (e.agentId === undefined) isInTurn = true
-    keepFacts($)
-    return started
-  })
-  on('turn.step', async function* ($, e, next) {
-    const response = yield* next(e)
-    const own = await noteActive($, e.agentId)
-    const usage = response?.usage
-    if (usage) {
-      own.totals.input += usage.input_tokens + usage.cache_creation_input_tokens
-      own.totals.output += usage.output_tokens
-      const cost = (await $.session.usage()).cost?.usd ?? lastCost
-      own.totals.cost += Math.max(0, cost - lastCost)
-      lastCost = cost
-      if (e.agentId === undefined) {
-        own.model = usage.model
-        own.context = usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens
-        if (typeof e.effort === 'string') own.effort = e.effort
-      }
-    }
-    keepFacts($)
-    return response
-  })
-  on('turn.complete', async ($, e, next) => {
-    // Before anything that may throw, so that the turn's end always shows
-    if (e.agentId === undefined) isInTurn = false
-    const ended = await next(e)
-    const own = await noteActive($)
-    if (e.agentId === undefined) own.turnsMs += e.durationMs
-    else running.delete(e.agentId)
-    keepFacts($, true)
-    return ended
-  })
-  on('tool.call', async ($, e, next) => {
-    await noteActive($, e.agentId)
-    const ran = await next(e)
-    const own = await noteActive($, e.agentId)
-    // Its own result, sent to the session it reviews for, ends its talk and its finishing.
-    if (e.agentId === undefined && e.tool === 'SendMessage' && RESULT_LINE.test(String(e.message ?? '').trim())) {
-      own.resultAt = own.activeAt
-    }
-    keepFacts($)
-    return ran
-  })
-  // A prompt has it talk or finish its last task: the user's text or a message has it talk,
-  // and the notice or hand-back of its own background run has it finish,
-  // each from when it began, so not across the idle time before:
-  // a prompt that starts a turn, or one queued while the other state is on,
-  // starts its own state anew, and one queued while its own state is on goes on with it.
-  on('prompt.submit', async ($, e, next) => {
-    const submitted = await next(e)
-    const kind = e.origin.kind
-    const isNotice =
-      kind === 'task-notification' ||
-      /^(?:Another Claude session sent a message:\n)?<(?:task-notification|agent-message)\b/.test(e.text)
-    const isTalk = ['composer', 'bridge', 'sdk', 'peer', 'peer-send-message', 'channel'].includes(kind)
-    if (!isNotice && !isTalk) return submitted
-    const own = await ownFacts($)
-    const at = await $.clock.now()
-    const isQueued = e.turnId !== undefined && isInTurn
-    const isTalking = own.talkingSince !== undefined && own.talkingSince > (own.resultAt ?? 0)
-    if (isNotice) {
-      own.talkingSince = undefined
-      if (!isQueued || isTalking) own.wokeSince = at
-    } else if (!isQueued || !isTalking) own.talkingSince = at
-    keepFacts($)
-    return submitted
-  })
   // Ask for the review sessions now, once the session has started.
   let pollNow: () => Promise<void> = async () => {}
   // Forget the cached trees of the work, as on a snapshot run,
@@ -1026,10 +908,130 @@ export const register: Register = on => {
   // Poll fast until then, in milliseconds since the epoch, after a launch or a message.
   let fastUntil = 0
 
+  // Keep in the rounds file what the turns, the responses and the tools
+  // of every agent of this session do while its review is known,
+  // so that each review session's tree of agents counts its own, and DEV the rest.
+  on('turn.start', async ($, e, next) => {
+    const started = await next(e)
+    if (e.agentId === undefined) isInTurn = true
+    if (await noteActive($, e.agentId)) keepRounds($)
+    return started
+  })
+  // Add each response's tokens, and its cost as the rise in the session's cost since the last,
+  // to its agent's figures, or the main loop's, which take its model from it.
+  on('turn.step', async function* ($, e, next) {
+    const response = yield* next(e)
+    const usage = response?.usage
+    // The rise counts from the last response, whether or not the review was known then.
+    let rise = 0
+    if (usage) {
+      const cost = (await $.session.usage()).cost?.usd
+      rise = cost === undefined || lastCost === undefined ? 0 : Math.max(0, cost - lastCost)
+      lastCost = cost ?? lastCost
+    }
+    const all = await noteActive($, e.agentId)
+    if (all === undefined) return response
+    if (usage) {
+      const input = usage.input_tokens + usage.cache_creation_input_tokens
+      const one = e.agentId === undefined ? devIn(all) : agentIn(all, e.agentId)
+      one.input += input
+      one.output += usage.output_tokens
+      one.cost += rise
+      one.model = usage.model
+      if (e.agentId !== undefined) agentIn(all, e.agentId).context = input + usage.cache_read_input_tokens
+      else if (typeof e.effort === 'string') devIn(all).effort = e.effort
+    }
+    keepRounds($)
+    return response
+  })
+  // A compaction's tokens and cost go to the loop that compacted,
+  // as no step of that loop carries them.
+  on('session.compact', async ($, e, next) => {
+    const compacted = await next(e)
+    const usage = 'usage' in compacted ? compacted.usage : undefined
+    const cost = (await $.session.usage()).cost?.usd
+    const rise = cost === undefined || lastCost === undefined ? 0 : Math.max(0, cost - lastCost)
+    lastCost = cost ?? lastCost
+    const all = await noteActive($, e.agentId)
+    if (all !== undefined && (rise > 0 || usage !== undefined)) {
+      const one = e.agentId === undefined ? devIn(all) : agentIn(all, e.agentId)
+      one.cost += rise
+      if (usage !== undefined) {
+        one.input += usage.input_tokens + usage.cache_creation_input_tokens
+        one.output += usage.output_tokens
+      }
+      keepRounds($)
+    }
+    return compacted
+  })
+  // A review session's turn ends with its report: one that opens with a result ends its round,
+  // and any ends its nudging, as it answers a nudge once it goes on.
+  on('turn.complete', async ($, e, next) => {
+    // Before anything that may throw, so that the turn's end always shows
+    if (e.agentId === undefined) isInTurn = false
+    const ended = await next(e)
+    const all = await noteActive($, e.agentId)
+    if (all !== undefined) {
+      if (e.agentId === undefined) devIn(all).ms += e.durationMs
+      keepRounds($, true)
+    }
+    const agent = e.agentId
+    const one = agent === undefined ? undefined : await reviewerOf($, agent)
+    if (one !== undefined) {
+      await unnudge($, one.name)
+      // Its result line opens the report, or follows a warning the engine put before it,
+      // there only as the rules give it, maybe in marks,
+      // as a report may name a result further on that it is not
+      const lines = e.answer.trim().split('\n')
+      const later = lines.slice(1, 5).findIndex(line => EXACT_RESULT_LINE.test(line.trim()))
+      const at = RESULT_LINE.test(lines[0]?.trim() ?? '') ? 0 : later >= 0 ? later + 1 : -1
+      // A run that an error or an interrupt ended gave no result, whatever it wrote
+      const isEnded = e.reason === 'error' || e.reason === 'aborted'
+      if (at >= 0 && !isEnded) {
+        await noteResult($, one.name, agent, lines.slice(at).join('\n').trim(), await $.clock.now())
+      }
+      void pollNow()
+    }
+    return ended
+  })
+  // Note when an agent starts and ends a tool, as a long one shows nothing else done meanwhile.
+  on('tool.call', async ($, e, next) => {
+    if (e.agentId === undefined) return next(e)
+    await noteActive($, e.agentId)
+    const ran = await next(e)
+    if (await noteActive($, e.agentId)) keepRounds($)
+    return ran
+  })
+  // Keep the agent that spawned each new agent, '' for the main loop,
+  // so that what an agent spends counts for the tree it is in.
+  // A spawn of the main loop's whose description is a review session's name launches it,
+  // with its first task after the rules in its prompt, which may name the review.
+  on('agent.spawn', async ($, e, next) => {
+    const spawned = await next(e)
+    if (spawned.deny !== undefined || spawned.agentId === undefined || e.resume !== undefined) return spawned
+    const agent = spawned.agentId
+    const isLaunch = e.parentAgentId === undefined && NAME.test(e.description)
+    if (isLaunch) await learnReview($, e.prompt)
+    const path = await read($, review)
+    if (path !== '') {
+      agentIn(await roundsOf($, path), agent).parent = e.parentAgentId ?? ''
+      keepRounds($)
+    }
+    if (isLaunch) {
+      const i = e.prompt.search(FIRST_TASK)
+      const at = await $.clock.now()
+      if (i >= 0) await noteTo($, { name: e.description, agent }, e.prompt.slice(i), at, true)
+      // Look at the review sessions right after, as the launch starts one.
+      fastUntil = at + FAST_MS
+      void pollNow()
+    }
+    return spawned
+  })
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    // When this handler started, as on a reload, to tell the records written before it
-    const handlerStartedAt = await $.clock.now()
+    // The next response's rise counts from the session's cost now, unless a step read it.
+    lastCost ??= (await $.session.usage()).cost?.usd
 
     // The command that shows the Autoreview Cockpit, `autoreview-cockpit`,
     // as the autoreview skill takes `autoreview`.
@@ -1057,12 +1059,6 @@ export const register: Register = on => {
     }
 
     const home = (await $.env.get('HOME')) ?? ''
-    // Drop the facts files no session wrote for FACTS_KEPT_MS.
-    for (const entry of await $.fs.list(`${home}/${FACTS}`).catch(() => [])) {
-      if (entry.kind === 'file' && handlerStartedAt - entry.mtimeMs > FACTS_KEPT_MS) {
-        await $.process.run(['rm', '-f', `${home}/${FACTS}/${entry.name}`]).catch(() => undefined)
-      }
-    }
     // The autoreview skill's snapshot script, which builds the trees this pane compares,
     // the same one the fixing session runs:
     // the installed skill's for a development copy of the plugin,
@@ -1231,21 +1227,30 @@ export const register: Register = on => {
     }
 
     // What this session's review tells, read again whenever its state file or review file changes:
-    // the review file's path, the fixing session's IDs and the review sessions,
-    // as the state file gives them, the count of the review file's findings by letter,
+    // the review file's path, the review sessions, as the state file gives them,
+    // the count of the review file's findings by letter,
     // whether the review is paused, and whether at the 5-hour limit,
     // the shares of the weekly and 5-hour usage at which it pauses,
     // and the snapshots of a change with nothing new to review
     type Parsed = {
       path: string
-      ids: string[]
-      attached: { name: string; sessionId?: string; startedAt?: number; effort?: string }[]
+      reviewSessions: {
+        name: string
+        agent?: string
+        startedAt?: number
+        effort?: string
+        model?: string
+        before?: Before
+      }[]
       findings: Record<string, number>
       isPaused: boolean
       isPausedAtFiveHours: boolean
       weekLimit?: number
       fiveHourLimit?: number
       nothingNewAt: string[]
+      // What the rounds file lacks of what this session did
+      // before the plugin of this version ran the review
+      before?: Before
     }
     let parsed: { stamp: string; file: Parsed } | undefined
     // This session's review, as this session last named it,
@@ -1274,18 +1279,9 @@ export const register: Register = on => {
       for (const [, letter = ''] of text.matchAll(HEADING)) findings[letter] = (findings[letter] ?? 0) + 1
       const file: Parsed = {
         path,
-        ids: state.sessions,
-        attached: (state.reviewers ?? []).flatMap(one => {
-          if (typeof one?.name !== 'string') return []
-          const startedAt = one.started === undefined ? Number.NaN : Date.parse(one.started.replace(' ', 'T'))
-          return [
-            {
-              name: one.name,
-              ...(typeof one.session === 'string' && { sessionId: one.session }),
-              ...(Number.isFinite(startedAt) && { startedAt }),
-              ...(typeof one.effort === 'string' && { effort: one.effort }),
-            },
-          ]
+        reviewSessions: (state.reviewers ?? []).map(({ started, ...one }) => {
+          const startedAt = Date.parse((started ?? '').replace(' ', 'T'))
+          return { ...one, ...(Number.isFinite(startedAt) && { startedAt }) }
         }),
         findings,
         isPaused: state.paused !== undefined,
@@ -1293,6 +1289,7 @@ export const register: Register = on => {
         ...(typeof state.limits?.week === 'number' && { weekLimit: state.limits.week }),
         ...(typeof state.limits?.fiveHour === 'number' && { fiveHourLimit: state.limits.fiveHour }),
         nothingNewAt: (state.nothingNewAt ?? []).filter(one => typeof one === 'string'),
+        ...(state.before !== undefined && { before: state.before }),
       }
       parsed = { stamp, file }
       return file
@@ -1350,112 +1347,19 @@ export const register: Register = on => {
       if (last.error?.text !== text) await update($, board, one => ({ ...one, error: { text, since: now } }))
     }
 
-    // The sessions that `claude agents` lists, cached while no session's status file changes,
-    // since each running session keeps its status in `<pid>.json` there,
-    // and for less time while a row is busy or waiting, since a killed session's file stays
-    let agentsCache: { key: string; at: number; agents: Agent[] } | undefined
-    const listAgents = async (now: number): Promise<Agent[] | undefined> => {
-      let key: string | undefined
-      try {
-        const entries = await $.fs.list(`${home}/.claude/sessions`)
-        key = entries
-          .filter(one => /^\d+\.json$/.test(one.name))
-          .map(one => `${one.name}:${one.size}:${one.mtimeMs}`)
-          .sort()
-          .join(' ')
-      } catch {
-        key = undefined
-      }
-      const maxAge = isLive ? LIVE_AGENTS_MS : AGENTS_MS
-      if (key !== undefined && agentsCache?.key === key && now - agentsCache.at < maxAge) return agentsCache.agents
-      const listed = await run(['claude', 'agents', '--json', '--all'])
-      if (listed === undefined) return undefined
-      const agents: Agent[] = JSON.parse(listed)
-      agentsCache = key === undefined ? undefined : { key, at: now, agents }
-      return agents
-    }
-
-    // The facts file of each session, read again once it changes
-    const factsFiles = new Map<string, { stamp: string; facts?: SessionFacts }>()
-    const sessionFacts = async (id: string): Promise<SessionFacts | undefined> => {
-      const path = `${home}/${FACTS}/${id}.json`
-      const stat = await $.fs.stat(path).catch(() => undefined)
-      if (stat === undefined) return undefined
-      const stamp = `${stat.size}:${stat.mtimeMs}`
-      const cached = factsFiles.get(id)
-      if (cached?.stamp === stamp) return cached.facts
-      const facts = factsIn(await $.fs.read(path).catch(() => ''))
-      factsFiles.set(id, { stamp, facts })
-      return facts
-    }
-
-    // The model and the context of a session's last response, from the end of its transcript,
-    // for a session that keeps no facts file yet, as one that has done nothing
-    // since its copy of the plugin began keeping them, or runs one that keeps none;
-    // read again once its transcript changes, whose path is kept,
-    // and looked up only while none is kept, or the one kept is gone
-    const lastUsages = new Map<string, { path: string; stamp: string; usage?: Partial<SessionFacts> }>()
-    const lastUsageOf = async (id: string): Promise<Partial<SessionFacts> | undefined> => {
-      if (id === '') return undefined
-      const cached = lastUsages.get(id)
-      let path = cached?.path
-      let stat = path === undefined ? undefined : await $.fs.stat(path).catch(() => undefined)
-      if (stat === undefined) {
-        const script = 'ls -t "$HOME"/.claude/projects/*/"$1".jsonl 2>/dev/null | head -n 1'
-        path = await run(['sh', '-c', script, 'sh', id])
-        stat = path ? await $.fs.stat(path).catch(() => undefined) : undefined
-      }
-      if (path === undefined || stat === undefined) return undefined
-      const stamp = `${stat.size}:${stat.mtimeMs}`
-      if (cached?.path === path && cached.stamp === stamp) return cached.usage
-      let usage: Partial<SessionFacts> | undefined
-      const tail = (await run(['tail', '-c', '262144', path])) ?? ''
-      for (const line of tail.split('\n').reverse()) {
-        if (!line.includes('"type":"assistant"') || line.includes('"isSidechain":true')) continue
-        try {
-          const message = JSON.parse(line).message
-          const used = message?.usage
-          // A line the engine made up, as its model `<synthetic>` says, is no response.
-          if (typeof message?.model !== 'string' || message.model.startsWith('<')) continue
-          if (typeof used?.input_tokens !== 'number') continue
-          const context =
-            used.input_tokens + (used.cache_creation_input_tokens ?? 0) + (used.cache_read_input_tokens ?? 0)
-          usage = { model: message.model, context }
-          break
-        } catch {
-          // A line the tail cut in two
-        }
-      }
-      lastUsages.set(id, { path, stamp, usage })
-      return usage
-    }
-
-    // What a review session's rounds and the facts files of the sessions it ran as tell:
+    // What a review session's rounds and its tree of agents tell:
     // its oldest task out, timed from when it came or the task before it ended, whichever is later,
-    // its rounds and their times, the totals of all those sessions,
+    // its rounds and their times, what its tree spent,
     // what its round under way spent, else its last one,
-    // when any of them last did anything,
-    // and the model, effort, context, talk and subagents of the one it runs as now, `current`,
-    // its talk and its finishing only past the end of its last task
-    const describe = async (one: Rounds['reviewers'][string] | undefined, chain: string[], current: string) => {
-      // Its oldest task and that task's start as they were before the facts are read,
-      // as a hook may set a start from fresher facts meanwhile, which these must not reset
+    // when an agent of its tree last did anything,
+    // and when its talk started, past the end of its last task
+    const describe = (one: Rounds['reviewers'][string] | undefined, spent: Total & { activeAt?: number }) => {
       const oldest = one?.pending[0]
-      const start = oldest?.start
-      const facts = await Promise.all(chain.map(sessionFacts))
-      const kept = facts.filter((found): found is SessionFacts => found !== undefined)
-      const newest: Partial<SessionFacts> | undefined =
-        facts[chain.lastIndexOf(current)] ?? (await lastUsageOf(current))
       const freedAt = one?.freedAt ?? 0
-      const activeAt = Math.max(0, ...kept.map(facts => facts.activeAt ?? 0))
-      const totals = sumOf(kept.map(facts => facts.totals))
-      // Its whole cost, history included, for the tables, while its rounds count the rises alone
-      const wholeCost = wholeCostOf(kept)
-      // Zero the start only on a reset, not on a session whose facts file is gone
-      const isEveryKept = facts.every(found => found !== undefined)
-      const isReset = start !== undefined && oldest?.start === start && isEveryKept && isBelow(totals, start)
-      if (oldest !== undefined && isReset) {
-        oldest.start = NONE
+      const { activeAt = 0, ...totals } = spent
+      // Zero the start on a reset, should the figures it was taken from drop
+      if (oldest?.start !== undefined && isBelow(totals, oldest.start)) {
+        oldest.start = { ...NONE }
         isRoundsMoved = true
       }
       const round = oldest?.start !== undefined ? since(totals, oldest.start) : oldest ? undefined : one?.lastRoundTotal
@@ -1469,23 +1373,16 @@ export const register: Register = on => {
         ...(one?.lastFound !== undefined && { lastFound: one.lastFound }),
         ...(one?.withdrawnAt !== undefined && { withdrawnAt: one.withdrawnAt }),
         totals,
-        wholeCost,
         ...(round !== undefined && { round }),
         ...(activeAt > 0 && { activeAt }),
-        ...(newest?.model !== undefined && { modelId: newest.model, model: modelName(newest.model) }),
-        ...(newest?.effort !== undefined && { effort: newest.effort }),
-        ...(newest?.context !== undefined && { context: newest.context }),
-        ...(newest?.talkingSince !== undefined &&
-          newest.talkingSince > freedAt && { talkingSince: newest.talkingSince }),
-        ...(newest?.wokeSince !== undefined && newest.wokeSince > freedAt && { wokeSince: newest.wokeSince }),
-        subagents: newest?.subagents ?? 0,
+        ...(one?.talkedAt !== undefined && one.talkedAt > freedAt && { talkingSince: one.talkedAt }),
       }
     }
 
     // When a review session last did anything, if QUIET_MS ago or more,
     // and no earlier than `floor`,
     // as after a sleep of the machine, a reload, or a wait on a prompt;
-    // never for one that keeps no facts file, as one started before facts files were kept
+    // never for one whose tree did nothing this session saw
     const quietSinceOf = (activeAt: number | undefined, now: number, floor: number): number | undefined => {
       if (activeAt === undefined) return undefined
       const last = Math.max(floor, activeAt)
@@ -1493,12 +1390,9 @@ export const register: Register = on => {
     }
 
     // By name, the review sessions whose last quiet notice has not entered yet,
-    // and by session ID, when the poll saw each session's status change, or first saw it
+    // and when the poll saw each one's status change, or first saw it
     const telling = new Set<string>()
     const seenSince = new Map<string, { status: string; at: number }>()
-    // The review sessions blocked on their tasks that this session was told of, by session ID,
-    // each with when to tell of it again, never but after a notice that did not enter
-    const blockedTold = new Map<string, number>()
     // The usage windows whose limit's notice is on its way,
     // and when one that did not enter goes again, by window
     const limitTelling = new Set<string>()
@@ -1509,16 +1403,13 @@ export const register: Register = on => {
     let isBehindTelling = false
     // Whether a poll moved a start to 0 in the rounds, which it writes once its rows are done
     let isRoundsMoved = false
-    // Whether a poll of this load of the plugin has run, and whether one has known a review
-    let hasPolled = false
+    // Whether a poll of this load of the plugin has known a review
     let hasKnownReview = false
     // When the polls went on after a gap that means the machine slept
     let awakeAt = 0
 
     // Whether a review session is busy, which keeps the polls fast
     let isActive = false
-    // Whether one is busy or waiting, which keeps the list of sessions fresh
-    let isLive = false
     // The redraws every tick while a row shows a clock,
     // with the count of ticks, and when a poll last saw it move
     let ticker: Timer | undefined
@@ -1576,9 +1467,7 @@ export const register: Register = on => {
         // so that a reload shows the rows of before until it finds the review again,
         // and empty it once a review it knew goes away.
         if (!file) {
-          await takeUsage($).catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
           isActive = false
-          isLive = false
           tickWhile(false, now)
           const isStale = last.reviewers.length > 0 || last.error !== undefined
           if (hasKnownReview && isStale) await update($, board, () => ({ reviewers: [], snapshots: [] }))
@@ -1587,29 +1476,11 @@ export const register: Register = on => {
         hasKnownReview = true
 
         const all = await roundsOf($, file.path)
-        // Keep each session the state file names among those its review session ran as,
-        // as one launched before the rounds file was kept, so that its tokens stay in the sums
-        // once the entry moves on to a copy.
-        let isAdded = false
-        for (const one of file.attached) {
-          const ran = reviewerIn(all, one.name).sessions
-          if (one.sessionId === undefined || ran.some(session => session.id === one.sessionId)) continue
-          ran.unshift({ id: one.sessionId, since: one.startedAt ?? now })
-          isAdded = true
-        }
-        if (isAdded) await writeRounds($)
-        // The sessions each review session ran as, the oldest first
-        const state = { reviewers: file.attached.map(one => ({ name: one.name, session: one.sessionId })) }
-        const chainOf = (one: Parsed['attached'][number]) => chainIn(all, state, one.name)
-        // A failure here costs the usage table alone.
-        await takeUsage($, file.attached.flatMap(chainOf)).catch(error =>
-          $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }),
-        )
-        // The windows the limits go by, with the review sessions' newest reading taken
+        // The windows the limits go by
         const windows = (await read($, usage)).windows
 
         // Check the usage limits as soon as the review file is found,
-        // so that a listing of the sessions that fails, or a row that fails to build, stops none.
+        // so that a row that fails to build stops none.
         // Tell this session once a window of the plan's usage reaches its share in the state file,
         // as the autoreview skill pauses the review then:
         // once per window, its reset and its share,
@@ -1687,127 +1558,104 @@ export const register: Register = on => {
           tell(kind, text, toldKey, key)
         }
 
-        // Keep the rows as they were when the sessions cannot be listed, and say so.
-        const agents = await listAgents(now)
-        if (agents === undefined) {
-          await noteError('claude agents failed', now)
-          return
+        // The agents, with the parent of each one listed whose spawn the rounds miss,
+        // as a forked skill's, and what each tree of them spent
+        const listed = await $.agent.list()
+        let hasNewParent = false
+        for (const one of listed) {
+          if (all.agents?.[one.id]?.parent !== undefined) continue
+          agentIn(all, one.id).parent = one.parentId ?? ''
+          hasNewParent = true
         }
-        // Take a review session by its session ID, or by its name for an Attach line with none,
-        // where a copy may share it: the one still running wins.
-        const pick = ({ name, sessionId }: { name: string; sessionId?: string }): Agent =>
-          sessionId !== undefined
-            ? (agents.find(agent => agent.sessionId === sessionId) ?? { name, sessionId })
-            : (agents.filter(agent => agent.name === name).sort((a, b) => Number(!a.status) - Number(!b.status))[0] ?? {
-                name,
-              })
-        // Busy or waiting while it runs, else blocked or failed as its job ended,
-        // and idle otherwise, an ended session included, as its next task resumes it
-        const statusOf = (agent: Agent): Reviewer['status'] =>
-          agent.status === 'busy' || agent.status === 'waiting'
-            ? agent.status
-            : agent.state === 'blocked' || agent.state === 'failed'
-              ? agent.state
-              : 'idle'
-        const sessions = file.attached
+        if (hasNewParent) keepRounds($)
+        const agents = all.agents ?? {}
+        const dev = all.dev
+        const spent = treesOf(agents)
+        // The review sessions' agents, at the tops of their trees,
+        // and the agents that work now: for each review session, those under it, by its agent,
+        // and for this session, every one outside the review sessions' trees
+        const tops = new Set(file.reviewSessions.flatMap(one => (one.agent === undefined ? [] : [one.agent])))
+        const working: Record<string, number> = {}
+        let devWorking = 0
+        for (const one of listed) {
+          if (!LIVE.includes(one.status)) continue
+          const top = topOf(agents, one.id)
+          if (!tops.has(top)) devWorking += 1
+          else if (top !== one.id) working[top] = (working[top] ?? 0) + 1
+        }
+        // A review session's state, by its agent's in the agent list:
+        // busy while it runs a turn, is about to, or waits on an Agent call of its own,
+        // as on its @code-review, failed once it failed or was stopped,
+        // and idle otherwise, as between its turns,
+        // and once it ended or the list dropped it, as a message goes on with it then
+        const statusOf = (agent: AgentInfo | undefined): Reviewer['status'] =>
+          agent === undefined
+            ? 'idle'
+            : agent.status === 'running' || agent.status === 'pending' || agent.status === 'waiting'
+              ? 'busy'
+              : agent.status === 'failed' || agent.status === 'killed'
+                ? 'failed'
+                : 'idle'
+        const described = file.reviewSessions
           .map(one => {
-            const chain = chainOf(one)
-            // The session its Attach line names, else the last it ran as,
-            // as a copy a plain resume started has its task withdrawn while the session goes on
-            const sessionId = one.sessionId ?? chain[chain.length - 1]
-            const current = sessionId ?? ''
-            const agent = pick({ name: one.name, sessionId })
             const label = NAME.test(one.name) ? one.name.slice(-1).toUpperCase() : one.name
-            const before = last.reviewers.find(row => row.label === label)
-            return {
-              label,
-              name: one.name,
-              agent,
-              status: statusOf(agent),
-              before,
-              attachedStart: one.startedAt,
-              launchEffort: one.effort,
-              chain,
-              current,
-            }
-          })
-          .sort((a, b) => a.label.localeCompare(b.label))
-
-        // The tree a snapshot taken now would hold, cached per directory for the poll
-        const currents = new Map<string, Promise<string | undefined>>()
-        const currentOf = (where: string) => {
-          const current = currents.get(where) ?? treeNow(where, now)
-          currents.set(where, current)
-          return current
-        }
-        // The repo and branch of each worktree, cached per directory for the poll
-        const worktrees = new Map<string, ReturnType<typeof worktreeOf>>()
-        const worktreeAt = (where: string) => {
-          const worktree = worktrees.get(where) ?? worktreeOf(where)
-          worktrees.set(where, worktree)
-          return worktree
-        }
-        const described = await Promise.all(
-          sessions.map(async session => {
-            const facts = await describe(all.reviewers[session.name], session.chain, session.current)
-            // Idle, not blocked, with no task out,
-            // as when its reply ended asking the user something:
-            // it has nothing to do until its next task, and the fixing session asks the user.
-            const status = session.status === 'blocked' && facts.task === undefined ? 'idle' : session.status
-            // Busy, on its task or after its result, as on a background run it left behind,
-            // or idle with its task out, as on a background run of its own or once ended
-            const id = session.agent.sessionId ?? ''
-            const seen = seenSince.get(id)
-            if (seen?.status !== status) seenSince.set(id, { status, at: now })
+            const status = statusOf(listed.find(agent => agent.id === one.agent))
+            const tree = one.agent === undefined ? undefined : spent[one.agent]
+            const own = describe(all.reviewers[one.name], tree ?? NONE)
+            // With what it did before its adoption added, its round under way aside
+            const facts =
+              one.before === undefined
+                ? own
+                : {
+                    ...own,
+                    rounds: own.rounds + one.before.rounds,
+                    totalMs: (own.totalMs ?? 0) + one.before.ms,
+                    totals: sumOf([own.totals, one.before]),
+                    // Its last round's until it ends one of its own
+                    ...(own.lastRoundMs === undefined &&
+                      one.before.lastMs !== undefined && { lastRoundMs: one.before.lastMs }),
+                    ...(own.lastFound === undefined &&
+                      one.before.lastFound !== undefined && { lastFound: one.before.lastFound }),
+                  }
+            // Busy, or idle with its task out, as when its turn ended with no result
+            const seen = seenSince.get(one.name)
+            if (seen?.status !== status) seenSince.set(one.name, { status, at: now })
             const isWatched = status === 'busy' || (status === 'idle' && facts.task !== undefined)
             // No earlier than its task's start,
             // as a task sent to one long idle starts its watch anew
-            const floor = Math.max(awakeAt, seenSince.get(id)?.at ?? now, facts.task?.since ?? 0)
+            const floor = Math.max(awakeAt, seenSince.get(one.name)?.at ?? now, facts.task?.since ?? 0)
             const quietSince = isWatched && !file.isPaused ? quietSinceOf(facts.activeAt, now, floor) : undefined
-            return { ...session, status, facts, quietSince }
-          }),
-        )
-
-        // This session's own facts, and how full its context window is, as the engine reads it.
-        // A review session's window is this session's when it runs the same model.
+            return { ...one, label, status, facts, quietSince }
+          })
+          .sort((a, b) => a.label.localeCompare(b.label))
         if (isRoundsMoved) {
           isRoundsMoved = false
           await writeRounds($)
         }
-        const self = await ownFacts($)
+
+        // How full a review session's context window is,
+        // in percent of this session's window when it runs the same model, as the engine reads it
         const { context: ownContext } = await $.session.usage()
         const contextOf = (tokens: number, modelId: string | undefined): Context => ({
           tokens,
           ...(modelId !== undefined &&
-            modelId === self.model &&
+            modelId === dev?.model &&
             ownContext.window > 0 && { percent: Math.round((100 * tokens) / ownContext.window) }),
         })
         const reviewers = described.map(
-          ({ label, name, agent, status, facts, attachedStart, launchEffort }): Reviewer => {
-            const {
-              task,
-              totals,
-              wholeCost,
-              round,
-              context,
-              modelId,
-              withdrawnAt,
-              talkingSince,
-              wokeSince,
-              activeAt,
-              subagents,
-              ...about
-            } = facts
+          ({ label, name, agent, status, facts, startedAt, effort, model }): Reviewer => {
+            const { task, totals, round, withdrawnAt, talkingSince, activeAt, ...about } = facts
+            // Its own loop's facts, whose last response gives its model and context
+            const own = agent === undefined ? undefined : agents[agent]
+            const modelId = own?.model ?? model
             // When it started finishing its last task:
-            // when that task ended, by its result or its withdrawal, or later,
-            // when a notice or hand-back of its own background run had it finish anew
-            const finishingSince = Math.max(about.lastRoundAt ?? 0, withdrawnAt ?? 0, wokeSince ?? 0) || undefined
+            // when that task ended, by its result or its withdrawal
+            const finishingSince = Math.max(about.lastRoundAt ?? 0, withdrawnAt ?? 0) || undefined
             return {
               label,
               name,
               status,
-              // On its task while busy, or idle with it out,
-              // as while its own background run does it,
+              // On its task while busy, or idle with it out, as when its turn ended with no result,
               // and on its status alone otherwise, even with a task out
               ...((status === 'busy' || status === 'idle') && task && { task: task.kind, since: task.since }),
               // Busy with no task out: talking since its talk started,
@@ -1824,56 +1672,25 @@ export const register: Register = on => {
                 withdrawnAt !== undefined && { pausedAt: withdrawnAt }),
               findings: file.findings[label.slice(-1).toUpperCase()] ?? 0,
               ...about,
-              // As its Attach line gives it, which a copy of the session keeps,
-              // else its first task, as the rounds file holds it,
-              // else when its session started
-              startedAt: attachedStart ?? about.startedAt ?? agent.startedAt,
-              ...(launchEffort !== undefined && { launchEffort }),
-              // Its effort as its Attach line gives it, until a facts file of its gives it
-              ...(about.effort === undefined && launchEffort !== undefined && { effort: launchEffort }),
-              tokens: { ...totals, cost: wholeCost },
-              // Itself and its subagents while it runs,
-              // as one that ended may leave its count behind
-              agents: agent.status === undefined ? 0 : 1 + subagents,
+              // As its entry in the state file gives it,
+              // else its first task, as the rounds file holds it
+              startedAt: startedAt ?? about.startedAt,
+              ...(modelId !== undefined && { model: modelName(modelId) }),
+              ...(effort !== undefined && { effort }),
+              tokens: totals,
+              // Itself and the agents under it while it runs
+              agents: agent === undefined || status === 'idle' || status === 'failed' ? 0 : 1 + (working[agent] ?? 0),
               ...(round !== undefined && { roundTokens: round }),
-              ...(context !== undefined && { context: contextOf(context, modelId) }),
+              ...(own?.context !== undefined && { context: contextOf(own.context, own.model) }),
             }
           },
         )
-        // This session as the developer, with the time its turns took and the tokens it spent
-        // since the review began, in every session this conversation ran as,
-        // from its totals when the review's first task went out
+        // This session as the developer, since the review began:
+        // the time its turns took, and what its main loop and the trees of agents
+        // that are no review session's spent
         const reviewStart = Math.min(...reviewers.map(one => one.startedAt ?? Infinity))
-        // The start as it was before the totals are read, for the same reason as in describe,
-        // zeroed only on a reset of the sessions it was taken over, each with its facts file,
-        // as a session left out of the state file or a facts file gone also drops the totals
-        const devBefore = all.devStart
-        // A devStart taken before devIds were kept takes the sessions listed now, kept from then on
-        if (devBefore !== undefined && all.devIds === undefined) {
-          all.devIds = file.ids
-          await writeRounds($)
-        }
-        const devIds = all.devIds ?? file.ids
-        const devTotals = await totalsOf($, file.ids)
-        const devFacts = (await Promise.all(file.ids.map(id => factsNow($, id)))).filter(
-          (found): found is SessionFacts => found !== undefined,
-        )
-        const devWhole = wholeCostOf(devFacts)
-        const startTotals = await totalsOf($, devIds)
-        const isEveryKept = (await Promise.all(devIds.map(id => factsNow($, id)))).every(one => one !== undefined)
-        if (
-          devBefore !== undefined &&
-          all.devStart === devBefore &&
-          isEveryKept &&
-          (isBelow(startTotals, devBefore) || startTotals.ms < devBefore.ms)
-        ) {
-          all.devStart = NONE_MS
-          await writeRounds($)
-        }
-        const devStart = all.devStart ?? NONE_MS
-        // Whether the review counts this session from its start,
-        // as one begun before facts files does
-        const isFromStart = devStart.input === 0 && devStart.output === 0 && devStart.cost === 0
+        const others = Object.entries(spent).flatMap(([top, tree]) => (tops.has(top) ? [] : [tree]))
+        const devSpent = sumOf([dev ?? NONE, ...others, ...(file.before === undefined ? [] : [file.before])])
         // A pause ends the round's fixing, as a report does, as this session listens through it,
         // and keeps its time as the last fixing's when the round found something.
         if (file.isPaused && all.firstResultAt !== undefined) {
@@ -1882,17 +1699,30 @@ export const register: Register = on => {
           delete all.roundFound
           await writeRounds($)
         }
-        // What this session does in the round under way,
-        // which its first task by message or a resume began:
+        const reviewSessionRounds = file.reviewSessions.map(one => all.reviewers[one.name])
+        // A report that launches carried, as those of adopted review sessions,
+        // starts a round of this session's once every review session holds it,
+        // from the earliest of those tasks, as a report by message does;
+        // a warm launch's, which the new review session alone holds, starts none
+        const newest = reviewSessionRounds.map(one => one?.pending[one.pending.length - 1])
+        const report = newest[0]
+        if (
+          report?.kind === 'verifying' &&
+          !isSameSnapshots(all.roundSnapshots ?? [], report.snapshots) &&
+          newest.every(task => task?.kind === 'verifying' && isSameSnapshots(task.snapshots, report.snapshots))
+        ) {
+          startRound(all, report.snapshots, Math.min(...newest.map(task => task?.at ?? Infinity)), true)
+          await writeRounds($)
+        }
+        // What this session does in the round under way, which its first task began:
         // fixing from the round's first result,
         // while a task is still out or a result of the round gave a finding, new or not,
         // and listening, for results and messages, otherwise, as it is never idle nor paused,
         // from the round's first task until a result comes, else from the last result
-        const attachedRounds = file.attached.map(one => all.reviewers[one.name])
-        const isTaskOut = attachedRounds.some(one => (one?.pending.length ?? 0) > 0)
-        // From the round's first task, as a task sent again within it, as by a resume, starts none
+        const isTaskOut = reviewSessionRounds.some(one => (one?.pending.length ?? 0) > 0)
+        // From the round's first task, as a task sent again within it starts none
         const sentAt = all.roundAt ?? all.lastTask?.at ?? 0
-        const results = attachedRounds.filter(one => (one?.lastRoundAt ?? -1) >= sentAt)
+        const results = reviewSessionRounds.filter(one => (one?.lastRoundAt ?? -1) >= sentAt)
         const hasFound = all.roundFound === true || results.some(one => (one?.lastLeft ?? one?.lastFound ?? 0) > 0)
         const lastResultAt = Math.max(0, ...results.map(one => one?.lastRoundAt ?? 0))
         const devRound: Pick<Developer, 'state' | 'since'> =
@@ -1902,15 +1732,14 @@ export const register: Register = on => {
               ? { state: 'listening', since: sentAt }
               : { state: 'listening', ...(lastResultAt > 0 && { since: lastResultAt }) }
         const developer: Developer = {
-          ...(self.model !== undefined && { model: modelName(self.model) }),
-          ...(self.effort !== undefined && { effort: self.effort }),
+          ...(dev?.model !== undefined && { model: modelName(dev.model) }),
+          ...(dev?.effort !== undefined && { effort: dev.effort }),
           ...(Number.isFinite(reviewStart) && { startedAt: reviewStart }),
-          totalMs: Math.max(0, devTotals.ms - devStart.ms),
-          // Its whole cost, history included, when the review counts from the session's start,
-          // as a start of 0 does
-          tokens: isFromStart ? { ...since(devTotals, devStart), cost: devWhole } : since(devTotals, devStart),
-          // The agents that work as it now, itself and its subagents
-          agents: 1 + running.size,
+          totalMs: (dev?.ms ?? 0) + (file.before?.ms ?? 0),
+          tokens: devSpent,
+          // The agents that work as it now,
+          // itself and its subagents outside the review sessions' trees
+          agents: 1 + devWorking,
           ...(all.reports !== undefined && { rounds: all.reports }),
           ...devRound,
           ...(all.lastFixMs !== undefined && { lastFixMs: all.lastFixMs }),
@@ -1922,6 +1751,20 @@ export const register: Register = on => {
           }),
         }
 
+        // The tree a snapshot taken now would hold, cached per directory for the poll
+        const currents = new Map<string, Promise<string | undefined>>()
+        const currentOf = (where: string) => {
+          const current = currents.get(where) ?? treeNow(where, now)
+          currents.set(where, current)
+          return current
+        }
+        // The repo and branch of each worktree, cached per directory for the poll
+        const worktrees = new Map<string, ReturnType<typeof worktreeOf>>()
+        const worktreeAt = (where: string) => {
+          const worktree = worktrees.get(where) ?? worktreeOf(where)
+          worktrees.set(where, worktree)
+          return worktree
+        }
         // The review's repositories, each with its snapshot in the newest task this session sent,
         // as a row each, in the task's order, in the worktree the task names with it,
         // and with the commit at its place in the state file's snapshots of a change
@@ -1978,7 +1821,7 @@ export const register: Register = on => {
         // so that this session's own edits after it bring no other.
         // A message that does not enter goes again RETRY_MS later.
         // Out to a review session the state file names, as a rounds file's entries outlive theirs
-        const isAnyOut = file.attached.some(one => (all.reviewers[one.name]?.pending.length ?? 0) > 0)
+        const isAnyOut = file.reviewSessions.some(one => (all.reviewers[one.name]?.pending.length ?? 0) > 0)
         // A row's HEAD when it is past the snapshot the row's new changes count from,
         // as neither that snapshot nor its parent, the commit it was taken on, when it has one,
         // so that this session's own edits, which go out once done, bring no message
@@ -2045,7 +1888,7 @@ export const register: Register = on => {
         // as the autoreview skill checks on it then,
         // unless the review is paused, or the last notice for it has not entered yet.
         // A notice that does not enter, as while a Stop stands, goes again RETRY_MS later.
-        // A quiet stretch is the same while the session has done nothing since,
+        // A quiet stretch is the same while its tree has done nothing since,
         // by when it last did anything, which a floor or a reload leaves alone,
         // and what was told of it is kept in the state, which a reload keeps.
         const toldNow = await read($, quietTold)
@@ -2054,23 +1897,22 @@ export const register: Register = on => {
             const { [id]: _, ...rest } = all
             return one === undefined ? rest : { ...rest, [id]: one }
           })
-        for (const { agent, label, status, facts, quietSince } of described) {
-          const id = agent.name ?? label
+        for (const { name, status, facts, quietSince } of described) {
           const activeAt = facts.activeAt
           const isOn = facts.task !== undefined || status === 'busy'
-          // What was told goes once the stretch ends, as the session did something since
+          // What was told goes once the stretch ends, as its tree did something since
           // or is no longer on its task nor busy, and not while a floor hides its quiet time.
-          let kept = toldNow[id]
+          let kept = toldNow[name]
           if (kept !== undefined && (!isOn || activeAt !== kept.activeAt)) {
-            await setTold(id, undefined)
+            await setTold(name, undefined)
             kept = undefined
           }
           if (quietSince === undefined || activeAt === undefined || !isOn) continue
-          if (telling.has(id)) continue
+          if (telling.has(name)) continue
           const notice = quietNotice(kept, activeAt, now - quietSince)
           if (notice === undefined) continue
-          await setTold(id, notice)
-          telling.add(id)
+          await setTold(name, notice)
+          telling.add(name)
           // Its state as its row names it: its task while one is out,
           // else talking or finishing the task its last result or withdrawal ended
           const doing =
@@ -2080,7 +1922,7 @@ export const register: Register = on => {
                 ? 'talking'
                 : 'finishing its last task'
           const text =
-            `${agent.name ?? label} has been ${doing}, with nothing done by it or its subagents ` +
+            `${name} has been ${doing}, with nothing done by it or its subagents ` +
             `for ${elapsedInTwoUnits(now - quietSince)}: check on it, per the autoreview skill.`
           void $.prompt
             .submit({ text })
@@ -2088,51 +1930,19 @@ export const register: Register = on => {
               // One that entered after a long turn restarts the doubling from then.
               if (ran.drop === undefined) {
                 const entered = await $.clock.now()
-                if ((await read($, quietTold))[id]?.activeAt === activeAt) {
-                  await setTold(id, { activeAt, due: 2 * (entered - quietSince) })
+                if ((await read($, quietTold))[name]?.activeAt === activeAt) {
+                  await setTold(name, { activeAt, due: 2 * (entered - quietSince) })
                 }
                 return
               }
-              await setTold(id, { activeAt, due: now - quietSince + RETRY_MS })
-              $.ui.log(`reviewers: the notice about ${agent.name ?? label} did not enter`, { to: 'debug' })
+              await setTold(name, { activeAt, due: now - quietSince + RETRY_MS })
+              $.ui.log(`reviewers: the notice about ${name} did not enter`, { to: 'debug' })
             })
             .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
-            .finally(() => telling.delete(id))
+            .finally(() => telling.delete(name))
         }
 
-        // Tell this session once of a review session blocked on its task,
-        // as its turn ended on a question or it waits on a prompt only the user can answer,
-        // as the autoreview skill answers it or asks the user then, unless the review is paused.
-        // One the board shows blocked from before a reload was told of then.
-        for (const { agent, label, status, facts, before } of described) {
-          const id = agent.sessionId ?? label
-          if ((status !== 'blocked' && status !== 'waiting') || facts.task === undefined || file.isPaused) {
-            blockedTold.delete(id)
-            continue
-          }
-          if (!hasPolled && before?.status === status) blockedTold.set(id, Infinity)
-          if (now < (blockedTold.get(id) ?? 0)) continue
-          blockedTold.set(id, Infinity)
-          const name = agent.name ?? label
-          const text =
-            status === 'waiting'
-              ? `${name} is blocked on its task by a prompt only the user can answer, ` +
-                `in claude attach ${id.slice(0, 8)}: tell the user, per the autoreview skill.`
-              : `${name} is blocked on its task, as its turn ended needing an answer: ` +
-                `read the end of its transcript, and answer it or ask the user, per the autoreview skill.`
-          void $.prompt
-            .submit({ text })
-            .then(ran => {
-              if (ran.drop === undefined) return
-              blockedTold.set(id, now + RETRY_MS)
-              $.ui.log(`reviewers: the notice about ${agent.name ?? label} did not enter`, { to: 'debug' })
-            })
-            .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
-        }
-
-        hasPolled = true
         isActive = reviewers.some(one => one.status === 'busy')
-        isLive = reviewers.some(one => one.status === 'busy' || one.status === 'waiting')
         const nudges = await read($, nudged)
         tickWhile(
           reviewers.some(one => one.since !== undefined || nudgedAtOf(one, nudges, file.isPaused) !== undefined),
@@ -2179,85 +1989,42 @@ export const register: Register = on => {
 
   // Keep this session's review and its rounds from what its own loop does as it goes:
   // a write, a message or a command that names the review learns where it is,
-  // a task or a withdrawal sent to a review session, by message or by a command
-  // that launches or resumes one, starts or ends its rounds,
-  // and such a command adds the session the job it printed runs as.
-  // A nudge that went through starts its review session's nudging,
-  // unless one it has not answered has, and a task or a withdrawal ends it.
-  // A message that reached no session, as one to a name no session has, counts for nothing.
-  // Look at the review sessions right after a call that may start or wake one,
-  // a command or a message that names one,
-  // and after the snapshot script, so that the pane follows the work at once.
+  // and a message to a review session, by its agent's ID or its name, notes what it sends.
+  // A message that reached no agent counts for nothing.
+  // Look at the review sessions right after the snapshot script,
+  // so that the pane follows the work at once.
   on('tool.call', { tool: ['Bash', 'SendMessage', 'Write', 'Edit'] }, async ($, e, next) => {
     const ran = await next(e)
     if (e.agentId !== undefined || ran.deny !== undefined || ran.isError === true) return ran
     // The result's own `success` field, as the record repeats the call's summary further on
     if (e.tool === 'SendMessage' && /^"?\{\\?"success\\?":false\b/.test(JSON.stringify(ran.result ?? ''))) return ran
-    const at = await $.clock.now()
     const named =
       e.tool === 'Bash' ? e.command : e.tool === 'SendMessage' ? String(e.message ?? '') : String(e.file_path ?? '')
     await learnReview($, named)
-    // A name that two sessions share takes a ref, as `autoreview-rw-a [b1a663]`.
-    const to = e.tool === 'SendMessage' ? String(e.to ?? '').replace(/ \[\w+\]$/, '') : ''
     if (e.tool === 'SendMessage') {
-      const message = String(e.message ?? '').trim()
-      const before = await floorOf($, to)
-      await noteSent($, to, message, at)
-      if (NUDGE.test(message)) await update($, nudged, all => (all[to] === undefined ? { ...all, [to]: at } : all))
-      if (SENT.test(message) || WITHDRAWAL.test(message)) {
-        await unnudge($, to)
-        await unquiet($, to, before)
+      // A name that two agents share takes a ref, as `autoreview-rw-a [b1a663]`.
+      const to = await reviewerOf($, String(e.to ?? '').replace(/ \[\w+\]$/, ''))
+      if (to !== undefined) {
+        const at = await $.clock.now()
+        await noteTo($, to, String(e.message ?? '').trim(), at)
+        // Look at the review sessions right after, as the message may wake one.
+        fastUntil = at + FAST_MS
+        void pollNow()
       }
-    }
-    if (e.tool === 'Bash' && LAUNCH.test(e.command)) {
-      const name = e.command.match(LAUNCH_NAME)?.[1] ?? (await nameOf($, e.command.match(RESUMED)?.[1] ?? ''))
-      // The prompt, as the command's last quoted argument that opens a task or a withdrawal
-      const i = e.command.search(/'(?:Snapshots? |Withdraw snapshots? )/)
-      if (name !== undefined && i >= 0) {
-        const isNew = LAUNCH_NAME.test(e.command) && !RESUMED.test(e.command)
-        const before = await floorOf($, name)
-        // A new session's launch starts no round of this session's, while a resume's task may
-        await noteSent($, name, e.command.slice(i + 1), at, isNew, undefined, isNew)
-        await unnudge($, name)
-        await unquiet($, name, before)
-      }
-      const job = JSON.stringify(ran.result ?? '').match(BACKGROUNDED)?.[1]
-      if (name !== undefined && job !== undefined) await noteLaunched($, name, job, at)
     }
     if (e.tool === 'Bash' && /(?:autoreview|add-review)\/snapshot/.test(e.command)) {
       forgetTrees()
       void pollNow()
     }
-    if (to.includes(INFIX) || (e.tool === 'Bash' && e.command.includes(INFIX))) {
-      fastUntil = at + FAST_MS
-      void pollNow()
-    }
     return ran
   })
 
-  // Keep the plan's usage from every measurement in this session's facts file,
+  // Keep the plan's usage from every measurement of this session,
   // which the engine takes after each turn and whenever a window moves a whole point,
-  // whichever request moved it, since the windows are the account's.
+  // whichever request moved it, a review session's included, as the windows are the account's.
   on('session.measure', async ($, e, next) => {
     const reading = readingOf(e.rateLimits, await $.clock.now())
-    if (reading.windows.length > 0) {
-      ;(await ownFacts($)).usage = reading
-      keepFacts($)
-      await takeUsage($).catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
-    }
-    return next(e)
-  })
-
-  // A message from a review session ends its nudging, as it answers a nudge once it goes on,
-  // and one that opens with a result ends its round.
-  on('session.receive', async ($, e, next) => {
-    const from = e.agentId === undefined ? FROM.exec(e.text)?.[1] : undefined
-    if (from !== undefined) {
-      await unnudge($, from)
-      const opened = e.text.indexOf('>', e.text.indexOf('<cross-session-message'))
-      const body = e.text.slice(opened + 1).replace(/<\/cross-session-message>[\s\S]*$/, '').trim()
-      if (RESULT_LINE.test(body)) await noteResult($, from, body, await $.clock.now())
-    }
+    if (reading.windows.length > 0) await update($, usage, () => reading)
     return next(e)
   })
 
@@ -2331,11 +2098,11 @@ export const register: Register = on => {
     // how many agents work as it now, itself and its subagents, the findings that carry its letter,
     // how long all its rounds took, each from when its clock started to its result,
     // so counting any time it spent stuck or idle with its task out,
-    // the tokens it and its subagents used since its facts file started, input and output,
-    // or its whole cost, its history before its facts file included,
+    // the tokens it and its subagents used while the review was known,
+    // input and output, or their cost,
     // and how full its context window is,
-    // and for the developer, the time its turns took and its tokens from when the review began,
-    // or its cost from then, its whole cost when the review counts it from its start.
+    // and for the developer, the time its turns took since the review began,
+    // and the tokens that no review session's tree used since then, or their cost.
     // A review session's label in the sessions table,
     // as a branch of a tree under DEV, which started it, when DEV has a row
     const labelOf = (one: Reviewer, i: number) =>
@@ -2429,26 +2196,22 @@ export const register: Register = on => {
           // The state and its time: how long it has been on its task,
           // as "reviewing fully for 2h 12m",
           // or since this session first nudged it, as "nudging for 15m 04s";
-          // busy with no task out, talking since it took up a message or the user's text,
+          // busy with no task out, talking since a message went to it,
           // as "talking for 1m 05s", else finishing its last task since it ended,
-          // or since its background run's notice or hand-back had it finish anew,
           // as "finishing for 3m 12s";
           // when a pause took its task, as "paused at 19:02";
-          // when it finished its last round, as "finished at 14:05"; else the state alone,
-          // with waiting shown as blocked, as both wait on the user.
+          // when it finished its last round, as "finished at 14:05"; else the state alone.
           nudgedAt(one) !== undefined
             ? `nudging${lasting(nudgedAt(one))}`
             : one.task !== undefined
               ? `${TASKS[one.task]}${lasting(one.since)}`
               : one.status === 'busy'
                 ? `${one.isTalking ? 'talking' : 'finishing'}${lasting(one.since)}`
-                : one.status === 'waiting'
-                  ? 'blocked'
-                  : one.pausedAt !== undefined
-                    ? `paused at ${shortDateTime(one.pausedAt, now)}`
-                    : one.status === 'idle' && one.lastRoundAt !== undefined
-                      ? `finished at ${shortDateTime(one.lastRoundAt, now)}`
-                      : one.status,
+                : one.pausedAt !== undefined
+                  ? `paused at ${shortDateTime(one.pausedAt, now)}`
+                  : one.status === 'idle' && one.lastRoundAt !== undefined
+                    ? `finished at ${shortDateTime(one.lastRoundAt, now)}`
+                    : one.status,
           one.lastRoundMs !== undefined ? elapsedInTwoUnits(one.lastRoundMs) : '',
           one.lastFound !== undefined ? String(one.lastFound) : '',
           ...tokenCells(one.roundTokens),
@@ -2508,11 +2271,10 @@ export const register: Register = on => {
       ],
       [{ width: 4 }, { width: 6 }, { width: 8 }, { width: 6 }],
     )
-    // A round's row is bold while busy, waiting or blocked, or on its task,
+    // A round's row is bold while busy or on its task,
     // yellow when nudging, red when failed, and gray otherwise.
     const styleOf = (one: Reviewer | undefined) => {
-      const isWorking =
-        one?.status === 'busy' || one?.status === 'waiting' || one?.status === 'blocked' || one?.task !== undefined
+      const isWorking = one?.status === 'busy' || one?.task !== undefined
       const hasFailed = one?.status === 'failed'
       const isNudged = nudgedAt(one) !== undefined
       return {
@@ -2551,16 +2313,7 @@ export const register: Register = on => {
         {!hasSessions && <Text dimColor>none</Text>}
         {hasSessions && <Text>{sessionLines[0]}</Text>}
         {hasSessions && <Text dimColor>{ruleOf(sessionLines)}</Text>}
-        {hasSessions &&
-          sessionLines.slice(1, -1).map((line, i) => {
-            // A review session running at another effort than it was launched with,
-            // as when a resume left out its flags,
-            // shows in yellow until its next resume puts its flags back.
-            const one = reviewers[i - (developer === undefined ? 0 : 1)]
-            const isOff =
-              one?.launchEffort !== undefined && one.effort !== undefined && one.effort !== one.launchEffort
-            return isOff ? <Text color="warning">{line}</Text> : <Text dimColor>{line}</Text>
-          })}
+        {hasSessions && sessionLines.slice(1, -1).map(line => <Text dimColor>{line}</Text>)}
         {hasSessions && <Text dimColor>{ruleOf(sessionLines)}</Text>}
         {hasSessions && <Text>{sessionLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>}
         {hasRows && <Text> </Text>}
