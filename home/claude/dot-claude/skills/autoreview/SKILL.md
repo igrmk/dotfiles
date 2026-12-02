@@ -200,10 +200,12 @@ then start it with the Agent tool:
 
 - `description`: `rw-<letter>`, by which the `reviewers` plugin knows it;
 - `subagent_type`: `reviewers:reviewer`, the `reviewers` plugin's agent type for a review session,
-  whose prompt cache lasts an hour,
+  which stays in the background, so that a review never holds this session up,
+  and whose prompt cache lasts an hour,
   as a review session waits between tasks longer than the five minutes of other subagents' cache,
   which would have it write its whole context again after each wait,
-  else `general-purpose`, which keeps the five-minute cache,
+  else `general-purpose`,
+  which keeps the five-minute cache and holds this session up whenever Claude waits for it,
   when the Agent tool lists no `reviewers:reviewer`,
   as in a session that loaded the plugin before it had the type,
   until the user runs `/reload-plugins`, per the "Autoreview Cockpit" section;
