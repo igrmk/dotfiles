@@ -58,6 +58,15 @@ as another worktree of it, adds `-<folder>` to that path,
 The worktrees stay from task to task,
 as moving one to the next snapshot rewrites only the files that changed and keeps what git ignores,
 such as installed dependencies and build caches.
+A review session that an earlier version of this skill started with the Agent tool's
+worktree isolation can run git in no other worktree of its repository
+than its isolated one, `<main worktree>/.claude/worktrees/agent-<agent ID>`,
+as the isolation refuses them:
+keep that one as its worktree of that repository,
+give it worktrees in the work's other repositories as for any review session,
+and give it the rules with `-e .autoreview-keep` added to their `git clean`,
+and the empty file `.autoreview-keep` made in it with `touch` before each task,
+as Claude Code may remove an isolated worktree with no untracked file once its run ends.
 The review goes on wherever the work goes, as when this session merges it into another branch,
 and takes in every commit this session adds, since its range ends at the snapshot.
 Never suggest ending the review, nor ask whether to end it, as only the user decides when,
@@ -66,6 +75,8 @@ Once the user ends the review, withdraw each task still out, as above,
 and once all have confirmed,
 remove each review session's worktrees,
 with `git -C '<repository>' worktree remove --force --force '<its worktree>'`,
+and for one started with worktree isolation, its branch too,
+with `git -C '<repository>' branch -D 'worktree-agent-<agent ID>'`,
 as nothing else does,
 and take "Paused." out of the review file,
 and the review sessions and `paused` out of the state file,
@@ -333,7 +344,8 @@ whose figures this one cannot read, `before` holds what this session did until t
 in the shape of a review session's `before`, which the plugin adds to this session's row:
 its time, tokens and cost, with no rounds, as the rounds file keeps this session's reports.
 That plugin kept them in `~/.claude/reviewers/sessions/<session ID>.json`:
-the tokens and cost as `totals`, and the time as `turnsMs`.
+the tokens as `totals`, the cost as `totals.cost` with `costBefore` added where the file has it,
+and the time as `turnsMs`.
 Name the state file in the review file's header,
 as "The `reviewers` plugin reads the review's state from `<path of the state file>`."
 The plugin keeps a file of its own beside them, `<name>.rounds.json`:

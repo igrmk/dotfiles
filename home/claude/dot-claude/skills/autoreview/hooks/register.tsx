@@ -664,6 +664,27 @@ function listedCostOf(one: object): number | undefined {
 // The shares run one after another, so that each reads the session's cost and the list
 // as the one before left them, and none sets lastCost back.
 let costQueue: Promise<void> = Promise.resolve()
+// How long a share waits on a read of the engine's before it takes the read as failed
+const READ_MS = 3000
+
+// Settle a read within READ_MS, else as undefined, so that a reply the host drops
+// stalls no share queued behind it.
+function within<T>($: EngineInterface, read: Promise<T>): Promise<T | undefined> {
+  return new Promise(resolve => {
+    const timer = $.clock.after(READ_MS, () => resolve(undefined))
+    read.then(
+      value => {
+        timer.cancel()
+        resolve(value)
+      },
+      () => {
+        timer.cancel()
+        resolve(undefined)
+      },
+    )
+  })
+}
+
 function shareCost($: EngineInterface, all: Rounds | undefined, agentId: string | undefined): Promise<void> {
   costQueue = costQueue
     .then(() => shareCostNow($, all, agentId))
@@ -672,10 +693,12 @@ function shareCost($: EngineInterface, all: Rounds | undefined, agentId: string 
 }
 
 async function shareCostNow($: EngineInterface, all: Rounds | undefined, agentId: string | undefined): Promise<void> {
-  const cost = (await $.session.usage()).cost?.usd
-  const listed = await $.agent.list().catch(() => undefined)
-  // Without the list, leave the session's cost where it was, so that the next call bills this rise
-  if (listed === undefined) return
+  const usage = await within($, $.session.usage())
+  const listed = await within($, $.agent.list())
+  // Without either read, leave the session's cost where it was,
+  // so that the next call bills this rise
+  if (usage === undefined || listed === undefined) return
+  const cost = usage.cost?.usd
   let agentsRise = 0
   let isListed = false
   for (const one of listed) {
@@ -683,7 +706,8 @@ async function shareCostNow($: EngineInterface, all: Rounds | undefined, agentId
     if (usd === undefined) continue
     isListed = true
     const kept = all === undefined ? undefined : (all.listedCosts ??= {})
-    // The file's reading serves a reload alone, when the map starts empty
+    // The map serves within a load; after a reload, the file's reading serves
+    // the agents off the list then and the steps before session start fills the map
     const last = agentCosts.get(one.id) ?? kept?.[one.id] ?? 0
     // A listed cost below the last counts from 0, as one that started anew after a restart
     const rise = usd >= last ? usd - last : usd
@@ -713,9 +737,7 @@ function keepRounds($: EngineInterface, isNow = false): void {
 }
 
 // Return a review session's worktree of the repository of the first snapshot its task names,
-// as the skill makes it, while it is there:
-// `<main worktree>/.claude/worktrees/<name>-<folder>` for a further worktree of the work
-// in that repository, `<folder>` being the name of its folder, else `<name>` there.
+// as the skill makes it, while it is there: `<main worktree>/.claude/worktrees/<name>`.
 async function worktreeFor($: EngineInterface, name: string, prompt: string): Promise<string | undefined> {
   const [, where] = [...prompt.matchAll(PATH)][0] ?? []
   if (where === undefined) return undefined
@@ -724,11 +746,9 @@ async function worktreeFor($: EngineInterface, name: string, prompt: string): Pr
     .catch(() => undefined)
   const common = ran?.exitCode === 0 ? ran.stdout.trim() : ''
   if (!common.endsWith('/.git')) return undefined
-  const base = `${common.slice(0, -'/.git'.length)}/.claude/worktrees/${name}`
-  for (const worktree of [`${base}-${where.slice(where.lastIndexOf('/') + 1)}`, base]) {
-    if ((await $.fs.stat(worktree).catch(() => undefined)) !== undefined) return worktree
-  }
-  return undefined
+  // The first repository's worktree never takes a `-<folder>`, which only a later one adds
+  const worktree = `${common.slice(0, -'/.git'.length)}/.claude/worktrees/${name}`
+  return (await $.fs.stat(worktree).catch(() => undefined)) === undefined ? undefined : worktree
 }
 
 // Return a review session's rounds, kept from now on.
