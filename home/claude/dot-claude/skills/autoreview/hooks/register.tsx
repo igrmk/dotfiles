@@ -142,12 +142,40 @@ function isSameSnapshots(one: string[], other: string[]): boolean {
 function startRound(all: Rounds, snapshots: string[], at: number, isReport: boolean): void {
   all.roundSnapshots = snapshots
   // A round that found nothing had nothing to fix, so its span keeps the last fixing's time.
-  if (all.roundFound === true && all.firstResultAt !== undefined) all.lastFixMs = at - all.firstResultAt
+  endFixing(all, at)
   if (isReport) all.reports = (all.reports ?? 0) + 1
   all.roundIsReport = isReport
   all.roundAt = at
+}
+
+// End the round's fixing, keeping its time as the last fixing's when the round found something,
+// up to the end of this session's last turn when a gap after it is open, as during a pause.
+function endFixing(all: Rounds, at: number): void {
+  // A gap whose turn started before the review was known is left out first, up to its start.
+  if (isInTurn) skipGap(all, turnStartedAt ?? at)
+  const end = Math.min(all.waitFrom ?? at, at)
+  if (all.roundFound === true && all.firstResultAt !== undefined) all.lastFixMs = end - all.firstResultAt
   delete all.firstResultAt
   delete all.roundFound
+  delete all.waitFrom
+}
+
+// Leave the gap from waitFrom to a turn's start out of the fixing span.
+function skipGap(all: Rounds, at: number): void {
+  if (all.waitFrom === undefined) return
+  if (all.firstResultAt !== undefined) {
+    all.firstResultAt = Math.min(at, all.firstResultAt + Math.max(0, at - all.waitFrom))
+  }
+  delete all.waitFrom
+}
+
+// Whether a review session the state file names has a task out, as the DEV row counts them,
+// since a rounds file's entries outlive theirs,
+// and a state file it cannot read, as while it is rewritten, counts as one with a task out,
+// which counts the time between turns as fixing rather than leaving it out by mistake
+function isTaskOutIn(all: Rounds, state: StateFile | undefined): boolean {
+  if (state === undefined) return true
+  return (state.reviewers ?? []).some(one => (all.reviewers[one.name]?.pending.length ?? 0) > 0)
 }
 
 // Whether a list of commits holds a commit, either of the two maybe abbreviated
@@ -308,10 +336,18 @@ type AgentFacts = Total & { parent?: string; model?: string; context?: number; a
 // and the model and the effort it last ran with
 type DevFacts = Total & { ms: number; model?: string; effort?: string }
 
-// The session's cost after its last response, from which the next one's rise counts, once read
+// The session's cost after its last response, from which the next one's rise counts, once read,
+// and each agent's own cost as the agent list last gave it, from which its next rise counts
 let lastCost: number | undefined
-// Whether its main loop runs a turn now
+const agentCosts = new Map<string, number>()
+// The report each agent last handed back by its SubagentHandback call, by its ID,
+// which its turn's end reads in place of its answer
+const handbacks = new Map<string, string>()
+// Whether its main loop runs a turn now, and when it last started and ended one,
+// in milliseconds since the epoch
 let isInTurn = false
+let turnStartedAt: number | undefined
+let turnEndedAt: number | undefined
 
 // What a review's state file, `<review>.state.json`, tells, as the fixing session writes it,
 // per the autoreview skill: the fixing session's IDs, the review sessions,
@@ -434,21 +470,25 @@ type Rounds = {
   >
   lastTask?: Sent
   highest: Record<string, number>
-  // This session's rounds: the reports it sent, one per round,
-  // as a /check-fixes task by message at a new snapshot,
-  // or again at the round's snapshot to a session that gave a result in the round,
-  // less those withdrawn,
-  // the snapshots of the round under way, and when it began, as its first task went out,
-  // when the round's first result came, and how long its last fixing took,
-  // from the first result of a round that found something to the next report or a pause
+  // This session's rounds, as the reports it sent, one per round, less those withdrawn
   reports?: number
+  // The snapshots of the round under way
   roundSnapshots?: string[]
+  // When the round under way began, as its first task went out
   roundAt?: number
-  // Whether the round under way is a report, which its withdrawal takes back once,
-  // and whether a result of the round gave a finding, new or not, which makes its span fixing
+  // Whether the round under way is a report, which its withdrawal takes back once
   roundIsReport?: boolean
+  // Whether a result of the round gave a finding, new or not, which makes its span fixing
   roundFound?: boolean
+  // When the round's first result came,
+  // moved on by each gap between this session's turns with no task out since then
   firstResultAt?: number
+  // When a turn of this session's ended after the round's first result with no task out,
+  // from which the time until its next turn starts is left out of the fixing span
+  waitFrom?: number
+  // How long the last fixing took, from the first result of a round that found something
+  // to the next round's start or a pause,
+  // less the time between this session's turns with no task out
   lastFixMs?: number
   agents?: Record<string, AgentFacts>
   dev?: DevFacts
@@ -460,25 +500,52 @@ let rounds: Rounds | undefined
 let roundsPath = ''
 // The rounds file's stamp as the plugin last read or wrote it
 let roundsStamp = ''
-// How many writes of the rounds file are under way,
+// How many writes of the rounds file are under way or waiting, and how many have ended,
 // while which the file may hold a write whose stamp is not noted yet,
+// the writes, one after another, so that each notes the stamp of its own,
 // and the write that waits
 let roundsWriting = 0
+let roundsWritten = 0
+let roundsQueue: Promise<void> = Promise.resolve()
 let roundsTimer: Timer | undefined
+// The stamp of the rounds file when it was found there but unread, and since when it was so
+let unreadStamp = ''
+let unreadSince = 0
 
 // Return the rounds of the review at a path, read from its rounds file the first time.
 async function roundsOf($: EngineInterface, path: string): Promise<Rounds> {
   const file = path.replace(/\.review$/, '.rounds.json')
+  const written = roundsWritten
   const stamp = await stampOf($, file)
-  // Read the file again only on another hand's change, never during a write of the plugin's own,
+  // Whether a write of the plugin's own is under way or ended since the stamp was read
+  const isOwnWrite = () => roundsWriting > 0 || roundsWritten !== written
+  // Read the file again only on another hand's change, never around a write of the plugin's own,
   // as a hook that holds the cached rounds across an await would write over what it read.
-  if (rounds !== undefined && roundsPath === path && (roundsWriting > 0 || stamp === roundsStamp)) return rounds
+  if (rounds !== undefined && roundsPath === path && (isOwnWrite() || stamp === roundsStamp)) return rounds
   let kept: Rounds | undefined
   try {
     const parsed = JSON.parse(await $.fs.read(file)) as Rounds
     if (typeof parsed?.reviewers === 'object' && parsed.reviewers !== null) kept = parsed
   } catch {
-    // No round has passed through this session yet.
+    // No round has passed through this session yet, or the file is half written.
+  }
+  // Keep the rounds read before when the file is there but unread, as half written,
+  // or a write of the plugin's own came meanwhile, so that the next call reads it again.
+  if (rounds !== undefined && roundsPath === path && ((kept === undefined && stamp !== '') || isOwnWrite())) {
+    if (kept === undefined && !isOwnWrite()) {
+      const now = await $.clock.now()
+      if (stamp !== unreadStamp) {
+        unreadStamp = stamp
+        unreadSince = now
+      } else if (now - unreadSince >= IDLE_POLL_MS && roundsStamp !== stamp) {
+        // A file unread at one stamp for as long as the slowest poll's wait
+        // is no longer being written but broken:
+        // take its stamp, so that the next write puts the rounds held over it.
+        roundsStamp = stamp
+        $.ui.log(`reviewers: the rounds file ${file} is unreadable, and the next write replaces it`, { to: 'debug' })
+      }
+    }
+    return rounds
   }
   roundsPath = path
   roundsStamp = stamp
@@ -493,20 +560,84 @@ async function stampOf($: EngineInterface, path: string): Promise<string> {
   return stats === undefined ? '' : `${stats.size}:${stats.mtimeMs}`
 }
 
-// Write the rounds file of this session's review, through a file of its own renamed over it.
-async function writeRounds($: EngineInterface): Promise<void> {
+// Write the rounds file of this session's review, after the writes before,
+// through a file of its own renamed over it.
+function writeRounds($: EngineInterface): Promise<void> {
+  roundsWriting += 1
+  roundsQueue = roundsQueue
+    .then(() => writeNow($))
+    .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+    .finally(() => {
+      roundsWriting -= 1
+      roundsWritten += 1
+    })
+  return roundsQueue
+}
+
+async function writeNow($: EngineInterface): Promise<void> {
   if (rounds === undefined || roundsPath === '') return
   const path = roundsPath.replace(/\.review$/, '.rounds.json')
-  roundsWriting += 1
   try {
+    // Leave another hand's change, as a backfill, for the next read rather than write over it;
+    // this write's own change is then lost,
+    // which only a change landing between the hook's read and this write costs.
+    if ((await stampOf($, path)) !== roundsStamp) {
+      $.ui.log(`reviewers: the rounds file ${path} changed by another hand, so a write was skipped`, { to: 'debug' })
+      return
+    }
     await $.fs.write(`${path}.new`, JSON.stringify(rounds))
-    await $.process.run(['mv', `${path}.new`, path])
+    await $.process.run(['mv', `${path}.new`, path], { timeoutMs: 20000 })
     roundsStamp = await stampOf($, path)
   } catch (error) {
     $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' })
-  } finally {
-    roundsWriting -= 1
   }
+}
+
+// Note the end of a turn of this session's after the round's first result with no task out,
+// from which the time until its next turn starts is left out of the fixing span.
+async function noteTurnEnd($: EngineInterface, at: number, startedAt: number | undefined): Promise<void> {
+  const path = await read($, review)
+  if (path === '') return
+  const state = await stateAt($, path)
+  const all = await roundsOf($, path)
+  // A gap whose next turn started before the review was known, as under a new session ID,
+  // is left out now, up to that turn's start.
+  const hadGap = all.waitFrom !== undefined
+  skipGap(all, startedAt ?? at)
+  // A turn queued that started meanwhile notes its own end.
+  const isWait = !isInTurn && all.firstResultAt !== undefined && !isTaskOutIn(all, state)
+  if (isWait) all.waitFrom = at
+  if (hadGap || isWait) await writeRounds($)
+}
+
+// Leave the time since such an end out of the fixing span as the next turn starts.
+async function noteTurnStart($: EngineInterface, at: number): Promise<void> {
+  const path = await read($, review)
+  if (path === '') return
+  const all = await roundsOf($, path)
+  if (all.waitFrom === undefined) return
+  skipGap(all, at)
+  await writeRounds($)
+}
+
+// Give each agent of this session the rise in its own cost since it was last read,
+// as the agent list gives it, and this session's main loop the rest of the session's rise,
+// once the review is known; before, only note where the rises count from.
+async function shareCost($: EngineInterface, all: Rounds | undefined): Promise<void> {
+  const cost = (await $.session.usage()).cost?.usd
+  const listed = await $.agent.list().catch(() => [])
+  let agentsRise = 0
+  for (const one of listed) {
+    const usd = one.cost?.usd
+    if (usd === undefined) continue
+    const rise = Math.max(0, usd - (agentCosts.get(one.id) ?? 0))
+    agentCosts.set(one.id, usd)
+    agentsRise += rise
+    if (all !== undefined && rise > 0) agentIn(all, one.id).cost += rise
+  }
+  const rise = cost === undefined || lastCost === undefined ? 0 : Math.max(0, cost - lastCost)
+  lastCost = cost ?? lastCost
+  if (all !== undefined) devIn(all).cost += Math.max(0, rise - agentsRise)
 }
 
 // Write the rounds file soon, or at once, as steps come fast.
@@ -574,6 +705,27 @@ function treesOf(agents: Record<string, AgentFacts>): Record<string, Total & { a
     tree.activeAt = Math.max(tree.activeAt, one.activeAt ?? 0)
   }
   return trees
+}
+
+// Fold the figures of each agent gone from the agent list into its parent's,
+// which its tree counts the same, so that the rounds file keeps an entry for each agent that runs
+// and for each review session and other agent the main loop spawned, but not for every one done,
+// and return whether it folded any.
+function foldGone(all: Rounds, listed: Set<string>): boolean {
+  const agents = all.agents ?? {}
+  let isFolded = false
+  for (const [id, one] of Object.entries(agents)) {
+    const into = one.parent ? agents[one.parent] : undefined
+    if (into === undefined || listed.has(id)) continue
+    into.input += one.input
+    into.output += one.output
+    into.cost += one.cost
+    into.activeAt = Math.max(into.activeAt ?? 0, one.activeAt ?? 0)
+    for (const child of Object.values(agents)) if (child.parent === id) child.parent = one.parent
+    delete agents[id]
+    isFolded = true
+  }
+  return isFolded
 }
 
 // Return what a review session's tree of agents spent, by the agent at its top.
@@ -745,8 +897,7 @@ async function noteSent(
     if (all.roundIsReport === true && round.length > 0 && round.every(commit => isSameCommit(withdrawn, commit))) {
       all.reports = Math.max(0, (all.reports ?? 0) - 1)
       all.roundIsReport = false
-      // so that the task sent again, at the same snapshot when nothing changed,
-      // starts the round anew
+      // The task sent again, at the same snapshot when nothing changed, then starts the round anew.
       delete all.roundSnapshots
     }
     await writeRounds($)
@@ -760,15 +911,14 @@ async function noteSent(
   const kind: Kind = skill === 'code-review' ? 'reviewing' : 'verifying'
   const isSame = (task: Task) =>
     task.kind === kind && task.snapshots.length === snapshots.length && snapshots.every(commit => holds(task, commit))
-  // A task sent by message at a snapshot other than the round's
-  // starts a round of this session's,
-  // and one that runs /check-fixes is a report, which ends its fixing since the first result,
-  // as is one at the round's snapshot to a session that gave a result in the round
-  // and holds no such task,
-  // as a report that only declines goes at an unchanged snapshot;
-  // one a launch carries, as a review session's first, starts none,
+  // A task sent by message at a snapshot other than the round's starts a round of this session's.
+  // So does a /check-fixes task at the round's snapshot to a review session
+  // that answered a task of the round and holds no such task,
+  // as a report that only declines goes at an unchanged snapshot.
+  // A round of /check-fixes is a report, and every round's start ends the fixing of the one before.
+  // A task a launch carries, as a review session's first, starts none,
   // unless every review session holds it, per the poll,
-  // nor does a task the review session holds already, as one sent again after a failed run
+  // and nor does a task the review session holds already, as one sent again after a failed run.
   const isHeld = one.pending.some(isSame)
   const isNewSnapshot = !isSameSnapshots(all.roundSnapshots ?? [], snapshots)
   // Its result in the round answered this very snapshot, not an earlier one
@@ -893,9 +1043,12 @@ async function noteResult(
   one.freedAt = at
   one.lastFound = found
   one.lastLeft = new Set([...body.matchAll(RESULT_HEADING)].map(([, id]) => id)).size
-  // The round's first result, or a late one that gives a finding, which this session then fixes
-  if (isRound || one.lastLeft > 0) all.firstResultAt ??= at
-  if (one.lastLeft > 0) all.roundFound = true
+  // The round's first result, or a late one that gives a finding, which this session then fixes,
+  // unless the review is paused, which ended the round's fixing
+  if ((await stateAt($, path))?.paused === undefined) {
+    if (isRound || one.lastLeft > 0) all.firstResultAt ??= at
+    if (one.lastLeft > 0) all.roundFound = true
+  }
   await writeRounds($)
 }
 
@@ -913,30 +1066,29 @@ export const register: Register = on => {
   // so that each review session's tree of agents counts its own, and DEV the rest.
   on('turn.start', async ($, e, next) => {
     const started = await next(e)
-    if (e.agentId === undefined) isInTurn = true
+    if (e.agentId === undefined) {
+      isInTurn = true
+      const at = await $.clock.now()
+      turnStartedAt = at
+      await noteTurnStart($, at).catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+    }
     if (await noteActive($, e.agentId)) keepRounds($)
     return started
   })
-  // Add each response's tokens, and its cost as the rise in the session's cost since the last,
-  // to its agent's figures, or the main loop's, which take its model from it.
+  // Add each response's tokens to its agent's figures, or the main loop's,
+  // which take its model from it, and each agent's cost rise to its own, per shareCost.
   on('turn.step', async function* ($, e, next) {
     const response = yield* next(e)
     const usage = response?.usage
-    // The rise counts from the last response, whether or not the review was known then.
-    let rise = 0
-    if (usage) {
-      const cost = (await $.session.usage()).cost?.usd
-      rise = cost === undefined || lastCost === undefined ? 0 : Math.max(0, cost - lastCost)
-      lastCost = cost ?? lastCost
-    }
     const all = await noteActive($, e.agentId)
+    // The rises count from the last response, whether or not the review was known then.
+    if (usage) await shareCost($, all)
     if (all === undefined) return response
     if (usage) {
       const input = usage.input_tokens + usage.cache_creation_input_tokens
       const one = e.agentId === undefined ? devIn(all) : agentIn(all, e.agentId)
       one.input += input
       one.output += usage.output_tokens
-      one.cost += rise
       one.model = usage.model
       if (e.agentId !== undefined) agentIn(all, e.agentId).context = input + usage.cache_read_input_tokens
       else if (typeof e.effort === 'string') devIn(all).effort = e.effort
@@ -944,19 +1096,16 @@ export const register: Register = on => {
     keepRounds($)
     return response
   })
-  // A compaction's tokens and cost go to the loop that compacted,
-  // as no step of that loop carries them.
+  // A compaction's tokens go to the loop that compacted, as no step of that loop carries them,
+  // and its cost to whichever agent's own cost rose, per shareCost.
   on('session.compact', async ($, e, next) => {
     const compacted = await next(e)
     const usage = 'usage' in compacted ? compacted.usage : undefined
-    const cost = (await $.session.usage()).cost?.usd
-    const rise = cost === undefined || lastCost === undefined ? 0 : Math.max(0, cost - lastCost)
-    lastCost = cost ?? lastCost
     const all = await noteActive($, e.agentId)
-    if (all !== undefined && (rise > 0 || usage !== undefined)) {
-      const one = e.agentId === undefined ? devIn(all) : agentIn(all, e.agentId)
-      one.cost += rise
+    await shareCost($, all)
+    if (all !== undefined) {
       if (usage !== undefined) {
+        const one = e.agentId === undefined ? devIn(all) : agentIn(all, e.agentId)
         one.input += usage.input_tokens + usage.cache_creation_input_tokens
         one.output += usage.output_tokens
       }
@@ -964,16 +1113,38 @@ export const register: Register = on => {
     }
     return compacted
   })
+  // Keep the report an agent hands back by its SubagentHandback call, as its turn's answer then
+  // holds none of it, for its turn's end to read.
+  on('tool.call', { agentId: /./ }, async ($, e, next) => {
+    // The tool is the engine's own, which the typed tool names leave out
+    if (String(e.tool) !== 'SubagentHandback') return next(e)
+    const answered = await next(e)
+    const result = answered.result as { success?: unknown } | undefined
+    const message = (e as { message?: unknown }).message
+    if (answered.deny === undefined && !answered.isError && result?.success === true && typeof message === 'string') {
+      handbacks.set(String(e.agentId), message)
+    }
+    return answered
+  })
   // A review session's turn ends with its report: one that opens with a result ends its round,
   // and any ends its nudging, as it answers a nudge once it goes on.
   on('turn.complete', async ($, e, next) => {
+    // The turn's start, before a queued turn's start can replace it
+    const startedAt = turnStartedAt
     // Before anything that may throw, so that the turn's end always shows
-    if (e.agentId === undefined) isInTurn = false
+    if (e.agentId === undefined) {
+      turnEndedAt = await $.clock.now().catch(() => undefined)
+      isInTurn = false
+    }
+    const endedAt = turnEndedAt
     const ended = await next(e)
     const all = await noteActive($, e.agentId)
     if (all !== undefined) {
       if (e.agentId === undefined) devIn(all).ms += e.durationMs
       keepRounds($, true)
+    }
+    if (e.agentId === undefined && endedAt !== undefined) {
+      await noteTurnEnd($, endedAt, startedAt).catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
     }
     const agent = e.agentId
     const one = agent === undefined ? undefined : await reviewerOf($, agent)
@@ -982,7 +1153,9 @@ export const register: Register = on => {
       // Its result line opens the report, or follows a warning the engine put before it,
       // there only as the rules give it, maybe in marks,
       // as a report may name a result further on that it is not
-      const lines = e.answer.trim().split('\n')
+      const report = handbacks.get(agent ?? '') ?? e.answer ?? ''
+      handbacks.delete(agent ?? '')
+      const lines = report.trim().split('\n')
       const later = lines.slice(1, 5).findIndex(line => EXACT_RESULT_LINE.test(line.trim()))
       const at = RESULT_LINE.test(lines[0]?.trim() ?? '') ? 0 : later >= 0 ? later + 1 : -1
       // A run that an error or an interrupt ended gave no result, whatever it wrote
@@ -1030,8 +1203,12 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    // The next response's rise counts from the session's cost now, unless a step read it.
-    lastCost ??= (await $.session.usage()).cost?.usd
+    // The next response's rise counts from the session's cost now, unless a step read it,
+    // and each agent's from its own, as after a reload
+    lastCost ??= (await $.session.usage().catch(() => undefined))?.cost?.usd
+    for (const one of await $.agent.list().catch(() => [])) {
+      if (one.cost !== undefined && !agentCosts.has(one.id)) agentCosts.set(one.id, one.cost.usd)
+    }
 
     // The command that shows the Autoreview Cockpit, `autoreview-cockpit`,
     // as the autoreview skill takes `autoreview`.
@@ -1269,6 +1446,8 @@ export const register: Register = on => {
       const stamp = `${path} ${stats.map(one => `${one?.size}:${one?.mtimeMs}`).join(' ')}`
       if (parsed?.stamp === stamp) return parsed.file
       const state = stateIn(await $.fs.read(statePath).catch(() => ''))
+      // A state file that does not parse, as while it is rewritten, keeps the one read before.
+      if (state === undefined && parsed?.file.path === path) return parsed.file
       if (!state?.sessions?.includes(await $.session.id()) || !state.reviewers?.length) {
         // Forget it, so that what the hooks see is held for the next review this session names.
         await update($, review, () => '')
@@ -1567,7 +1746,7 @@ export const register: Register = on => {
           agentIn(all, one.id).parent = one.parentId ?? ''
           hasNewParent = true
         }
-        if (hasNewParent) keepRounds($)
+        if (hasNewParent || foldGone(all, new Set(listed.map(one => one.id)))) keepRounds($)
         const agents = all.agents ?? {}
         const dev = all.dev
         const spent = treesOf(agents)
@@ -1586,11 +1765,14 @@ export const register: Register = on => {
         // A review session's state, by its agent's in the agent list:
         // busy while it runs a turn, is about to, or waits on an Agent call of its own,
         // as on its @code-review, failed once it failed or was stopped,
+        // or once the list dropped it with its task out, as a failed run leaves the list,
         // and idle otherwise, as between its turns,
         // and once it ended or the list dropped it, as a message goes on with it then
-        const statusOf = (agent: AgentInfo | undefined): Reviewer['status'] =>
+        const statusOf = (agent: AgentInfo | undefined, isOut: boolean): Reviewer['status'] =>
           agent === undefined
-            ? 'idle'
+            ? isOut
+              ? 'failed'
+              : 'idle'
             : agent.status === 'running' || agent.status === 'pending' || agent.status === 'waiting'
               ? 'busy'
               : agent.status === 'failed' || agent.status === 'killed'
@@ -1599,7 +1781,8 @@ export const register: Register = on => {
         const described = file.reviewSessions
           .map(one => {
             const label = NAME.test(one.name) ? one.name.slice(-1).toUpperCase() : one.name
-            const status = statusOf(listed.find(agent => agent.id === one.agent))
+            const isOut = (all.reviewers[one.name]?.pending.length ?? 0) > 0
+            const status = statusOf(listed.find(agent => agent.id === one.agent), isOut)
             const tree = one.agent === undefined ? undefined : spent[one.agent]
             const own = describe(all.reviewers[one.name], tree ?? NONE)
             // With what it did before its adoption added, its round under way aside
@@ -1691,12 +1874,9 @@ export const register: Register = on => {
         const reviewStart = Math.min(...reviewers.map(one => one.startedAt ?? Infinity))
         const others = Object.entries(spent).flatMap(([top, tree]) => (tops.has(top) ? [] : [tree]))
         const devSpent = sumOf([dev ?? NONE, ...others, ...(file.before === undefined ? [] : [file.before])])
-        // A pause ends the round's fixing, as a report does, as this session listens through it,
-        // and keeps its time as the last fixing's when the round found something.
+        // A pause ends the round's fixing, as the next round's start does.
         if (file.isPaused && all.firstResultAt !== undefined) {
-          if (all.roundFound === true) all.lastFixMs = now - all.firstResultAt
-          delete all.firstResultAt
-          delete all.roundFound
+          endFixing(all, now)
           await writeRounds($)
         }
         const reviewSessionRounds = file.reviewSessions.map(one => all.reviewers[one.name])
@@ -1714,23 +1894,25 @@ export const register: Register = on => {
           startRound(all, report.snapshots, Math.min(...newest.map(task => task?.at ?? Infinity)), true)
           await writeRounds($)
         }
-        // What this session does in the round under way, which its first task began:
-        // fixing from the round's first result,
-        // while a task is still out or a result of the round gave a finding, new or not,
-        // and listening, for results and messages, otherwise, as it is never idle nor paused,
-        // from the round's first task until a result comes, else from the last result
         const isTaskOut = reviewSessionRounds.some(one => (one?.pending.length ?? 0) > 0)
-        // From the round's first task, as a task sent again within it starts none
+        // From the round's first task; a task sent again within it starts no round
         const sentAt = all.roundAt ?? all.lastTask?.at ?? 0
         const results = reviewSessionRounds.filter(one => (one?.lastRoundAt ?? -1) >= sentAt)
         const hasFound = all.roundFound === true || results.some(one => (one?.lastLeft ?? one?.lastFound ?? 0) > 0)
         const lastResultAt = Math.max(0, ...results.map(one => one?.lastRoundAt ?? 0))
+        const listenedAt = Math.max(lastResultAt, turnEndedAt ?? 0)
+        // What this session does in the round under way, which its first task began:
+        // fixing from the round's first result, while a task is still out,
+        // and after, while a result of the round gave a finding, new or not, during its turns,
+        // and listening otherwise, as the DEV row has no idle or paused state,
+        // from the round's first task until a result comes,
+        // else from the last result or this session's last turn, the later
         const devRound: Pick<Developer, 'state' | 'since'> =
-          all.firstResultAt !== undefined && (isTaskOut || hasFound)
+          all.firstResultAt !== undefined && (isTaskOut || (hasFound && isInTurn))
             ? { state: 'fixing', since: all.firstResultAt }
             : isTaskOut
               ? { state: 'listening', since: sentAt }
-              : { state: 'listening', ...(lastResultAt > 0 && { since: lastResultAt }) }
+              : { state: 'listening', ...(listenedAt > 0 && { since: listenedAt }) }
         const developer: Developer = {
           ...(dev?.model !== undefined && { model: modelName(dev.model) }),
           ...(dev?.effort !== undefined && { effort: dev.effort }),

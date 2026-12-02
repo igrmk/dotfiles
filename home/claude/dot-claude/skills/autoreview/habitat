@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print a session's live context from its transcript as text: its last compaction summary
-and every message, queued prompt, tool call and tool result after it, in order,
-long tool calls and results cut, with a mark of each cut,
+and every message, queued prompt, tool call, tool result and thinking after it, in order,
+long tool calls, results and thinking cut, with a mark of each cut,
 but for the messages and reports the session wrote,
 for a new review session to read as its previous habitat."""
 import json
@@ -27,7 +27,7 @@ def text_of(content):
         if kind == 'text':
             out.append(part.get('text', ''))
         elif kind == 'thinking' and (part.get('thinking') or '').strip():
-            out.append('[thinking] ' + part['thinking'])
+            out.append('[thinking] ' + cut(part['thinking'], CALL_MAX))
         elif kind == 'tool_use':
             name = part.get('name', '')
             call = json.dumps(part.get('input', {}), ensure_ascii=False)
@@ -44,12 +44,15 @@ def text_of(content):
 
 def main(path):
     records = []
-    with open(path) as file:
+    with open(path, encoding='utf-8') as file:
         for line in file:
             try:
-                records.append(json.loads(line))
+                record = json.loads(line)
             except ValueError:
-                pass
+                continue
+            # A line that is no record, as a list, is no part of the context
+            if isinstance(record, dict):
+                records.append(record)
     # From the last compaction on, as the session holds no more than that; else from the start
     marks = [i for i, record in enumerate(records)
              if record.get('type') == 'system' and record.get('subtype') == 'compact_boundary']

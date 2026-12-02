@@ -55,7 +55,9 @@ which the Agent tool's worktree isolation gives it,
 and which it moves to the snapshot of each task.
 The worktree stays from task to task,
 as moving it to the next snapshot rewrites only the files that changed and keeps what git ignores,
-such as installed dependencies and build caches.
+such as installed dependencies and build caches,
+and as the untracked file `.autoreview-keep` that the review session keeps in it
+stops Claude Code from removing it as a clean worktree when the review session's run ends.
 The review goes on wherever the work goes, as when this session merges it into another branch,
 and takes in every commit this session adds, since its range ends at the snapshot.
 Never suggest ending the review, nor ask whether to end it, as only the user decides when,
@@ -72,12 +74,13 @@ This session's review sessions are the ones its state file names,
 the ones from before a restart of this session included.
 
 Never stop a review session.
-Its run stops by itself as its turn ends,
-and every run of this session's subagents stops with this session, as on a restart or a reboot,
+Its run stops by itself as its turn ends.
+A run under way carries over a restart of this session's process,
+and stops only as the session ends, as on a reboot,
 while `SendMessage` to its agent ID starts it again with its whole context,
 even in a later run of this session, as its transcript keeps it.
-So once this session runs again after its runs stopped,
-send each review session whose task was out a message to go on with that task.
+So once this session runs again after such a stop,
+send each review session whose run did not finish with its task out a message to go on with that task.
 
 ## Verbs
 
@@ -222,9 +225,11 @@ You run in a worktree of your own, given you as you started and kept for you fro
 The line <path>: <commit> below a task's opening names where the fixing session took the snapshot,
 for its own use: work in your own worktree alone.
 Before each task, move it to the snapshot commit the task names with git checkout --detach --force,
-and clear the untracked files earlier tasks left in it with git clean -f -d,
+and clear the untracked files earlier tasks left in it with git clean -f -d -e .autoreview-keep,
 each as a command of its own, as a compound command may be refused,
 so that the task and every subagent it starts read the snapshot.
+Keep the empty file .autoreview-keep in your worktree, made with touch at your first task,
+as Claude Code may remove a worktree with no untracked file once your run ends.
 Never remove your worktree.
 If it is gone, or moving it is refused, do none of the task,
 and say so in your report without the result line, as the task stays yours.
@@ -330,7 +335,7 @@ Adopt it by a transplant instead, which keeps nearly all it knows:
   `<this skill's folder>/habitat '<its transcript>' > '<a file in this session's scratchpad>'`,
   its transcript being `~/.claude/projects/*/<session ID>.jsonl`.
   That is its last compaction summary and every message, tool call and result after it,
-  with long tool calls and results cut, each cut marked,
+  with long tool calls, results and thinking cut, each cut marked,
   but for the messages and reports the session wrote,
   and none of its hidden thinking.
 - Start a review session as the "Start a review session" section says,
@@ -564,11 +569,13 @@ The `reviewers` plugin in this skill's folder, the folder of a Claude Code plugi
 shows the plan's usage, the review sessions and this session in a pane, the Autoreview Cockpit:
 their states, rounds, tokens and context windows, and how many agents work as each,
 itself and its subagents, with the total under them,
-this session's rounds, as the reports it sent, and whether it is fixing,
-from a round's first result while its results come,
-and until its next report, or a pause, once one found something,
-or listening, for results and messages, with how long its last fixing took,
+this session's rounds, as the reports it sent,
 and each repository's snapshot in the newest task, and whether the work has changed since.
+It shows this session as fixing from a round's first result while the round's results come,
+and after them, once a result found something, during its turns,
+until the next round starts or the review pauses;
+and as listening otherwise, for results and messages, with how long its last fixing took,
+less the time between its turns with no task out.
 It counts each review session's tokens, cost, model, context and activity
 from the steps of its subagent and of the subagents it started, which this session sees,
 and this session's own from its other steps, all from when it knows the review on,
