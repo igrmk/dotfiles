@@ -66,3 +66,7 @@
   mention those in passing, if they need mentioning at all.
 - Before testing nvim, read `~/.claude/docs/nvim.md`.
 - Before answering about Claude Code's keys, read `~/.claude/docs/claude-code.md`.
+- Before answering how Claude or a product of its works,
+  as Claude Code's subagents, sessions, permissions or plugin API, or the API's models and limits,
+  read its documentation, as Claude Code's at `https://code.claude.com/docs/en/`, or test it,
+  rather than answer from your training, which may be out of date.
