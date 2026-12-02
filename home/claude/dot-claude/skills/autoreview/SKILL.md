@@ -629,8 +629,8 @@ and how many agents work as each,
 itself and its subagents, with the total under them,
 this session's rounds, as the reports it sent,
 and each repository's snapshot in the newest task, and whether the work has changed since.
-It shows this session as fixing from a round's first result while the round's results come,
-and after them, once a result found something, during its turns,
+It shows this session as fixing once a result of a round found something,
+from the first such result, while the round's results come and after them during its turns,
 until the next round starts, a review session is launched with no task out, or the review pauses;
 and as listening otherwise, for results and messages, with how long its last fixing took,
 less the time between its turns with no task out.

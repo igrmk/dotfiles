@@ -87,12 +87,12 @@ export type Developer = {
   // or again at the round's snapshot to a session that answered a task of the round,
   // less those withdrawn;
   // what it does in the round under way and since when,
-  // as fixing from the round's first result while a task is out, and after, during its turns,
-  // once a result of the round found something, or listening otherwise,
+  // as fixing once a result of the round found something, from the first such result,
+  // while a task is out and after that during its turns, or listening otherwise,
   // as the row shows it neither idle nor paused;
-  // and how long its last fixing took, from the first result of a round that found something
-  // to the next round's start, a launch with no task out, or a pause,
-  // less the time between its turns with no task out
+  // and how long its last fixing took,
+  // from a round's first result that found something to the next round's start,
+  // a launch with no task out, or a pause, less the time between its turns with no task out
   rounds?: number
   state?: 'fixing' | 'listening'
   since?: number

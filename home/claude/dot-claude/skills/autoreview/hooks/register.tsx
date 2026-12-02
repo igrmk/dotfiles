@@ -593,14 +593,15 @@ type Rounds = {
   roundIsReport?: boolean
   // Whether a result of the round gave a finding, new or not, which makes its span fixing
   roundFound?: boolean
-  // When the round's first result came,
+  // When the round's first result that gave a finding came,
   // moved on by each gap between this session's turns with no task out since then
   firstResultAt?: number
-  // When a turn of this session's ended after the round's first result with no task out,
-  // from which the time until its next turn starts is left out of the fixing span
+  // When a turn of this session's ended after the round's first result that gave a finding,
+  // with no task out, from which the time until its next turn starts is left out of the fixing span
   waitFrom?: number
-  // How long the last fixing took, from the first result of a round that found something
-  // to the next round's start, a launch with no task out, or a pause,
+  // How long the last fixing took,
+  // from a round's first result that found something to the next round's start,
+  // a launch with no task out, or a pause,
   // less the time between this session's turns with no task out
   lastFixMs?: number
   agents?: Record<string, AgentFacts>
@@ -726,8 +727,8 @@ async function writeNow($: EngineInterface): Promise<void> {
   }
 }
 
-// Note the end of a turn of this session's after the round's first result with no task out,
-// from which the time until its next turn starts is left out of the fixing span.
+// Note the end of a turn of this session's after the round's first result that gave a finding,
+// with no task out, from which the time until its next turn starts is left out of the fixing span.
 async function noteTurnEnd($: EngineInterface, at: number, startedAt: number | undefined): Promise<void> {
   const path = await read($, review)
   if (path === '') return
@@ -1250,20 +1251,18 @@ async function noteResult(
   const start = one.pending[0]?.start
   if (start !== undefined) one.lastRoundTotal = since(totals, start)
   else delete one.lastRoundTotal
-  // Whether the task the result answers is of the round under way, not a late one of an earlier
   const answered = one.pending[i]
-  const isRound = answered !== undefined && (all.roundSnapshots ?? []).every(commit => holds(answered, commit))
   if (answered !== undefined) one.lastSnapshots = answered.snapshots
   one.pending.splice(0, i + 1)
   if (one.pending[0] !== undefined) one.pending[0].start = totals
   one.freedAt = at
   one.lastFound = found
   one.lastLeft = new Set([...body.matchAll(RESULT_HEADING)].map(([, id]) => id)).size
-  // The round's first result, or a late one that gives a finding, which this session then fixes,
-  // unless the review is paused, which ended the round's fixing
-  if ((await stateAt($, path))?.paused === undefined) {
-    if (isRound || one.lastLeft > 0) all.firstResultAt ??= at
-    if (one.lastLeft > 0) all.roundFound = true
+  // The round's first result that gives a finding, even one that answers an earlier round's task,
+  // starts its fixing, unless the review is paused, which ended the round's fixing
+  if ((await stateAt($, path))?.paused === undefined && one.lastLeft > 0) {
+    all.firstResultAt ??= at
+    all.roundFound = true
   }
   await writeRounds($)
 }
@@ -2169,13 +2168,14 @@ export const register: Register = on => {
         const lastResultAt = Math.max(0, ...results.map(one => one?.lastRoundAt ?? 0))
         const listenedAt = Math.max(lastResultAt, turnEndedAt ?? 0)
         // What this session does in the round under way, which its first task began.
-        // It is fixing from the round's first result while a task is out,
-        // and after that, once a result of the round gave a finding, new or not, during its turns.
+        // It is fixing once a result of the round gave a finding, new or not,
+        // while a task is out and after that during its turns,
+        // counted from the round's first result that gave one.
         // Else it is listening, as the DEV row has no idle or paused state:
         // while a task is out, from the later of the round's first task and the oldest task out,
         // else from the later of the last result and the end of this session's last turn.
         const devRound: Pick<Developer, 'state' | 'since'> =
-          all.firstResultAt !== undefined && (isTaskOut || (hasFound && isInTurn))
+          all.firstResultAt !== undefined && hasFound && (isTaskOut || isInTurn)
             ? { state: 'fixing', since: all.firstResultAt }
             : isTaskOut
               ? { state: 'listening', since: Math.max(sentAt, oldestOutAt) }
@@ -2632,8 +2632,9 @@ export const register: Register = on => {
     // and the tokens of its round.
     // DEV's row, first, gives its reports as its rounds, what it does in the round under way,
     // as "fixing for 4m 10s" or "listening for 1h 05m",
-    // and how long its last fixing took, from the first result of a round that found something
-    // to its next report or a pause.
+    // and how long its last fixing took,
+    // from a round's first result that found something to the next round's start,
+    // a launch with no task out, or a pause, less the time between its turns with no task out.
     const roundLines = linesOf(
       [
         ['name', '#', 'state', 'last', 'found', ...tokenHeads],
