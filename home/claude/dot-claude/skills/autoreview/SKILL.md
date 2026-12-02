@@ -12,12 +12,12 @@ argument-hint: "add [level] [model] [warm] [limit [5h] <N>] [target] | pause | r
 # autoreview
 
 This session is the fixing session `<name>`, its name as `ListAgents` shows it.
-It starts review sessions, background subagents of its own, each described as `<name>-rw-<letter>`,
+It starts review sessions, background subagents of its own, each described as `rw-<letter>`,
 and gives them every task they do:
 it starts each with the Agent tool, sends it each later task with `SendMessage` to its agent ID,
 and gets each result as the report the review session hands back as its turn ends.
 In replies to the user, call a review session by its letter in uppercase, as its findings carry it,
-such as A for `<name>-rw-a`.
+such as A for `rw-a`.
 
 Whenever a message to a review session needs an answer, ask it to answer in its report,
 and not to open that report with "Result for snapshot",
@@ -49,7 +49,7 @@ and send what changed meanwhile after it, as a report,
 per the "When the work changes otherwise" section.
 
 Each review session works in worktrees of its own, one per repository of the work,
-`<that repository's main worktree>/.claude/worktrees/<name>-rw-<letter>`,
+`<that repository's main worktree>/.claude/worktrees/rw-<letter>`,
 which this session makes, detached, before it starts the review session,
 and which the review session moves to the snapshot of each task.
 A repository of the work that shares its main worktree with one before it in the target,
@@ -185,14 +185,16 @@ where the review file and the state file are,
 so after the snapshot, leave yours with `ExitWorktree`, keeping it,
 and enter it again with `EnterWorktree` and its path once the state file has the review session.
 Take a snapshot and pick the review session's letter: the next one that no review session
-of the state file, no finding heading of the review file and no worktree of `git worktree list`
-carries, with or without a `-<folder>`;
+of the state file, no finding heading of the review file
+and no worktree of `git worktree list` in any repository of the work
+carries, with or without a `-<folder>`,
+as other sessions' review sessions in those repositories name their worktrees alike;
 when the letters up to `z` are all taken, ask the user instead.
 Make its worktree at the snapshot in each repository of the work,
 with `git worktree add --detach '<its worktree>' '<commit>'`,
 then start it with the Agent tool:
 
-- `description`: `<name>-rw-<letter>`, by which the `reviewers` plugin knows it;
+- `description`: `rw-<letter>`, by which the `reviewers` plugin knows it;
 - `subagent_type`: `general-purpose`, with no `isolation`,
   as its worktrees are this session's to make, in every repository of the work,
   wherever this session runs;
@@ -307,7 +309,7 @@ and write it in the same step as each line of the review file it mirrors:
 {
   "sessions": ["<this session's ID>"],
   "reviewers": [
-    {"name": "<name>-rw-<letter>", "agent": "<agent ID>",
+    {"name": "rw-<letter>", "agent": "<agent ID>",
      "worktrees": {"<repository>": "<its worktree>"},
      "started": "2026-12-02 01:10", "effort": "max", "model": "opus"}
   ],

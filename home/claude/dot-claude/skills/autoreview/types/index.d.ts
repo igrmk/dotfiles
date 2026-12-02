@@ -1,9 +1,9 @@
 // A review session of this session, a background subagent of its,
-// as the autoreview skill names it: `<session name>-rw-<letter>`
+// as the autoreview skill names it: `rw-<letter>`
 export type Reviewer = {
   // Its letter, such as `A`, as its findings carry it, or its whole name when it is named otherwise
   label: string
-  // Its name, as `<session name>-rw-<letter>`
+  // Its name, as `rw-<letter>`
   name: string
   // Its state, by its agent's in the agent list:
   // busy while it runs a turn, is about to, or is held, as on an Agent call of its own,

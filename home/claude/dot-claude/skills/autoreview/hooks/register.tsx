@@ -74,9 +74,9 @@ const EXACT_RESULT_LINE = new RegExp(`^\\W*Results? for snapshots? ${MARKED_COMM
 // A finding's heading in a result, such as `### A12.`, or `## A12.` per the format-findings skill,
 // with a colon after the number in place of the period, as `## A12:`
 const RESULT_HEADING = /^#{2,3} ([A-Z]\d+)[.:] /gm
-// A review session's name, `<session name>-rw-<letter>`, per the autoreview skill,
+// A review session's name, `rw-<letter>`, per the autoreview skill,
 // which its Agent call gives as its description
-const NAME = /-rw-[a-z]$/
+const NAME = /^rw-[a-z]$/
 
 // The review file's findings, by the letter of their numbers, which is their review session's
 const HEADING = /^### ([A-Z])\d+\./gm
@@ -2461,7 +2461,7 @@ export const register: Register = on => {
       e.tool === 'Bash' ? e.command : e.tool === 'SendMessage' ? String(e.message ?? '') : String(e.file_path ?? '')
     await learnReview($, named)
     if (e.tool === 'SendMessage') {
-      // A name that two agents share takes a ref, as `autoreview-rw-a [b1a663]`.
+      // A name that two agents share takes a ref, as `rw-a [b1a663]`.
       const to = await reviewerOf($, String(e.to ?? '').replace(/ \[\w+\]$/, ''))
       if (to !== undefined) {
         const at = await $.clock.now()
