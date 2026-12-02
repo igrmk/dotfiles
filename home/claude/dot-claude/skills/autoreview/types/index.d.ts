@@ -99,7 +99,7 @@ export type Developer = {
   lastFixMs?: number
 }
 
-// A reading of the plan's usage, as this session last measured it:
+// A reading of the plan's usage, as this session last measured it or fetched it for the account:
 // when it was taken, in milliseconds since the epoch,
 // and its windows, such as `five_hour` at 34 percent, with when each resets
 export type Usage = {

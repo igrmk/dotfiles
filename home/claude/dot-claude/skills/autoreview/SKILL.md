@@ -615,7 +615,11 @@ and before the `Unanswered questions` line when there is one:
 
 The `reviewers` plugin in this skill's folder, the folder of a Claude Code plugin as well,
 shows the plan's usage, the review sessions and this session in a pane, the Autoreview Cockpit:
-their states, rounds, tokens and context windows, and how many agents work as each,
+the usage as this session's responses report it,
+and as the plugin fetches it for the whole account about once a minute, whichever is newer,
+so that it follows what other sessions spend while this one is idle;
+the review sessions' and this session's states, rounds, tokens and context windows,
+and how many agents work as each,
 itself and its subagents, with the total under them,
 this session's rounds, as the reports it sent,
 and each repository's snapshot in the newest task, and whether the work has changed since.

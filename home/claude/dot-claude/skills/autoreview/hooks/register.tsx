@@ -308,6 +308,91 @@ function linesOf(rows: string[][], columns: { isNumber?: boolean; width: number 
   )
 }
 
+// The endpoint that `/usage` reads the plan's usage of the whole account from,
+// with the session's sign-in, which no doc names, so a fetch that fails leaves the readings be
+const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
+// The windows a fetch of the plan's usage gives
+const FETCHED_WINDOWS = ['five_hour', 'seven_day']
+// How often the plan's usage is fetched while a review is known,
+// and how far the fetches back off while they fail, as the endpoint limits their rate
+const USAGE_MS = 60000
+const USAGE_MAX_MS = 600000
+// How long a fetch of the plan's usage waits for its answer, past the host's own limit of 30 s,
+// before it counts as failed, so that one the host never settles stops none after it
+const USAGE_READ_MS = 40000
+let usageDueAt = 0
+let usageEveryMs = USAGE_MS
+let isFetchingUsage = false
+
+// Fetch the plan's usage of the whole account about once a minute,
+// so that the pane and the limits follow what other sessions spend while this one is idle:
+// none while a response measured it within the minute, none without a claude.ai sign-in,
+// and backed off up to USAGE_MAX_MS while fetches fail.
+// The reading is kept only when no measurement came while it was on the way,
+// and the windows it gives replace theirs, the rest, as the spend limit, staying as last measured.
+// A window it gives as null runs no more, or the account has none,
+// and so the measurements leave it out:
+// it counts as reset at the fetch, at 0%, while the reading holds it,
+// or for the 5-hour window while the review is paused at its limit,
+// so that the pause lifts even after a restart,
+// and is left out otherwise.
+async function fetchUsage(
+  $: EngineInterface,
+  now: number,
+  isPausedAtFiveHours: boolean,
+): Promise<void> {
+  if (isFetchingUsage || now < usageDueAt) return
+  const last = await read($, usage)
+  if (now - last.at < USAGE_MS) {
+    usageDueAt = last.at + USAGE_MS
+    return
+  }
+  isFetchingUsage = true
+  let dueIn = usageEveryMs
+  try {
+    const auth = await $.session.authorize()
+    if (auth === null || auth.kind !== 'bearer') {
+      dueIn = Infinity
+      return
+    }
+    const headers = { 'anthropic-beta': 'oauth-2025-04-20' }
+    const request = $.http.fetch(USAGE_URL, { auth: auth.handle, headers })
+    const response = await within($, request, USAGE_READ_MS)
+    if (response === undefined) throw new Error('the usage endpoint did not answer')
+    if (!response.ok) throw new Error(`the usage endpoint answered ${response.status}`)
+    const body = JSON.parse(response.text) as Record<string, unknown>
+    const given = (kind: string) => body[kind] !== undefined
+    await update($, usage, current => {
+      if (current.at > now) return current
+      const isPaused = (kind: string) => kind === 'five_hour' && isPausedAtFiveHours
+      const isHeld = (kind: string) =>
+        current.windows.some(one => one.kind === kind) || isPaused(kind)
+      // Each window's share to a tenth, as responses measure it,
+      // else rounded up, as the endpoint gives it too
+      const windows = FETCHED_WINDOWS.filter(given).flatMap(kind => {
+        const one = body[kind] as Record<string, unknown> | null
+        if (one === null) return isHeld(kind) ? [{ kind, percentUsed: 0, resetsAt: now }] : []
+        const precise = one.utilization_precise
+        const percentUsed = typeof precise === 'number' ? precise : one.utilization
+        if (typeof percentUsed !== 'number') return []
+        const resetsAt = typeof one.resets_at === 'string' ? Date.parse(one.resets_at) : NaN
+        return [{ kind, percentUsed, ...(!Number.isNaN(resetsAt) && { resetsAt }) }]
+      })
+      const isFetched = (kind: string) =>
+        windows.some(one => one.kind === kind) || body[kind] === null
+      const others = current.windows.filter(one => !isFetched(one.kind))
+      return { at: now, windows: [...windows, ...others] }
+    })
+    usageEveryMs = dueIn = USAGE_MS
+  } catch (error) {
+    $.ui.log(`reviewers: fetching the plan's usage failed: ${String(error)}`, { to: 'debug' })
+    usageEveryMs = dueIn = Math.min(usageEveryMs * 2, USAGE_MAX_MS)
+  } finally {
+    usageDueAt = now + dueIn
+    isFetchingUsage = false
+  }
+}
+
 // Turn the rate limits a response reported into a reading taken at `at`.
 function readingOf(rateLimits: readonly SessionRateLimit[], at: number): Usage {
   return {
@@ -683,11 +768,11 @@ let costQueue: Promise<void> = Promise.resolve()
 // How long a share waits on a read of the engine's before it takes the read as failed
 const READ_MS = 3000
 
-// Settle a read within READ_MS, else as undefined, so that a reply the host drops
-// stalls no share queued behind it.
-function within<T>($: EngineInterface, read: Promise<T>): Promise<T | undefined> {
+// Settle a read within READ_MS, or the time given, else as undefined,
+// so that a reply the host drops stalls no share queued behind it.
+function within<T>($: EngineInterface, read: Promise<T>, ms = READ_MS): Promise<T | undefined> {
   return new Promise(resolve => {
-    const timer = $.clock.after(READ_MS, () => resolve(undefined))
+    const timer = $.clock.after(ms, () => resolve(undefined))
     read.then(
       value => {
         timer.cancel()
@@ -1830,6 +1915,7 @@ export const register: Register = on => {
           return
         }
         hasKnownReview = true
+        void fetchUsage($, now, file.isPausedAtFiveHours)
 
         const all = await roundsOf($, file.path)
         // The windows the limits go by
