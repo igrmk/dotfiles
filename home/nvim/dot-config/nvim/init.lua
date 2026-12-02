@@ -62,11 +62,23 @@ local function git(args)
     return vim.split(vim.trim(res.stdout), '\n', { trimempty = true })
 end
 
+-- Diff from base to HEAD, or with_local to the working tree,
+-- so that a fix for the branch counts before it is committed.
+-- With nothing to diff, say so with the nothing message.
+local function diffview_from(base, head, with_local, nothing)
+    if base ~= head or with_local and vim.system({ 'git', 'diff', '--quiet', 'HEAD' }):wait().code ~= 0 then
+        -- A single rev diffs the working tree, a range only commits.
+        vim.cmd('DiffviewOpen ' .. base .. (with_local and '' or '..HEAD'))
+    else
+        vim.notify(nothing, vim.log.levels.INFO)
+    end
+end
+
 -- Review the current branch on its own: everything it has added since it forked,
--- uncommitted work included.
+-- and with_local the uncommitted work too.
 -- The fork point is discovered rather than named, because the parent is not always the trunk,
 -- and the trunk is not always called main.
-local function diffview_branch()
+local function diffview_branch(with_local)
     local head = git({ 'rev-parse', 'HEAD' })[1]
     if not head then
         vim.notify('Not in a git repository', vim.log.levels.WARN)
@@ -118,21 +130,17 @@ local function diffview_branch()
     -- On the trunk nothing was forked from, so fall back to what the upstream has not seen.
     base = base or git({ 'merge-base', 'HEAD', '@{upstream}' })[1]
 
-    -- A single rev diffs the working tree, not HEAD:
-    -- a fix for the branch counts before it is committed.
     if not base then
         vim.notify('No fork point found', vim.log.levels.WARN)
-    elseif base ~= head or vim.system({ 'git', 'diff', '--quiet', 'HEAD' }):wait().code ~= 0 then
-        vim.cmd('DiffviewOpen ' .. base)
     else
-        vim.notify(on_trunk and 'Nothing unpushed on ' .. branch or 'This branch adds no commits',
-            vim.log.levels.INFO)
+        diffview_from(base, head, with_local,
+            on_trunk and 'Nothing unpushed on ' .. branch or 'This branch adds no commits')
     end
 end
 
 -- Review everything the branch adds over the trunk, stacked parents included,
--- which is what a merge request ends up showing.
-local function diffview_default()
+-- which is what a merge request ends up showing, and with_local the uncommitted work too.
+local function diffview_default(with_local)
     local head = git({ 'rev-parse', 'HEAD' })[1]
     if not head then
         vim.notify('Not in a git repository', vim.log.levels.WARN)
@@ -143,14 +151,10 @@ local function diffview_default()
     local trunk = git({ 'for-each-ref', '--format=%(symref:short)', 'refs/remotes/*/HEAD' })[1]
 
     local base = trunk and git({ 'merge-base', 'HEAD', trunk })[1]
-    -- A single rev diffs the working tree, not HEAD:
-    -- a fix for the branch counts before it is committed.
     if not base then
         vim.notify('No default branch found', vim.log.levels.WARN)
-    elseif base ~= head or vim.system({ 'git', 'diff', '--quiet', 'HEAD' }):wait().code ~= 0 then
-        vim.cmd('DiffviewOpen ' .. base)
     else
-        vim.notify('Nothing since ' .. trunk, vim.log.levels.INFO)
+        diffview_from(base, head, with_local, 'Nothing since ' .. trunk)
     end
 end
 
@@ -237,11 +241,20 @@ require('lazy').setup({
         dependencies = { 'nvim-lua/plenary.nvim' },
         cmd = { 'DiffviewOpen', 'DiffviewFileHistory' },
         keys = {
+            -- Each <leader>gs key adds uncommitted changes to the diff of its <leader>g sibling.
             -- HEAD^! is the commit alone, unlike HEAD~1..HEAD it also works on a merge.
-            { '<leader>gd', '<cmd>DiffviewOpen HEAD^!<cr>', desc = 'Diff latest commit' },
-            { '<leader>gs', '<cmd>DiffviewOpen<cr>', desc = 'Diff working tree' },
-            { '<leader>gb', diffview_branch, desc = 'Diff current branch since it forked' },
-            { '<leader>gm', diffview_default, desc = 'Diff current branch since the default branch' },
+            { '<leader>gh', '<cmd>DiffviewOpen HEAD^!<cr>', desc = 'Diff latest commit' },
+            -- With --imply-local, the working tree takes HEAD's place.
+            { '<leader>gsh', '<cmd>DiffviewOpen HEAD^! --imply-local<cr>',
+                desc = 'Diff latest commit and uncommitted changes' },
+            { '<leader>gss', '<cmd>DiffviewOpen<cr>', desc = 'Diff uncommitted changes' },
+            { '<leader>gb', function() diffview_branch(false) end, desc = 'Diff current branch since it forked' },
+            { '<leader>gsb', function() diffview_branch(true) end,
+                desc = 'Diff current branch since it forked and uncommitted changes' },
+            { '<leader>gd', function() diffview_default(false) end,
+                desc = 'Diff current branch since the default branch' },
+            { '<leader>gsd', function() diffview_default(true) end,
+                desc = 'Diff current branch since the default branch and uncommitted changes' },
             { '<leader>gl', '<cmd>DiffviewFileHistory<cr>', desc = 'Browse commit history' },
             { '<leader>gf', '<cmd>DiffviewFileHistory %<cr>', desc = 'Browse history of current file' },
         },
