@@ -368,7 +368,7 @@ type StateFile = {
   reviewers?: { name: string; agent?: string; started?: string; effort?: string; model?: string; before?: Before }[]
   paused?: 'user' | 'five-hour'
   limits?: { week?: number; fiveHour?: number }
-  nothingNewAt?: string[]
+  nothingNewAt?: NothingNew[]
   before?: Before
 }
 
@@ -397,6 +397,10 @@ function beforeIn(value: unknown): Before | undefined {
   }
 }
 
+// A snapshot of a change with nothing new to review,
+// with the checkout the work is in now when the state file names it, as after a merge
+type NothingNew = { path?: string; commit: string }
+
 // Return what a state file holds, or undefined when it holds nothing of the kind,
 // keeping only the fields of the types the skill gives them,
 // as the fixing session writes the file by hand.
@@ -412,6 +416,18 @@ function stateIn(text: string): StateFile | undefined {
   const strings = (value: unknown) =>
     Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : undefined
   const stringOf = (value: unknown) => (typeof value === 'string' ? value : undefined)
+  // Each with the checkout the work is in now,
+  // or a bare commit, as the state file wrote them before
+  const nothingNewOf = (value: unknown): NothingNew[] | undefined =>
+    Array.isArray(value)
+      ? value.flatMap((one): NothingNew[] => {
+          if (typeof one === 'string') return [{ commit: one }]
+          if (typeof one !== 'object' || one === null) return []
+          const { checkout, commit } = one as Record<string, unknown>
+          if (typeof commit !== 'string') return []
+          return [{ commit, ...(typeof checkout === 'string' && { path: checkout }) }]
+        })
+      : undefined
   const share = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)
   const shares = typeof limits === 'object' && limits !== null ? (limits as Record<string, unknown>) : {}
   return {
@@ -436,7 +452,7 @@ function stateIn(text: string): StateFile | undefined {
       : undefined,
     paused: paused === 'user' || paused === 'five-hour' ? paused : undefined,
     limits: { week: share(shares.week), fiveHour: share(shares.fiveHour) },
-    nothingNewAt: strings(nothingNewAt),
+    nothingNewAt: nothingNewOf(nothingNewAt),
     before: beforeIn(before),
   }
 }
@@ -1555,7 +1571,7 @@ export const register: Register = on => {
       isPausedAtFiveHours: boolean
       weekLimit?: number
       fiveHourLimit?: number
-      nothingNewAt: string[]
+      nothingNewAt: NothingNew[]
       // What the rounds file lacks of what this session did
       // before the plugin of this version ran the review
       before?: Before
@@ -1620,7 +1636,7 @@ export const register: Register = on => {
         isPausedAtFiveHours: state.paused === 'five-hour',
         ...(typeof state.limits?.week === 'number' && { weekLimit: state.limits.week }),
         ...(typeof state.limits?.fiveHour === 'number' && { fiveHourLimit: state.limits.fiveHour }),
-        nothingNewAt: (state.nothingNewAt ?? []).filter(one => typeof one === 'string'),
+        nothingNewAt: state.nothingNewAt ?? [],
         ...(state.before !== undefined && { before: state.before }),
       }
       parsed = { stamp, file }
@@ -2113,25 +2129,27 @@ export const register: Register = on => {
           return worktree
         }
         // The review's repositories, each with its snapshot in the newest task this session sent,
-        // as a row each, in the task's order, in the worktree the task names with it,
+        // as a row each, in the task's order,
         // and with the commit at its place in the state file's snapshots of a change
-        // with nothing new to review, when it gives one per row
+        // with nothing new to review, when it gives one per row,
+        // in the checkout that names, as the work's once it moved without a task, as at a merge,
+        // else in the worktree the task names with it
         const sent = all.lastTask
         const named = Object.entries(sent?.pathOf ?? {})
         const pathOf = (commit: string) =>
           named.find(([one]) => one.startsWith(commit) || commit.startsWith(one))?.[1]
-        const rows = (sent?.snapshots ?? []).map((commit, i, each) => ({
-          commit,
-          nothingNew: file.nothingNewAt.length === each.length ? file.nothingNewAt[i] : undefined,
-        }))
+        const rows = (sent?.snapshots ?? []).map((commit, i, each) => {
+          const nothing = file.nothingNewAt.length === each.length ? file.nothingNewAt[i] : undefined
+          return { commit, nothingNew: nothing?.commit, at: nothing?.path ?? pathOf(commit) }
+        })
         const exists = (path: string | undefined) =>
           path === undefined ? Promise.resolve(false) : $.fs.stat(path).then(() => true, () => false)
         const snapshots = await Promise.all(
-          rows.map(async ({ commit, nothingNew }): Promise<Snapshot> => {
-            // Its worktree: the path the task named with it while that exists
-            const path = pathOf(commit)
+          rows.map(async ({ commit, nothingNew, at }): Promise<Snapshot> => {
+            // Its checkout, while that exists
+            const path = at
             const where = (await exists(path)) ? path : undefined
-            // A worktree that is gone shows the name of its folder as its repo.
+            // A checkout that is gone shows the name of its folder as its repo.
             const gone = path
             // New changes are those past the snapshot sent
             // and past the snapshot of a change with nothing new to review,
@@ -2181,8 +2199,7 @@ export const register: Register = on => {
         // A row's HEAD when it is past the snapshot the row's new changes count from,
         // as neither that snapshot nor its parent, the commit it was taken on, when it has one,
         // so that this session's own edits, which go out once done, bring no message
-        const headPast = async ({ commit, nothingNew }: (typeof rows)[number], i: number) => {
-          const where = pathOf(commit)
+        const headPast = async ({ commit, nothingNew, at: where }: (typeof rows)[number], i: number) => {
           if (snapshots[i]?.hasNewChanges !== true || where === undefined) return undefined
           const base = nothingNew ?? commit
           const lines = (await run(['git', 'rev-parse', 'HEAD', base, `${base}^@`], { cwd: where }))?.split('\n')
@@ -2585,15 +2602,16 @@ export const register: Register = on => {
         ...tokenColumns,
       ],
     )
-    // The third gives each repository of the review, as the newest task names it:
+    // The third gives each repository of the review, as the newest task names it,
+    // in its checkout, the one nothingNewAt names, else the worktree the task names:
     // its repo, by the name of the repository's main worktree's folder,
-    // and the branch of its worktree, or the name of its folder when it is detached,
-    // or when its worktree is gone, the name of its folder and gone,
+    // and the branch of its checkout, or the name of its folder when it is detached,
+    // or when its checkout is gone, the name of its folder and gone,
     // its snapshot in the newest task, and whether the work there has changed since,
     // past any change the state file says has nothing new to review:
     // yes or no, wait while the pane first works that out,
-    // error when git fails at it or the task named no worktree,
-    // and nothing when the worktree is gone.
+    // error when git fails at it or no checkout is named, by nothingNewAt or the task,
+    // and nothing when the checkout is gone.
     // Its cells are cut to keep its rows within the pane:
     // the branch to the room left, and the repo too when the branch is down to 6 characters.
     // The room for the repo and the branch,

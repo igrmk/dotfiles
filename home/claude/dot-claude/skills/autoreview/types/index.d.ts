@@ -107,24 +107,26 @@ export type Usage = {
   windows: { kind: string; percentUsed: number; resetsAt?: number }[]
 }
 
-// A repository of the review, with its snapshot, as the last task the fixing session sent names it
+// A repository of the review, with its snapshot, as the last task the fixing session sent names it,
+// in its checkout: the one the state file's nothingNewAt names, as after a merge,
+// else the worktree the task names with its snapshot
 export type Snapshot = {
   // The repository, by the name of its main worktree's folder,
-  // and the branch checked out in the snapshot's worktree,
-  // or the name of the worktree's folder when it is detached;
-  // when that worktree is gone, its folder's name, as isGone says, and no branch
+  // and the branch checked out in its checkout,
+  // or the name of the checkout's folder when it is detached;
+  // when that checkout is gone, its folder's name, as isGone says, and no branch
   repo?: string
   branch?: string
   // Its snapshot in that task
   commit: string
-  // Whether a snapshot taken now in its worktree would hold a tree other than that commit's,
+  // Whether a snapshot taken now in its checkout would hold a tree other than that commit's,
   // and other than that of the state file's snapshot of a change with nothing new to review,
   // when the file gives one;
   // absent when it is not known, as while the pane first works it out, which isChecking says,
-  // when git fails at it, or when the task named no worktree
+  // when git fails at it, or when no checkout is named, by nothingNewAt or the task
   hasNewChanges?: boolean
   isChecking?: boolean
-  // Whether its worktree is gone, which leaves its repo the name of the worktree's folder
+  // Whether its checkout is gone, which leaves its repo the name of the checkout's folder
   isGone?: boolean
 }
 

@@ -313,7 +313,7 @@ and write it in the same step as each line of the review file it mirrors:
   ],
   "paused": "user",
   "limits": {"week": 80, "fiveHour": 90},
-  "nothingNewAt": ["<commit>"],
+  "nothingNewAt": [{"checkout": "<checkout path>", "commit": "<commit>"}],
   "target": {"<repository path>": ["<commit>..<commit>", "<commit>.."]}
 }
 ```
@@ -333,6 +333,7 @@ per the "Adopted review sessions" section,
 while it says "Paused at the 5-hour limit.", and is left out otherwise,
 `limits` holds the shares of the usage limits, leaving out a window with none,
 `nothingNewAt` the commits of the line "Nothing new to review at", while there is one,
+one for each of the task's snapshots, in their order, each with the checkout the work is in now,
 and `target` what the review sessions review, per repository by its path,
 as ranges of the work's own commits: `<start>..<end>`,
 and the last left open as `<start>..` while this session adds commits there,
@@ -519,9 +520,14 @@ unless the user asked to check it, per the "Other sessions' commits" section.
 Take a snapshot instead and put it in the review file's header,
 as "Nothing new to review at `<commit>`.",
 or for several repositories "Nothing new to review at `<commit>`, `<commit>`.",
-in the order of the task's snapshots, in place of any such line before,
-and in the state file's `nothingNewAt`,
-so that the `reviewers` plugin shows the work as not changed since.
+one for each of the task's snapshots, in their order, in place of any such line before,
+and in the state file's `nothingNewAt`, each with the checkout the work is in now,
+as the main worktree once a worktree of the work is merged and dropped,
+naming a checkout once for each snapshot in it,
+as main twice once two worktrees of the work are merged into it,
+so that the `reviewers` plugin shows the work there, as not changed since.
+Write them so too when the work moves to another checkout with nothing new to review,
+as at such a merge.
 Take the line out once a task goes out,
 naming in it the commits that went to no review session as other sessions' work,
 per the "Other sessions' commits" section.
