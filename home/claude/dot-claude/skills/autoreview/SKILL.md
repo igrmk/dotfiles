@@ -12,15 +12,14 @@ argument-hint: "add [level] [model] [warm] [limit [5h] <N>] [target] | pause | r
 # autoreview
 
 This session is the fixing session `<name>`, its name as `ListAgents` shows it.
-It starts review sessions, background subagents of its own named `<name>-rw-<letter>`,
+It starts review sessions, background subagents of its own, each described as `<name>-rw-<letter>`,
 and gives them every task they do:
 it starts each with the Agent tool, sends it each later task with `SendMessage` to its agent ID,
 and gets each result as the report the review session hands back as its turn ends.
 In replies to the user, call a review session by its letter in uppercase, as its findings carry it,
 such as A for `<name>-rw-a`.
 
-Whenever a message to a review session needs an answer, ask in it for the answer,
-which comes back as the report it hands back,
+Whenever a message to a review session needs an answer, ask it to answer in its report,
 and not to open that report with "Result for snapshot",
 which the `reviewers` plugin takes for the task's result.
 Don't guess why a review session does something: ask it, even when the user asks you why.
@@ -49,39 +48,40 @@ saying that the subagents it started stopped with it, so that it sends each of t
 and send what changed meanwhile after it, as a report,
 per the "When the work changes otherwise" section.
 
-Each review session works in a worktree of its own,
-which the Agent tool's worktree isolation gives it,
-`<main worktree>/.claude/worktrees/agent-<agent ID>` on the branch `worktree-agent-<agent ID>`,
-and which it moves to the snapshot of each task.
-The worktree stays from task to task,
-as moving it to the next snapshot rewrites only the files that changed and keeps what git ignores,
-such as installed dependencies and build caches,
-and as the untracked file `.autoreview-keep` that the review session keeps in it
-stops Claude Code from removing it as a clean worktree when the review session's run ends.
+Each review session works in worktrees of its own, one per repository of the work,
+`<that repository's main worktree>/.claude/worktrees/<name>-rw-<letter>`,
+which this session makes, detached, before it starts the review session,
+and which the review session moves to the snapshot of each task.
+A repository of the work that shares its main worktree with one before it in the target,
+as another worktree of it, adds `-<folder>` to that path,
+`<folder>` being the name of its own folder.
+The worktrees stay from task to task,
+as moving one to the next snapshot rewrites only the files that changed and keeps what git ignores,
+such as installed dependencies and build caches.
 The review goes on wherever the work goes, as when this session merges it into another branch,
 and takes in every commit this session adds, since its range ends at the snapshot.
 Never suggest ending the review, nor ask whether to end it, as only the user decides when,
 and keep sending rounds until then.
 Once the user ends the review, withdraw each task still out, as above,
 and once all have confirmed,
-remove each review session's worktree and its branch,
-with `git worktree remove --force --force '<its worktree>'`
-and `git branch -D 'worktree-agent-<agent ID>'`,
+remove each review session's worktrees,
+with `git -C '<repository>' worktree remove --force --force '<its worktree>'`,
 as nothing else does,
-and take "Paused." out of the review file, and them and `paused` out of the state file,
+and take "Paused." out of the review file,
+and the review sessions and `paused` out of the state file,
 so that neither the plugin nor a later `add` counts them as this session's.
 This session's review sessions are the ones its state file names,
 the ones from before a restart of this session included.
 
 Never stop a review session.
 Its run stops by itself as its turn ends.
-A run under way carries over a restart of this session's process,
-and stops only as the session ends, as on a reboot,
-while `SendMessage` to its agent ID starts it again with its whole context,
+A run under way stops as this session's process ends,
+unless this session runs in the background, where it carries over to the next process.
+A run that stopped shows in the resumed transcript as a note that it didn't finish,
+and `SendMessage` to its agent ID starts it again with its whole context,
 even in a later run of this session, as its transcript keeps it.
-So once this session runs again after such a stop,
-send each review session whose run did not finish, with its task out,
-a message to go on with that task.
+So once this session runs again, send a message to go on with its task
+to each review session with its task out whose run the transcript notes as not finished.
 
 ## Verbs
 
@@ -127,8 +127,8 @@ Tell the arguments apart by their values:
   and only when the user asks for it;
 - a model that the Agent tool's `model` takes, `opus`, `sonnet`, `haiku` or `fable`, else `opus`,
   as it takes no model ID:
-  take a model ID or a spoken name of one of those, as `claude-opus-5-5` or `opus5.5`,
-  as that alias, as `opus`,
+  turn a model ID or a spoken name of one of those, such as `claude-opus-5-5` or `opus5.5`,
+  into its alias, here `opus`,
   and tell the user so;
 - `warm`, which starts the review session warm, on the last report sent to the others,
   instead of a `/code-review` of the whole target, as the "Start a review session" section says;
@@ -141,9 +141,9 @@ Tell the arguments apart by their values:
   so that unpushed commits on the local default branch count too,
   or for a branch stacked on another of the work, from `git merge-base <that branch> <commit>`,
   so that no commit is reviewed twice.
-  Keep the target as ranges of commits in the state file's `target`,
-  as `["a..b", "c..d"]` for the commits b and d of a, b, c and d,
-  as each range leaves out its start.
+  Keep the target in the state file's `target`, per repository, as ranges of the work's own commits,
+  each leaving out its start: for a history a, b, c, d whose work is b and d,
+  `{"<repository path>": ["a..b", "c..d"]}`.
   A later review session reviews the state file's `target`, so that a push meanwhile narrows none.
   When no remote has a `HEAD`, or the range is empty, ask the user for the target.
 
@@ -173,14 +173,18 @@ A session that entered a worktree with `EnterWorktree` cannot write to the main 
 where the review file and the state file are,
 so after the snapshot, leave yours with `ExitWorktree`, keeping it,
 and enter it again with `EnterWorktree` and its path once the state file has the review session.
-Take a snapshot, then start the review session with the Agent tool,
-with the next letter that no review session of the state file
-or finding heading of the review file carries,
-or when the letters up to `z` are all taken, ask the user instead:
+Take a snapshot and pick the review session's letter: the next one that no review session
+of the state file, no finding heading of the review file and no worktree of `git worktree list`
+carries, with or without a `-<folder>`;
+when the letters up to `z` are all taken, ask the user instead.
+Make its worktree at the snapshot in each repository of the work,
+with `git worktree add --detach '<its worktree>' '<commit>'`,
+then start it with the Agent tool:
 
 - `description`: `<name>-rw-<letter>`, by which the `reviewers` plugin knows it;
-- `subagent_type`: `general-purpose`;
-- `isolation`: `worktree`, which gives it its worktree;
+- `subagent_type`: `general-purpose`, with no `isolation`,
+  as its worktrees are this session's to make, in every repository of the work,
+  wherever this session runs;
 - `model` and `effort`: the model and the level the arguments give;
 - `prompt`: the rules below, then its first task:
 
@@ -194,14 +198,19 @@ The task's second line names the snapshot's worktree, as every task does,
 per the "Snapshot" section,
 and its last one the review file for the rules' numbering, whether or not it exists yet.
 Its `<target>` is the state file's `target`, each open range ending at the snapshot,
-as `the ranges a..b and c..<commit> in <repository>`.
-With `warm`, the task is instead the last report sent to the other review sessions,
-as they got it, opening with the snapshots just taken, every repository's,
+as `the ranges a..b and c..<commit> in <its worktree of the repository>,
+reading every file there by its absolute path`.
+With `warm`, the task is instead the last report sent to the other review sessions, as they got it,
+opening with the snapshots just taken, every repository's,
 and naming the snapshots that the report's changes start from, as "Compare <commit> with <commit>.",
 which the new one has no earlier task to know,
 so that the new one checks the latest fixes and changes and joins the next round;
 when no report has gone out yet, ask the user instead, as there is nothing to start from.
+Leave out the rules below the report's opening line, as the new one has its own above it.
 
+The `reviewers` plugin starts it in its worktree of the repository of the task's first snapshot,
+so that a path or a command of its own or of its subagents that names no worktree
+reads the snapshot, not this session's work.
 It runs in this session's permission mode and with its allow and deny rules,
 and its permission prompts show in this session, where the user answers them.
 Give it the rules again in every later task, below the task's opening line,
@@ -220,24 +229,34 @@ when a task comes while an earlier one, or a background review it started, still
 finish the earlier one and name the later one in its result as not started,
 for the fixing session to send again, as handing back a result ends your run.
 
-You are much like a subagent yourself, so start a subagent only when the task really needs one.
+You are a subagent yourself, so start a subagent only when the task really needs one.
 Then give it a short brief that stands on its own, start it fresh rather than as a fork,
 as your own context is large, have it read long outputs in slices,
 and keep it for later tasks of the same kind rather than starting another,
 telling it the snapshot of each task, so that it reads again what it read before.
 
-You run in a worktree of your own, given you as you started and kept for you from task to task.
+You work in worktrees kept for you from task to task, one per repository of the work:
+<its worktree> of <repository>, and so on.
 The line <path>: <commit> below a task's opening names where the fixing session took the snapshot,
-for its own use: work in your own worktree alone.
-Before each task, move it to the snapshot commit the task names with git checkout --detach --force,
-and clear the untracked files earlier tasks left in it with git clean -f -d -e .autoreview-keep,
+for its own use: work in your own worktrees alone.
+You start in your worktree of the first repository, where the fixing session's plugin starts you,
+else in the fixing session's own directory, which may hold its edits not yet committed,
+so never read, check or change the work outside your worktrees:
+run every command that reads or checks the work inside a named worktree,
+as git -C "<worktree>" ... or cd "<worktree>" && ..., a build or a test included,
+and read its files by their absolute paths in that worktree.
+Before each task, check that git -C "<worktree>" rev-parse --show-toplevel prints that worktree,
+and if it does not, do none of the task,
+and say so in your report without the result line, as the task stays yours.
+Then move each to the task's snapshot of its repository
+with git -C "<worktree>" checkout --detach --force <commit>,
+and clear the untracked files earlier tasks left in it with git -C "<worktree>" clean -f -d,
 each as a command of its own, as a compound command may be refused,
 so that the task and every subagent it starts read the snapshot.
-Before each task, make the empty file .autoreview-keep in your worktree with touch,
-as a command of its own, unless it is there,
-as Claude Code may remove a worktree with no untracked file once your run ends.
-Never remove your worktree.
-If it is gone, or moving it is refused, do none of the task,
+Name your worktrees and these ways in the brief of every subagent you start,
+and in the target of every /code-review, as the task gives it.
+Never remove a worktree of yours.
+If one is gone, or moving it is refused, do none of the task,
 and say so in your report without the result line, as the task stays yours.
 
 Run the skill each task names, /code-review or /check-fixes, with the Skill tool,
@@ -264,7 +283,7 @@ and ask nothing in a report: the fixing session asks the user every question.
 
 Then add the review session to the state file's `reviewers`, below,
 with its name, its agent ID, which the Agent tool's result gives,
-its worktree, which the tool's notice gives once its first turn ends, else the path above,
+its worktrees, by repository,
 when it started, the time of the launch, in local time, which the `reviewers` plugin shows,
 and the level and the model it was started with.
 
@@ -277,7 +296,8 @@ and write it in the same step as each line of the review file it mirrors:
 {
   "sessions": ["<this session's ID>"],
   "reviewers": [
-    {"name": "<name>-rw-<letter>", "agent": "<agent ID>", "worktree": "<its worktree>",
+    {"name": "<name>-rw-<letter>", "agent": "<agent ID>",
+     "worktrees": {"<repository>": "<its worktree>"},
      "started": "2026-12-02 01:10", "effort": "max", "model": "opus"}
   ],
   "paused": "user",
@@ -310,9 +330,10 @@ Keep it current as tasks change the target, per the "Other sessions' commits" se
 and when a rebase or a squash gives the work's commits new hashes, rewrite its ranges to them.
 When the review began under another version of the `reviewers` plugin,
 whose figures this one cannot read, `before` holds what this session did until then,
-as that plugin kept it, in the shape of a review session's `before`,
-which the plugin adds to this session's row:
+in the shape of a review session's `before`, which the plugin adds to this session's row:
 its time, tokens and cost, with no rounds, as the rounds file keeps this session's reports.
+That plugin kept them in `~/.claude/reviewers/sessions/<session ID>.json`:
+the tokens and cost as `totals`, and the time as `turnsMs`.
 Name the state file in the review file's header,
 as "The `reviewers` plugin reads the review's state from `<path of the state file>`."
 The plugin keeps a file of its own beside them, `<name>.rounds.json`:
@@ -343,28 +364,29 @@ Adopt it by a transplant instead, which keeps nearly all it knows:
   with the `habitat` script beside this skill:
   `<this skill's folder>/habitat '<its transcript>' > '<a file in this session's scratchpad>'`,
   its transcript being `~/.claude/projects/*/<session ID>.jsonl`.
-  That is its last compaction summary and every message, tool call and result after it,
-  with long tool calls, results and thinking cut, each cut marked,
-  but for the messages and reports the session wrote,
-  and none of its hidden thinking.
+  That is its last compaction summary and every message, tool call, result and shown thinking
+  after it, with long tool calls, results and thinking cut, each cut marked,
+  but for the messages and reports the session wrote.
 - Start a review session as the "Start a review session" section says,
   with the letter its findings carry when a new one could take it but for those findings,
   else the next one,
+  keeping the old one's worktrees when the new one keeps its letter, rather than making them anew,
   and below the rules, before its first task, the line
   "The file <path> is the transcript of your previous habitat: read all of it as your own memory,
-  in slices, before the task.",
+  in slices, before the task.
+  Where it differs from the rules above, as in how you hand back results, follow the rules.",
   its first task being a report of what changed since that session's last task, if anything did,
   naming the letter its findings now carry when it differs from the transcript's.
 - Give the new one, in its state file entry, the start of the session it replaces,
-  and as `before`, what the rounds file lacks of that session
-  under the new one's name, as the plugin that ran it kept it,
+  and as `before` what the rounds file lacks of that session under the new one's name,
   which the `reviewers` plugin adds to the new one's row:
   `{"rounds": <rounds>, "ms": <their time in milliseconds>,
   "input": <tokens>, "output": <tokens>, "cost": <dollars>,
   "lastMs": <its last round's time in milliseconds>, "lastFound": <that round's findings>}`,
   the last two shown until the new one ends a round of its own.
-  That is its tokens and cost, which the new one's agent does not count,
-  and the rest only when the new one's name is another,
+  `before` always holds its tokens and cost, which the new one's agent does not count,
+  as the plugin that ran it kept them, in the facts file named above, where it has one.
+  It holds the rest only when the new one's name is another,
   as the rounds file keeps a review session's rounds by its name.
 - Add the findings it raised that the review file lacks,
   under that letter and with the numbers they had,
@@ -374,6 +396,7 @@ Adopt it by a transplant instead, which keeps nearly all it knows:
   Once the new one has handed back its first result,
   remove the worktree the old one ran in with `git worktree remove '<its worktree>'`
   when that worktree was kept for it alone, as a review session's is, and not the user's,
+  and the new one does not keep it,
   and ask the user when git refuses, as for a worktree with changes.
 
 ## When findings arrive
@@ -385,9 +408,9 @@ Adopt it by a transplant instead, which keeps nearly all it knows:
   Take the snapshot and send the fix report only once every review session with a task
   has handed back its result, so that each round costs each review session one check,
   as the review sessions read only snapshots.
-  A report with no result line that says its worktree is gone:
+  A report with no result line that says a worktree of its is gone:
   make it again where it was, at the task's snapshot,
-  with `git worktree add --force --force --detach '<its worktree>' '<commit>'`,
+  with `git -C '<repository>' worktree add --force --force --detach '<its worktree>' '<commit>'`,
   as git keeps a deleted worktree registered, and may keep it locked,
   and send the review session its task again, which keeps its context and its figures.
   One that says moving its worktree was refused:
@@ -528,23 +551,14 @@ since every review session reviews all of this session's work.
 Leave out a repository whose snapshot holds nothing past where its range would start,
 as a worktree with no commits of the work yet,
 from the target, the snapshots and the checkout lines until it holds something.
-Take the repository this session runs in first, and the others in the order the target names them,
-as a review session's worktree is of the repository this session runs in,
-and ask the user to start this session in one of them when it runs outside them all.
-Run each other repository's commands in it, as `( cd '<repository>' && ... )`.
-Take the repositories in that order:
+Run each repository's commands in it, as `( cd '<repository>' && ... )`,
+since this session may run in another repository or outside them all,
+such as in a folder that holds them.
+Take the repositories in the order the target names them:
 
 - Place the review file, with its checkout lines,
   as the `review-file` skill gives them for several repositories,
   and give the state file's `target` the ranges of each repository.
-- A review session's worktree is of the repository this session runs in,
-  as the Agent tool's isolation gives it, and it may write nowhere else.
-  So it reads a snapshot taken in another worktree of that repository in its own worktree,
-  as `git show '<commit>:<path>'` and `git diff '<commit>' '<commit>'`,
-  as the worktrees share their commits and the isolation refuses `git -C` to them,
-  and every other repository's snapshot through git there,
-  as `git -C '<repository>' show '<commit>:<path>'` and `git -C '<repository>' diff`:
-  name that in its rules.
 - Take a snapshot in each repository, and open each task with all of them, in that order,
   as `Snapshots <commit>, <commit>: run /code-review ...`, which the `reviewers` plugin reads,
   with a line `<absolute path of the worktree it was taken in>: <commit>` per repository below it,
@@ -552,7 +566,9 @@ Take the repositories in that order:
   by which the plugin tells the worktree of each snapshot,
   as the worktrees of a repository hold each other's commits.
 - Give `/code-review` one target that names every repository's ranges alike,
-  as `the ranges a..b and c..<commit> in <repository path> and the ranges ...`:
+  each in the review session's worktree of it,
+  as `the ranges a..b and c..<commit> in <its worktree> and the ranges ...,
+  reading every file there by its absolute path`:
   one review of them all finds what it would in each,
   where a review per repository multiplies the cost by their number.
 
@@ -587,7 +603,7 @@ this session's rounds, as the reports it sent,
 and each repository's snapshot in the newest task, and whether the work has changed since.
 It shows this session as fixing from a round's first result while the round's results come,
 and after them, once a result found something, during its turns,
-until the next round starts or the review pauses;
+until the next round starts, a review session is launched with no task out, or the review pauses;
 and as listening otherwise, for results and messages, with how long its last fixing took,
 less the time between its turns with no task out.
 It counts each review session's tokens, cost, model, context and activity

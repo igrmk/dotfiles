@@ -7,7 +7,10 @@ export type Reviewer = {
   name: string
   // Its state, by its agent's in the agent list:
   // busy while it runs a turn, is about to, or is held, as on an Agent call of its own,
-  // failed once it failed or was stopped, and idle otherwise, as between its turns,
+  // failed once it failed or was stopped,
+  // or once the list dropped it with its task out
+  // after a run that an error or an interrupt ended, having handed back no report,
+  // and idle otherwise, as between its turns,
   // and once it ended or the list dropped it, as a message goes on with it then
   status: 'busy' | 'failed' | 'idle'
   // The task whose result it has not handed back yet, unless withdrawn,
@@ -85,10 +88,11 @@ export type Developer = {
   // less those withdrawn;
   // what it does in the round under way and since when,
   // as fixing from the round's first result while a task is out, and after, during its turns,
-  // while a result found something, or listening otherwise,
+  // once a result of the round found something, or listening otherwise,
   // as the row shows it neither idle nor paused;
   // and how long its last fixing took, from the first result of a round that found something
-  // to the next round's start or a pause, less the time between its turns with no task out
+  // to the next round's start, a launch with no task out, or a pause,
+  // less the time between its turns with no task out
   rounds?: number
   state?: 'fixing' | 'listening'
   since?: number
@@ -134,8 +138,9 @@ export type Board = {
   // as the state file gives them
   weekLimit?: number
   fiveHourLimit?: number
-  // A failure of the pane's own that keeps the rows from being current,
-  // such as a poll that failed, and when it began, in milliseconds since the epoch
+  // A failure that keeps the rows from being current,
+  // such as a poll that failed or a state file that does not parse,
+  // and when it began, in milliseconds since the epoch
   error?: { text: string; since: number }
 }
 
