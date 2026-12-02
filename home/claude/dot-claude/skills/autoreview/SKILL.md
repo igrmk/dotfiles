@@ -6,7 +6,7 @@ description: >-
   pause, resume or end the review, and limit its usage.
   Use when the user runs /autoreview or asks for a review session,
   and when findings arrive from a review session.
-argument-hint: "add [level] [model] [warm] [limit [5h] <N>] [target] | pause | resume | end | limit [5h] <N|off>"
+argument-hint: "add [level] [model] [warm] [pause [5h] <N>] [target] | pause [[5h] <N|off>] | resume | end"
 ---
 
 # autoreview
@@ -100,31 +100,35 @@ The first argument names what to do, else it is `add`:
 
 - `add` starts a review session, with the arguments below, per the "Start a review session" section,
   resuming the review first when the user has it paused.
-- `pause` pauses the review, as above.
+- `pause` pauses the review, as above;
+  `pause <N>`, as `pause 80`, pauses it once the plan's weekly usage reaches N percent,
+  `pause 5h <N>` once the plan's 5-hour usage does, and `pause off` and `pause 5h off` drop those,
+  per the "Usage limits" section.
 - `resume` resumes it, as above.
 - `end` ends it, as above.
-- `limit <N>`, as `limit 80`, pauses the review once the plan's weekly usage reaches N percent,
-  `limit 5h <N>` once its 5-hour usage does, and `limit off` and `limit 5h off` drop them,
-  per the "Usage limits" section.
 
 ## Usage limits
 
-`limit <N>` sets the share of the plan's weekly usage at which the review pauses,
-and `limit 5h <N>` that of its 5-hour usage, each in place of any set before:
+`pause <N>` sets the share of the plan's weekly usage at which the review pauses,
+the review's weekly limit, and `pause 5h <N>` that of the plan's 5-hour usage,
+the review's 5-hour limit, each in place of any set before, and neither pauses the review at once:
 keep them as the state file's `limits`, which the `reviewers` plugin reads
 and the Cockpit shows in its usage rows,
-and take a window's share out on `limit off` or `limit 5h off`.
+and take a window's share out on `pause off` or `pause 5h off`.
 Once a window's usage reaches its share, the plugin sends this session a message,
-once per window and share: then pause the review, as `pause` does, and tell the user in the reply.
+once per window and share:
+then pause the review, as `pause` alone does, and tell the user in the reply.
 For the 5-hour window, write "Paused at the 5-hour limit." in place of "Paused.",
 unless the file says "Paused." already, which waits for the user.
 "Paused at the 5-hour limit." counts as "Paused." everywhere, but its pause lifts by itself:
-once the window starts anew, or a `limit 5h <N>` puts the share above the window's usage,
+once the window starts anew, or a `pause 5h <N>` puts the share above the window's usage,
 the plugin sends this session another message,
 and then resume the review, as `resume` does, unless "Paused." has taken that line's place by then.
-`limit 5h off` during that pause resumes the review at once,
-and a `pause` or the weekly limit's message during it writes "Paused." in its place,
+`pause 5h off` during that pause resumes the review at once,
+and a `pause` alone or the weekly limit's message during it writes "Paused." in its place,
 as those pauses wait for the user.
+`pause off` during the weekly limit's pause leaves "Paused." in place,
+as that pause waits for the user's `resume`: say so in the reply.
 A resume the user asks for holds until the window starts anew or the share changes.
 
 ## Arguments of `add`
@@ -143,7 +147,7 @@ Tell the arguments apart by their values:
   and tell the user so;
 - `warm`, which starts the review session warm, on the last report sent to the others,
   instead of a `/code-review` of the whole target, as the "Start a review session" section says;
-- `limit <N>` or `limit 5h <N>`, as `limit 85`, which sets a limit as the `limit` verb does;
+- `pause <N>` or `pause 5h <N>`, as `pause 85`, which sets a limit as the `pause` verb does;
 - anything else is the target, as commits, ranges or a branch,
   else the range from `git merge-base <remote>/HEAD <commit>` to the snapshot,
   with `<remote>` the remote whose range holds the fewest commits, of those with a `HEAD`,
