@@ -2,15 +2,18 @@
 """Print a session's live context from its transcript as text: its last compaction summary
 and every message, queued prompt, tool call, tool result and thinking after it, in order,
 long tool calls, results and thinking cut, with a mark of each cut,
-but for the messages and reports the session wrote,
+but for the messages and reports the session wrote and what it read of its own previous habitat,
 for a new review session to read as its previous habitat."""
 import json
+import re
 import sys
 
 CALL_MAX = 4000
 RESULT_MAX = 6000
 # Tools whose input is the session's own words to another, kept whole
 OWN_WORDS = ('SendMessage', 'SubagentHandback')
+# The line that hands a transplanted session its previous habitat
+HABITAT = re.compile(r'The file (\S+) is the transcript of your previous habitat')
 
 
 def cut(text, most):
@@ -18,7 +21,8 @@ def cut(text, most):
     return text if len(text) <= most else f'{text[:most]} [{len(text) - most} more characters cut]'
 
 
-def text_of(content):
+def text_of(content, whole):
+    """Return a message's content as text, keeping whole the results of the calls `whole` names."""
     if isinstance(content, str):
         return content
     out = []
@@ -38,7 +42,8 @@ def text_of(content):
             if not isinstance(result, str):
                 texts = (one.get('text', '') for one in result or [] if isinstance(one, dict))
                 result = '\n'.join(texts)
-            out.append('[tool result] ' + cut(result, RESULT_MAX))
+            kept = result if part.get('tool_use_id') in whole else cut(result, RESULT_MAX)
+            out.append('[tool result] ' + kept)
     return '\n'.join(out)
 
 
@@ -53,6 +58,15 @@ def main(path):
             # A line that is no record, as a list, is no part of the context
             if isinstance(record, dict):
                 records.append(record)
+    # The reads of a previous habitat, kept whole, as they are the memory of a transplanted session
+    habitats = {path for record in records for path in HABITAT.findall(json.dumps(record))}
+    whole = set()
+    for record in records:
+        for part in (record.get('message') or {}).get('content') or []:
+            call = part if isinstance(part, dict) and part.get('type') == 'tool_use' else {}
+            path = (call.get('input') or {}).get('file_path')
+            if call.get('name') == 'Read' and path in habitats:
+                whole.add(call.get('id'))
     # From the last compaction on, as the session holds no more than that; else from the start
     marks = [i for i, record in enumerate(records)
              if record.get('type') == 'system' and record.get('subtype') == 'compact_boundary']
@@ -61,10 +75,11 @@ def main(path):
         attachment = record.get('attachment') or {}
         # A prompt that came while a turn ran, as a task or a withdrawal, is the user's
         if record.get('type') == 'attachment' and attachment.get('type') == 'queued_command':
-            role, text = 'user', text_of(attachment.get('prompt'))
+            role, text = 'user', text_of(attachment.get('prompt'), whole)
         elif record.get('type') in ('user', 'assistant'):
             message = record.get('message') or {}
-            role, text = message.get('role') or record.get('type'), text_of(message.get('content'))
+            role = message.get('role') or record.get('type')
+            text = text_of(message.get('content'), whole)
         else:
             continue
         if text.strip():

@@ -6,6 +6,7 @@ description: >-
   It stays in the background, as a review can take longer than the fixing session should wait.
   Its prompt cache lasts an hour, as it waits between tasks longer than the five minutes
   of other subagents' cache, which would have it write its whole context again after each wait.
+  While the Claude subscription uses usage credits, the cache lasts five minutes.
 background: true
 experimental:
   cacheTtl: 1h

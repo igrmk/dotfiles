@@ -59,13 +59,14 @@ The worktrees stay from task to task,
 as moving one to the next snapshot rewrites only the files that changed and keeps what git ignores,
 such as installed dependencies and build caches.
 A review session that an earlier version of this skill started with the Agent tool's
-worktree isolation can run git in no other worktree of its repository
-than its isolated one, `<main worktree>/.claude/worktrees/agent-<agent ID>`,
-as the isolation refuses them:
+worktree isolation can run git, in the repository of its isolated worktree,
+`<main worktree>/.claude/worktrees/agent-<agent ID>`, only in that worktree,
+as the isolation refuses the others:
 keep that one as its worktree of that repository,
 give it worktrees in the work's other repositories as for any review session,
-and give it the rules with `-e .autoreview-keep` added to their `git clean`,
-and the empty file `.autoreview-keep` made in it with `touch` before each task,
+and give it the rules with `-e .autoreview-keep` added to their `git clean`
+and a sentence that has it make the empty file `.autoreview-keep` in that worktree
+with `touch` before each task,
 as Claude Code may remove an isolated worktree with no untracked file once its run ends.
 The review goes on wherever the work goes, as when this session merges it into another branch,
 and takes in every commit this session adds, since its range ends at the snapshot.
@@ -176,10 +177,12 @@ Either way it holds the review files and the review sessions' worktrees only as 
 whatever git ignores.
 
 The `reviewers` plugin runs the same script, so that the two build the same trees,
-in the worktree each task names for its snapshot.
+in the worktree each task names for its snapshot,
+or in the checkout the state file's `nothingNewAt` names for it.
 Below a task's opening line, name each snapshot's worktree, one repository's too,
 as a line `<absolute path of the worktree it was taken in>: <commit>` per repository,
-in the order of the snapshots, which the plugin reads to tell where the work is.
+in the order of the snapshots, which the plugin reads to tell where the work is,
+unless `nothingNewAt` names another checkout.
 
 ## Start a review session
 
@@ -200,16 +203,17 @@ then start it with the Agent tool:
 
 - `description`: `rw-<letter>`, by which the `reviewers` plugin knows it;
 - `subagent_type`: `reviewers:reviewer`, the `reviewers` plugin's agent type for a review session,
-  which stays in the background, so that a review never holds this session up,
-  and whose prompt cache lasts an hour,
-  as a review session waits between tasks longer than the five minutes of other subagents' cache,
-  which would have it write its whole context again after each wait,
-  else `general-purpose`,
-  which keeps the five-minute cache and holds this session up whenever Claude waits for it,
-  when the Agent tool lists no `reviewers:reviewer`,
+  or `general-purpose` while the Agent tool lists no `reviewers:reviewer`,
   as in a session that loaded the plugin before it had the type,
-  until the user runs `/reload-plugins`, per the "Autoreview Cockpit" section;
-  with no `isolation`, as its worktrees are this session's to make,
+  until the user runs `/reload-plugins`, per the "Autoreview Cockpit" section.
+  `reviewers:reviewer` stays in the background, so that a review never holds this session up,
+  and its prompt cache lasts an hour,
+  as a review session waits between tasks longer than the five minutes of other subagents' cache,
+  which would have it write its whole context again after each wait.
+  While the Claude subscription uses usage credits, the cache lasts five minutes.
+  `general-purpose` keeps the five-minute cache
+  and holds this session up whenever Claude waits for it;
+- no `isolation`, as its worktrees are this session's to make,
   in every repository of the work, wherever this session runs;
 - `model` and `effort`: the model and the level the arguments give;
 - `prompt`: the rules below, then its first task:
@@ -386,20 +390,27 @@ and then goes, or gives way to the line that the `review-file` skill puts there,
 A review session the user hands over, a session of its own run from elsewhere,
 such as one started by hand or under an earlier version of this skill,
 cannot become a subagent, as nothing starts a subagent from a session's context.
-Adopt it by a transplant instead, which keeps nearly all it knows:
+Nor can one of this session's own review sessions that the user asks to replace,
+as to give it a newer agent type or name, change into the new one.
+Adopt each by a transplant instead, which keeps nearly all it knows:
 
 - Once it has sent the result of every task it had, render its live context as text,
   with the `habitat` script beside this skill:
   `<this skill's folder>/habitat '<its transcript>' > '<a file in this session's scratchpad>'`,
-  its transcript being `~/.claude/projects/*/<session ID>.jsonl`.
+  its transcript being `~/.claude/projects/*/<session ID>.jsonl`,
+  or for a subagent, `~/.claude/projects/*/<this session's ID>/subagents/agent-<agent ID>.jsonl`.
   That is its last compaction summary and every message, tool call, result and shown thinking
   after it, with long tool calls, results and thinking cut, each cut marked,
-  but for the messages and reports the session wrote.
+  but for the messages and reports the session wrote
+  and, when it was itself adopted, what it read of its previous habitat.
 - Start a review session as the "Start a review session" section says,
   with the letter its findings carry when a new one could take it but for those findings,
   else the next one,
   keeping the old one's worktrees when the new one keeps its letter, rather than making them anew,
-  and below the rules, before its first task, the line
+  but for an isolated worktree, which the last step removes.
+  Move each kept worktree that is elsewhere with `git worktree move`
+  to the path the new one's name gives, where the plugin starts it.
+  Below the rules, before its first task, give it the line
   "The file <path> is the transcript of your previous habitat: read all of it as your own memory,
   in slices, before the task.
   Where it differs from the rules above, as in how you hand back results, follow the rules.",
@@ -413,9 +424,16 @@ Adopt it by a transplant instead, which keeps nearly all it knows:
   "lastMs": <its last round's time in milliseconds>, "lastFound": <that round's findings>}`,
   the last two shown until the new one ends a round of its own.
   `before` always holds its tokens and cost, which the new one's agent does not count,
-  as the plugin that ran it kept them, in the facts file named above, where it has one.
+  as the plugin that ran it kept them,
+  in its facts file, `~/.claude/reviewers/sessions/<session ID>.json`, where it has one,
+  or for a subagent, in the rounds file's `agents` under its agent ID,
+  taking that entry out of the rounds file when it goes into `before`,
+  as the plugin would count it in this session's row too.
   It holds the rest only when the new one's name is another,
-  as the rounds file keeps a review session's rounds by its name.
+  as the rounds file keeps a review session's rounds by its name,
+  unless its key in the rounds file's `reviewers` is renamed to the new one's name.
+  For one adopted before, add the rounds, time, tokens and cost of its own `before` too,
+  whatever the name, as the rounds file holds them under none.
 - Add the findings it raised that the review file lacks,
   under that letter and with the numbers they had,
   and with their statuses as this session knows them.
@@ -426,6 +444,10 @@ Adopt it by a transplant instead, which keeps nearly all it knows:
   when that worktree was kept for it alone, as a review session's is, and not the user's,
   and the new one does not keep it,
   and ask the user when git refuses, as for a worktree with changes.
+  For an isolated one, delete its `.autoreview-keep` first,
+  as git refuses to remove a worktree that holds it,
+  and its branch after, with `git -C '<repository>' branch -D 'worktree-agent-<agent ID>'`,
+  as the end of the review does.
 
 ## When findings arrive
 
@@ -538,8 +560,8 @@ or for several repositories "Nothing new to review at `<commit>`, `<commit>`.",
 one for each of the task's snapshots, in their order, in place of any such line before,
 and in the state file's `nothingNewAt`, each with the checkout the work is in now,
 as the main worktree once a worktree of the work is merged and dropped,
-naming a checkout once for each snapshot in it,
-as main twice once two worktrees of the work are merged into it,
+naming a checkout that holds several snapshots once for each,
+as the main worktree twice when two worktrees of the work are merged into it,
 so that the `reviewers` plugin shows the work there, as not changed since.
 Write them so too when the work moves to another checkout with nothing new to review,
 as at such a merge or a `git worktree move`.
@@ -660,6 +682,6 @@ The pane opens by itself in a wide enough terminal, and `/autoreview-cockpit` op
 
 Claude Code loads the plugin as a session starts and on `/reload-plugins`, which only the user runs,
 so a session started before the plugin was installed, or before it had its agent type,
-shows no pane, or lacks the type, until the user runs it or restarts the session:
+shows no pane, or lacks the type, until the user runs `/reload-plugins` or restarts the session:
 ask the user for `/reload-plugins` when the user asks for the pane in such a session,
 and when a review session is started as `general-purpose` for want of the type.

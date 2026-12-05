@@ -154,9 +154,8 @@ function endFixing(all: Rounds, at: number): void {
   // A gap whose next turn started before the review was known is left out first, up to its start.
   if (isInTurn) skipGap(all, turnStartedAt ?? at)
   const end = Math.min(all.waitFrom ?? at, at)
-  if (all.roundFound === true && all.firstResultAt !== undefined) all.lastFixMs = end - all.firstResultAt
+  if (all.firstResultAt !== undefined) all.lastFixMs = end - all.firstResultAt
   delete all.firstResultAt
-  delete all.roundFound
   delete all.waitFrom
 }
 
@@ -309,7 +308,8 @@ function linesOf(rows: string[][], columns: { isNumber?: boolean; width: number 
 }
 
 // The endpoint that `/usage` reads the plan's usage of the whole account from,
-// with the session's sign-in, which no doc names, so a fetch that fails leaves the readings be
+// with the session's sign-in.
+// No doc names it, so it may change, and a fetch that fails leaves the readings be.
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 // The windows a fetch of the plan's usage gives
 const FETCHED_WINDOWS = ['five_hour', 'seven_day']
@@ -350,7 +350,8 @@ async function fetchUsage(
   isFetchingUsage = true
   let dueIn = usageEveryMs
   try {
-    const auth = await $.session.authorize()
+    const auth = await within($, $.session.authorize())
+    if (auth === undefined) throw new Error('the sign-in did not answer')
     if (auth === null || auth.kind !== 'bearer') {
       dueIn = Infinity
       return
@@ -368,7 +369,7 @@ async function fetchUsage(
       const isHeld = (kind: string) =>
         current.windows.some(one => one.kind === kind) || isPaused(kind)
       // Each window's share to a tenth, as responses measure it,
-      // else rounded up, as the endpoint gives it too
+      // else the share rounded up, from `utilization`
       const windows = FETCHED_WINDOWS.filter(given).flatMap(kind => {
         const one = body[kind] as Record<string, unknown> | null
         if (one === null) return isHeld(kind) ? [{ kind, percentUsed: 0, resetsAt: now }] : []
@@ -591,8 +592,6 @@ type Rounds = {
   roundAt?: number
   // Whether the round under way is a report, which its withdrawal takes back once
   roundIsReport?: boolean
-  // Whether a result of the round gave a finding, new or not, which makes its span fixing
-  roundFound?: boolean
   // When the round's first result that gave a finding came,
   // moved on by each gap between this session's turns with no task out since then
   firstResultAt?: number
@@ -759,18 +758,11 @@ function listedCostOf(one: object): number | undefined {
   return (one as { cost?: { usd?: number } }).cost?.usd
 }
 
-// Give each agent of this session the rise in its own cost since it was last read,
-// as the agent list gives it, and this session's main loop the rest of the session's rise,
-// once the review is known; before, only note where the rises count from.
-// Where the list gives no agent's cost, the loop that stepped or compacted takes the whole rise.
-// The shares run one after another, so that each reads the session's cost and the list
-// as the one before left them, and none sets lastCost back.
-let costQueue: Promise<void> = Promise.resolve()
-// How long a share waits on a read of the engine's before it takes the read as failed
+// How long a read of the engine's may take before it counts as failed
 const READ_MS = 3000
 
 // Settle a read within READ_MS, or the time given, else as undefined,
-// so that a reply the host drops stalls no share queued behind it.
+// so that a reply the host drops stalls nothing that waits on it, as a share queued behind it.
 function within<T>($: EngineInterface, read: Promise<T>, ms = READ_MS): Promise<T | undefined> {
   return new Promise(resolve => {
     const timer = $.clock.after(ms, () => resolve(undefined))
@@ -787,6 +779,13 @@ function within<T>($: EngineInterface, read: Promise<T>, ms = READ_MS): Promise<
   })
 }
 
+// Give each agent of this session the rise in its own cost since it was last read,
+// as the agent list gives it, and this session's main loop the rest of the session's rise,
+// once the review is known; before, only note where the rises count from.
+// Where the list gives no agent's cost, the loop that stepped or compacted takes the whole rise.
+// The shares run one after another, so that each reads the session's cost and the list
+// as the one before left them, and none sets lastCost back.
+let costQueue: Promise<void> = Promise.resolve()
 function shareCost($: EngineInterface, all: Rounds | undefined, agentId: string | undefined): Promise<void> {
   costQueue = costQueue
     .then(() => shareCostNow($, all, agentId))
@@ -797,7 +796,7 @@ function shareCost($: EngineInterface, all: Rounds | undefined, agentId: string 
 async function shareCostNow($: EngineInterface, all: Rounds | undefined, agentId: string | undefined): Promise<void> {
   const usage = await within($, $.session.usage())
   const listed = await within($, $.agent.list())
-  // Without either read, leave the session's cost where it was,
+  // If either read fails, leave the session's cost where it was,
   // so that the next call bills this rise
   if (usage === undefined || listed === undefined) return
   const cost = usage.cost?.usd
@@ -808,8 +807,9 @@ async function shareCostNow($: EngineInterface, all: Rounds | undefined, agentId
     if (usd === undefined) continue
     isListed = true
     const kept = all === undefined ? undefined : (all.listedCosts ??= {})
-    // The map serves within a load; after a reload, the file's reading serves
-    // the agents off the list then and the steps before session start fills the map
+    // The map gives the last cost within a load.
+    // After a reload, the file's reading gives it for the steps before session.start fills the map,
+    // and for the agents that were not on the list when session.start read it.
     const last = agentCosts.get(one.id) ?? kept?.[one.id] ?? 0
     // A listed cost below the last counts from 0, as one that started anew after a restart
     const rise = usd >= last ? usd - last : usd
@@ -1262,7 +1262,6 @@ async function noteResult(
   // starts its fixing, unless the review is paused, which ended the round's fixing
   if ((await stateAt($, path))?.paused === undefined && one.lastLeft > 0) {
     all.firstResultAt ??= at
-    all.roundFound = true
   }
   await writeRounds($)
 }
@@ -2170,7 +2169,6 @@ export const register: Register = on => {
         // From the round's first task; a task sent again within it starts no round
         const sentAt = all.roundAt ?? all.lastTask?.at ?? 0
         const results = reviewSessionRounds.filter(one => (one?.lastRoundAt ?? -1) >= sentAt)
-        const hasFound = all.roundFound === true || results.some(one => (one?.lastLeft ?? one?.lastFound ?? 0) > 0)
         const lastResultAt = Math.max(0, ...results.map(one => one?.lastRoundAt ?? 0))
         const listenedAt = Math.max(lastResultAt, turnEndedAt ?? 0)
         // What this session does in the round under way, which its first task began.
@@ -2181,7 +2179,7 @@ export const register: Register = on => {
         // while a task is out, from the later of the round's first task and the oldest task out,
         // else from the later of the last result and the end of this session's last turn.
         const devRound: Pick<Developer, 'state' | 'since'> =
-          all.firstResultAt !== undefined && hasFound && (isTaskOut || isInTurn)
+          all.firstResultAt !== undefined && (isTaskOut || isInTurn)
             ? { state: 'fixing', since: all.firstResultAt }
             : isTaskOut
               ? { state: 'listening', since: Math.max(sentAt, oldestOutAt) }
@@ -2224,7 +2222,7 @@ export const register: Register = on => {
         // as a row each, in the task's order,
         // and with the commit at its place in the state file's snapshots of a change
         // with nothing new to review, when it gives one per row,
-        // in the checkout that names, as the work's once it moved without a task, as at a merge,
+        // in the checkout that entry names, as after a merge that moved the work with no task,
         // else in the worktree the task names with it
         const sent = all.lastTask
         const named = Object.entries(sent?.pathOf ?? {})
@@ -2232,7 +2230,7 @@ export const register: Register = on => {
           named.find(([one]) => one.startsWith(commit) || commit.startsWith(one))?.[1]
         const rows = (sent?.snapshots ?? []).map((commit, i, each) => {
           const nothing = file.nothingNewAt.length === each.length ? file.nothingNewAt[i] : undefined
-          return { commit, nothingNew: nothing?.commit, at: nothing?.path ?? pathOf(commit) }
+          return { commit, nothingNew: nothing?.commit, path: nothing?.path ?? pathOf(commit) }
         })
         const repoOfGone = (path: string) => {
           const at = path.indexOf('/.claude/worktrees/')
@@ -2242,12 +2240,9 @@ export const register: Register = on => {
         const exists = (path: string | undefined) =>
           path === undefined ? Promise.resolve(false) : $.fs.stat(path).then(() => true, () => false)
         const snapshots = await Promise.all(
-          rows.map(async ({ commit, nothingNew, at }): Promise<Snapshot> => {
+          rows.map(async ({ commit, nothingNew, path }): Promise<Snapshot> => {
             // Its checkout, while that exists
-            const path = at
             const where = (await exists(path)) ? path : undefined
-            // A checkout that is gone shows the name of its folder as its repo.
-            const gone = path
             // New changes are those past the snapshot sent
             // and past the snapshot of a change with nothing new to review,
             // when the file gives one.
@@ -2263,7 +2258,7 @@ export const register: Register = on => {
               // A checkout that is gone shows the name of its repository's folder as its repo,
               // the folder above `.claude/worktrees` for a worktree there,
               // else the name of its own folder.
-              ...(where === undefined && gone !== undefined && { repo: repoOfGone(gone), isGone: true }),
+              ...(where === undefined && path !== undefined && { repo: repoOfGone(path), isGone: true }),
               commit,
               ...(hasNewChanges !== undefined && { hasNewChanges }),
               ...(hasNewChanges === undefined && where !== undefined && isChecking && { isChecking }),
@@ -2298,7 +2293,7 @@ export const register: Register = on => {
         // A row's HEAD when it is past the snapshot the row's new changes count from,
         // as neither that snapshot nor its parent, the commit it was taken on, when it has one,
         // so that this session's own edits, which go out once done, bring no message
-        const headPast = async ({ commit, nothingNew, at: where }: (typeof rows)[number], i: number) => {
+        const headPast = async ({ commit, nothingNew, path: where }: (typeof rows)[number], i: number) => {
           if (snapshots[i]?.hasNewChanges !== true || where === undefined) return undefined
           const base = nothingNew ?? commit
           const lines = (await run(['git', 'rev-parse', 'HEAD', base, `${base}^@`], { cwd: where }))?.split('\n')
