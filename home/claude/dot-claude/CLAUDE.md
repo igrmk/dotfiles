@@ -19,11 +19,16 @@
   and it has no uncommitted changes, and the branch with it;
   drop a temporary one you created once its task is done.
 - Never use less precise synonyms:
-  repeat the word if needed, and use the plain word over a paraphrase.
-  For example, call anything:
-  - hardcoded "hardcoded"
-  - cached "cached"
-  - a UI "UI"
+  repeat the word if needed, and don't paraphrase established terms.
+  For example:
+  - call anything hardcoded "hardcoded"
+  - say "cache" when we cache something
+  - call anything cached "cached"
+  - call UI "UI"
+  - say "refactor" when we refactor
+  - say "rename" when we rename
+  - say "migrate" when we migrate
+  - say "fill" when we fill data
 - Never add or change a rule in a CLAUDE.md on your own:
   propose the exact text to the user, leaving out what you would do anyway,
   and write it only once the user approves it, never in memory.
@@ -53,6 +58,8 @@
 - Never push, tags included, unless the user asks, as committing does not imply it,
   except for the todo skill's push of each todo list edit,
   as the todo repository's `CLAUDE.md` asks.
+- Never change the default branch's upstream without the user's permission,
+  which `git checkout -B` or `git switch -C` from a remote branch does too.
 - Keep a commit subject under 70 characters; make it longer only when it cannot be said in 70.
 - Fold a change that belongs in an unpushed commit into it with `git commit --fixup` and autosquash,
   never a follow-up commit, but first check with `git status` that the commit is still unpushed,
@@ -71,3 +78,4 @@
   or the Claude API's models and limits,
   read its documentation, as Claude Code's at `https://code.claude.com/docs/en/`, or test it,
   rather than answer from your training, which may be out of date.
+- Use conventional commits until a project specifies another scheme
