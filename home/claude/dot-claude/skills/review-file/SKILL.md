@@ -32,12 +32,15 @@ the file keeps every finding in place, per the "The file" section.
   Keep findings as `###` headings, adding each at the end of the file as it comes,
   and never move one, so that nothing jumps while the user watches the file.
   Give each a `- Status:` field right after its heading:
-  `Open`, `Disputed`, `Fixed`, `Declined`, or `Posted` for a comment posted on a colleague's MR,
-  per the `review-human` skill.
+  `Open`, `Disputed`, `Fixed`, `Dropped` for a fix that a later change removed or superseded,
+  `Accepted` for a finding whose own Fix asks to change nothing, `Declined`,
+  or `Posted` for a comment posted on a colleague's MR, per the `review-human` skill.
+  A judgment call accepted as is counts as Declined all the same, per the `format-findings` skill,
+  so that `/check-fixes` weighs its reason.
   As the status changes, change that field, the outcome fields that go with it,
   and the status lines at the top.
   The outcome fields are the `- Fix:` of a fixed finding, naming the change made,
-  `- Declined:`, `- Disputed:` and `- Progress:`.
+  `- Dropped:`, `- Accepted:`, `- Declined:`, `- Disputed:` and `- Progress:`.
 - Right under the header, give a plain line per status that has findings, with their numbers,
   such as `Open: A3`, in the order of the statuses above, each line's numbers in the file's order,
   with an empty line between two statuses, since a long one wraps into the next.
@@ -45,11 +48,15 @@ the file keeps every finding in place, per the "The file" section.
   or "Nothing to post." when none is Open or Disputed but some are Posted.
 - A declined finding gets a `- Declined:` field with the reason, right after `- Path:`.
   A disputed one keeps that field, with a `- Disputed:` field answering the reason right after it.
+  A dropped one gets a `- Dropped:` field right after `- Path:`,
+  naming the change that removed or superseded its fix,
+  and an accepted one an `- Accepted:` field there, saying why nothing needs to change.
 - When a change moves the code that an open, disputed or posted finding points at,
   update the line numbers,
   in its Path and other fields and in a heading's anchor per the `review-human` skill alike,
   so that gF still lands on them.
-  A fixed or declined finding keeps its numbers as its record of the code it was about.
+  A fixed, dropped, accepted or declined finding keeps its numbers
+  as its record of the code it was about.
 - A finding fixed in part, with the rest declined, is Fixed,
   with a `- Declined:` field for that rest.
   One whose rest is still to do, or waits, such as on the user's answer, stays Open,
@@ -111,17 +118,15 @@ keeps one file for the findings of all of them, with no letter in its name.
 - Change only its status, the outcome fields that go with it and its line numbers,
   per the "The file" section.
 - Add each finding the user reports from outside the review sessions,
-  such as a colleague's MR comment, as it comes, with who raised it in its Details.
-  Keep the label its reporter gave it, such as P1,
-  unless another finding in the file has it or another reporter carries its letter:
-  one whose findings carry it, or a review session whose name carries it,
-  as one that has not reported yet still numbers its findings with it.
-  Give the others a letter of the reporter's own that its labels do not use,
-  as those go on with numbers of their own:
-  the first letter of their name, or an unused letter if another reporter carries it.
-  Keep a bare number the reporter gave, as E3 for 3, unless another finding has it,
-  and number the rest after the highest number with that letter in the file,
-  as numbers go per letter.
+  such as a colleague's MR comment, as it comes,
+  with who raised it and the label they gave it, if any, in its Details.
+  Label each such reporter's findings with X and two uppercase letters from A to Z, as XIG1, XIG2,
+  so that no outside label takes a letter that a review session would number its findings with.
+  The two letters are the reporter's initials,
+  or the first two letters of a single name, as XIG for Igor,
+  or random ones when the reporter is unknown or another reporter in the file has that label.
+  Keep a bare number the reporter gave, as XIG3 for 3, unless another finding has it,
+  and number the rest after the highest number with that label in the file.
 - A conversation that adds review sessions to a file another conversation started
   points the resume line at itself, as on a rename.
 

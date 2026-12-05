@@ -72,8 +72,9 @@ const RESULT_LINE = new RegExp(
 const MARKED_COMMIT = `\`?${COMMIT}\`?`
 const EXACT_RESULT_LINE = new RegExp(`^\\W*Results? for snapshots? ${MARKED_COMMIT}(?:, ${MARKED_COMMIT})*\\.\\W*$`)
 // A finding's heading in a result, such as `### A12.`, or `## A12.` per the format-findings skill,
-// with a colon after the number in place of the period, as `## A12:`
-const RESULT_HEADING = /^#{2,3} ([A-Z]\d+)[.:] /gm
+// with a colon after the number in place of the period, as `## A12:`,
+// or with an outside finding's label, as `### XIG1.`, per the review-file skill
+const RESULT_HEADING = /^#{2,3} (([A-Z]+)(\d+))[.:] /gm
 // A review session's name, `rw-<letter>`, per the autoreview skill,
 // which its Agent call gives as its description
 const NAME = /^rw-[a-z]$/
@@ -1236,9 +1237,11 @@ async function noteResult(
   const own = NAME.test(name) ? name.slice(-1).toUpperCase() : undefined
   let found = 0
   const highest = { ...all.highest }
-  for (const id of new Set([...body.matchAll(RESULT_HEADING)].map(([, id]) => id ?? ''))) {
-    const letter = id.slice(0, 1)
-    const number = Number(id.slice(1))
+  const ids = new Map([...body.matchAll(RESULT_HEADING)].map(([, id, letter, number]) => [id, { letter, number }]))
+  for (const { letter = '', number: digits } of ids.values()) {
+    // An outside finding's label belongs to no review session
+    if (letter.length > 1) continue
+    const number = Number(digits)
     if (letter === own && number > (all.highest[letter] ?? 0)) found += 1
     highest[letter] = Math.max(highest[letter] ?? 0, number)
   }
@@ -1262,7 +1265,7 @@ async function noteResult(
   if (one.pending[0] !== undefined) one.pending[0].start = totals
   one.freedAt = at
   one.lastFound = found
-  one.lastLeft = new Set([...body.matchAll(RESULT_HEADING)].map(([, id]) => id)).size
+  one.lastLeft = ids.size
   // The round's first result that gives a finding, even one that answers an earlier round's task,
   // starts its fixing, unless the review is paused, which ended the round's fixing
   if ((await stateAt($, path))?.paused === undefined && one.lastLeft > 0) {

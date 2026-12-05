@@ -12,6 +12,8 @@ local groups = {
     Open     = 'ReviewStatusOpen',
     Disputed = 'ReviewStatusOpen',
     Fixed    = 'ReviewStatusDone',
+    Dropped  = 'ReviewStatusDone',
+    Accepted = 'ReviewStatusDone',
     Posted   = 'ReviewStatusDone',
     Declined = 'ReviewStatusDeclined',
 }
