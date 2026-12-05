@@ -161,6 +161,9 @@ Tell the arguments apart by their values:
   each leaving out its start: for a history a, b, c, d whose work is b and d,
   `{"<repository path>": ["a..b", "c..d"]}`.
   A later review session reviews the state file's `target`, so that a push meanwhile narrows none.
+  The target holds every commit of the work, in every repository that the work needs or ships with,
+  the parts the latest work leaves unchanged included,
+  but for the commits that the "Commits that are no part of the work" section keeps out.
   When no remote has a `HEAD`, or the range is empty, ask the user for the target.
 
 ## Snapshot
@@ -297,7 +300,10 @@ and hand back your report only then, leaving no background run of yours going.
 
 Write no review file, edit no file of the work and offer to edit none,
 as the fixing session makes every change:
-report a problem you notice in the result of the task.
+report a problem you notice in the result of the task,
+and as a finding any part of the work that the review's target leaves out,
+such as a repository or a commit of the work that it needs or ships with,
+and as a finding a commit message of the work that breaks a rule of a CLAUDE.md.
 Name in the result each action your task needs that auto mode refused or could not evaluate,
 for the fixing session to put to the user.
 
@@ -357,7 +363,7 @@ and `target` what the review sessions review, per repository by its path,
 as ranges of the work's own commits: `<start>..<end>`,
 and the last left open as `<start>..` while this session adds commits there,
 taking each of them in.
-Keep it current as tasks change the target, per the "Other sessions' commits" section,
+Keep it current as tasks change the target, per the "Commits that are no part of the work" section,
 and when a rebase or a squash gives the work's commits new hashes, rewrite its ranges to them.
 When the review began under another version of the `reviewers` plugin,
 whose figures this one cannot read, `before` holds what this session did until then,
@@ -553,7 +559,7 @@ so that no review session checks those fixes twice.
 When nothing that changed since the last snapshot sent has to do with the work,
 as when the only change is another session's commit to other files,
 send it to no review session, as there is nothing in it to review,
-unless the user asked to check it, per the "Other sessions' commits" section.
+unless the user asked to check it, per the "Commits that are no part of the work" section.
 Take a snapshot instead and put it in the review file's header,
 as "Nothing new to review at `<commit>`.",
 or for several repositories "Nothing new to review at `<commit>`, `<commit>`.",
@@ -566,8 +572,8 @@ so that the `reviewers` plugin shows the work there, as not changed since.
 Write them so too when the work moves to another checkout with nothing new to review,
 as at such a merge or a `git worktree move`.
 Take the line out once a task goes out,
-naming in it the commits that went to no review session as other sessions' work,
-per the "Other sessions' commits" section.
+naming in it the commits that went to no review session as no part of the work,
+per the "Commits that are no part of the work" section.
 Once a commit, such as another session's, has moved the work past the last snapshot sent,
 or past the one that line names, and five minutes have passed with no task out,
 the `reviewers` plugin tells this session so, unless the review is paused.
@@ -575,24 +581,28 @@ Then send a round or write that line,
 or, for a change of this session's own not done yet, as while it waits on the user,
 wait until it is done.
 
-## Other sessions' commits
+## Commits that are no part of the work
 
-On a branch that other sessions commit to as well, such as a shared main,
-their commits land among the work's,
-as do the default branch's commits that the work takes in, by a rebase onto it or a merge.
+Commits that are no part of the work land among the work's:
+
+- other sessions' commits, on a branch they commit to as well, such as a shared main;
+- the user's own commits;
+- this session's commits for another matter, such as a rule the user asks for;
+- the default branch's commits that the work takes in, by a rebase onto it or a merge.
+
 Keep them out of the state file's `target`, so that no review session reviews them:
-once commits of other sessions land on top of the work,
+once such commits land on top of the work,
 close the open range at the work's last commit before them,
 and open the next one at the newest of them, as `<that commit>..`,
-moving its start on to each later one that lands before this session's next commit.
-Leave them out of the reports too, which tell this session's changes alone,
-or name them there as other sessions' work when a diff between snapshots holds them.
+moving its start on to each later one that lands before the work's next commit.
+Leave them out of the reports too, which tell the work's changes alone,
+or name them there as no part of the work when a diff between snapshots holds them.
 When the user asks to check them, such as pulled updates,
 the review sessions check, as a change,
 those that have to do with the work, such as by touching its files,
 and the rest only when the user asks for those as well:
 take a snapshot and send every review session a report asking to check those updates,
-not naming them as other sessions' work, which `/check-fixes` leaves out,
+not naming them as no part of the work, which `/check-fixes` leaves out,
 per the "When the work changes otherwise" section.
 
 ## Several repositories
