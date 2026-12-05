@@ -24,10 +24,6 @@ description: >-
 
 ## When asked for a review's status
 
-- Cover every finding of the review, by where it stands now.
-- Fixed is a fix still in place, and Dropped a fix later removed or superseded.
-  Accepted is a finding whose own Fix asks to change nothing,
-  but a judgment call accepted as is counts as Declined, per the `format-findings` skill.
-  Open is a finding waiting on work elsewhere.
-  Posted is a comment posted on a colleague's MR and waiting for the colleague's answer.
+- Cover every finding of the review, by where it stands now,
+  with the statuses of the `review-file` skill.
 - Give each status only when it has findings.
