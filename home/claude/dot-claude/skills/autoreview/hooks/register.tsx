@@ -1672,6 +1672,7 @@ export const register: Register = on => {
       const path = await read($, review)
       if (path === '') return undefined
       const statePath = path.replace(/\.review$/, '.state.json')
+      const brokenText = `${statePath} does not parse`
       const stats = await Promise.all([statePath, path].map(one => $.fs.stat(one).catch(() => undefined)))
       if (stats.some(one => one === undefined)) {
         // Forget a review whose files are gone, as below.
@@ -1689,14 +1690,15 @@ export const register: Register = on => {
         const now = await $.clock.now()
         if (badState?.stamp !== stateStamp) badState = { stamp: stateStamp, since: now }
         else if (now - badState.since >= IDLE_POLL_MS) {
-          stateError ??= { text: `${statePath} does not parse`, since: badState.since }
+          stateError ??= { text: brokenText, since: badState.since }
         }
         if (parsed?.file.path === path) return parsed.file
         if (stateError !== undefined) await noteError(stateError.text, stateError.since)
         return undefined
       }
-      // A state file that parses again takes its error off the board, as after a reload too.
-      if ((await read($, board)).error?.text === `${statePath} does not parse`) {
+      // A state file that parses again takes its error off the board,
+      // even after a reload, which forgets stateError.
+      if ((await read($, board)).error?.text === brokenText) {
         await update($, board, ({ error: _error, ...rest }) => rest)
       }
       badState = undefined
@@ -1897,20 +1899,24 @@ export const register: Register = on => {
         const file = await reviewFile()
         // Leave the board alone until this load first knows a review,
         // so that a reload shows the rows of before until it finds the review again,
-        // and empty it once a review it knew goes away.
+        // and empty it once a review it knew goes away, or once no review is named,
+        // as after a reload that finds the review ended.
         if (!file) {
           isActive = false
           tickWhile(false, now)
           // A review still known, with a state file that does not parse, keeps the pane up
           // to show its error, as the end of a poll does, unless the user closed the pane by hand.
-          if ((await read($, review)) !== '' && (await read($, board)).error !== undefined) {
+          const isNamed = (await read($, review)) !== ''
+          if (isNamed && (await read($, board)).error !== undefined) {
             if (!(await read($, closed)) && !(await $.ui.panes()).some(pane => pane.id === PANE)) {
               await $.ui.open({ id: PANE, title: TITLE, columns: COLUMNS })
             }
             return
           }
           const isStale = last.reviewers.length > 0 || last.error !== undefined
-          if (hasKnownReview && isStale) await update($, board, () => ({ reviewers: [], snapshots: [] }))
+          if ((hasKnownReview || !isNamed) && isStale) {
+            await update($, board, () => ({ reviewers: [], snapshots: [] }))
+          }
           return
         }
         hasKnownReview = true
@@ -2228,6 +2234,11 @@ export const register: Register = on => {
           const nothing = file.nothingNewAt.length === each.length ? file.nothingNewAt[i] : undefined
           return { commit, nothingNew: nothing?.commit, at: nothing?.path ?? pathOf(commit) }
         })
+        const repoOfGone = (path: string) => {
+          const at = path.indexOf('/.claude/worktrees/')
+          const main = at < 0 ? path : path.slice(0, at)
+          return main.slice(main.lastIndexOf('/') + 1)
+        }
         const exists = (path: string | undefined) =>
           path === undefined ? Promise.resolve(false) : $.fs.stat(path).then(() => true, () => false)
         const snapshots = await Promise.all(
@@ -2249,8 +2260,10 @@ export const register: Register = on => {
             const isChecking = cache !== undefined && cache.tree === undefined && cache.hasFailed !== true
             return {
               ...(where !== undefined && (await worktreeAt(where))),
-              ...(where === undefined &&
-                gone !== undefined && { repo: gone.slice(gone.lastIndexOf('/') + 1), isGone: true }),
+              // A checkout that is gone shows the name of its repository's folder as its repo,
+              // the folder above `.claude/worktrees` for a worktree there,
+              // else the name of its own folder.
+              ...(where === undefined && gone !== undefined && { repo: repoOfGone(gone), isGone: true }),
               commit,
               ...(hasNewChanges !== undefined && { hasNewChanges }),
               ...(hasNewChanges === undefined && where !== undefined && isChecking && { isChecking }),

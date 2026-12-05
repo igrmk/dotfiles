@@ -542,7 +542,7 @@ naming a checkout once for each snapshot in it,
 as main twice once two worktrees of the work are merged into it,
 so that the `reviewers` plugin shows the work there, as not changed since.
 Write them so too when the work moves to another checkout with nothing new to review,
-as at such a merge.
+as at such a merge or a `git worktree move`.
 Take the line out once a task goes out,
 naming in it the commits that went to no review session as other sessions' work,
 per the "Other sessions' commits" section.

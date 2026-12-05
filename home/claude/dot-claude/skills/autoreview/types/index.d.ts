@@ -114,7 +114,9 @@ export type Snapshot = {
   // The repository, by the name of its main worktree's folder,
   // and the branch checked out in its checkout,
   // or the name of the checkout's folder when it is detached;
-  // when that checkout is gone, its folder's name, as isGone says, and no branch
+  // when that checkout is gone, the name of its repository's folder,
+  // the folder above `.claude/worktrees` for a worktree there, else its own,
+  // as isGone says, and no branch
   repo?: string
   branch?: string
   // Its snapshot in that task
@@ -126,7 +128,7 @@ export type Snapshot = {
   // when git fails at it, or when no checkout is named, by nothingNewAt or the task
   hasNewChanges?: boolean
   isChecking?: boolean
-  // Whether its checkout is gone, which leaves its repo the name of the checkout's folder
+  // Whether its checkout is gone
   isGone?: boolean
 }
 
