@@ -453,7 +453,8 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   `{"rounds": <rounds>, "ms": <their time in milliseconds>,
   "input": <tokens>, "output": <tokens>, "cost": <dollars>,
   "lastMs": <its last round's time in milliseconds>, "lastFound": <that round's findings>}`,
-  the last two shown until the new one ends a round of its own.
+  `lastMs` shown as its last round until the new one starts a round of its own,
+  and as the round before until it starts a second, and `lastFound` until it ends one.
   `before` always holds its tokens and cost, which the new one's agent does not count,
   as the plugin that ran it kept them,
   in its facts file, `~/.claude/reviewers/sessions/<session ID>.json`, where it has one,
@@ -692,7 +693,9 @@ shows the plan's usage, the review sessions and this session in a pane, the Auto
 the usage as this session's responses report it,
 and as the plugin fetches it for the whole account about once a minute, whichever is newer,
 so that it follows what other sessions spend while this one is idle;
-the review sessions' and this session's states, rounds, tokens and context windows,
+the review sessions' and this session's states and since when, rounds, tokens and context windows,
+how long each review session's round under way has run, a paused one included, else its last,
+and the one before it,
 and how many agents work as each,
 itself and its subagents, with the total under them,
 this session's rounds, as the reports it sent,
@@ -700,8 +703,10 @@ and each repository's snapshot in the newest task, and whether the work has chan
 It shows this session as fixing once a result of a round found something,
 from the first such result, while the round's results come and after them during its turns,
 until the next round starts, a review session is launched with no task out, or the review pauses;
-and as listening otherwise, for results and messages, with how long its last fixing took,
-less the time between its turns with no task out.
+and as listening otherwise, for results and messages.
+Where the review sessions' rows give their round times, its row gives its fixings:
+the fixing under way so far, else the last, and the one before it,
+each less the time between its turns with no task out.
 It counts each review session's tokens, cost, model, context and activity
 from the steps of its subagent and of the subagents it started, which this session sees,
 and this session's own from its other steps, all from when it knows the review on,

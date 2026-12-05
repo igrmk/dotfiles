@@ -22,6 +22,11 @@ export type Reviewer = {
   // when the message that started its talk went to it, else when it started finishing:
   // when its last task ended, by its result or its withdrawal, in milliseconds since the epoch
   since?: number
+  // While on that task, when its round began, before any withdrawal that cut it short,
+  // and when its round's clock would have started had no withdrawal stopped it,
+  // from which the pane works out how long the round has run, in milliseconds since the epoch
+  roundAt?: number
+  roundSince?: number
   // While busy with no task out, whether a message went to it
   // since its last result or withdrawal, so that it talks rather than finishes its last task
   isTalking?: boolean
@@ -41,10 +46,11 @@ export type Reviewer = {
   lastFound?: number
   // When its last round finished, by its result, in milliseconds since the epoch
   lastRoundAt?: number
-  // How long its last round took, in milliseconds:
-  // from when its clock started, as the pane shows it while it is busy, to its result,
-  // with what the round ran before a withdrawal, when its task went on with a withdrawn one's
-  lastRoundMs?: number
+  // How long its round under way ran so far, a withdrawn one no task went on with yet included,
+  // else its last round, and how long the round before that one took, in milliseconds,
+  // each from when its clock started to its result, with what it ran before a withdrawal
+  roundMs?: number
+  prevRoundMs?: number
   // How long all its rounds took, in milliseconds, each from when its clock started to its result,
   // the round under way so far included, and a round a withdrawal cut short
   totalMs?: number
@@ -92,13 +98,20 @@ export type Developer = {
   // as fixing once a result of the round found something, from the first such result,
   // while a task is out and after that during its turns, or listening otherwise,
   // as the row shows it neither idle nor paused;
-  // and how long its last fixing took,
-  // from a round's first result that found something to the next round's start,
+  // while fixing, when its fixing's clock would have started had no gap between its turns
+  // stopped it, from which the pane works out how long it has fixed,
+  // and while listening between its turns mid-fixing,
+  // how long that fixing ran up to its last turn's end;
+  // and how long its last fixing took, and the one before it,
+  // each from a round's first result that found something to the next round's start,
   // a launch with no task out, or a pause, less the time between its turns with no task out
   rounds?: number
   state?: 'fixing' | 'listening'
   since?: number
+  fixSince?: number
+  fixMs?: number
   lastFixMs?: number
+  prevFixMs?: number
 }
 
 // A reading of the plan's usage, as this session last measured it or fetched it for the account:

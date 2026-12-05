@@ -6,15 +6,16 @@ import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } fro
 const PANE = 'autoreview'
 const TITLE = 'Autoreview Cockpit'
 // The width the pane opens at, as a dock may be as narrow as 24 columns, which would wrap its rows:
-// 2 columns past its longest row, 73 columns,
-// a row of the snapshots table, whose branch is cut to fit, to 49 characters with a repo of 4,
-// or a row of the sessions table, 73 columns at most, with its label column's header of 4
+// 2 columns past its longest row, 73 columns, a row of the sessions table,
+// with its label column's header of 4,
+// as a row of the rounds table is 72 columns at most
+// and a row of the snapshots table is cut to fit
 const COLUMNS = 75
 
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'autoreview', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-40',
+  shape: 'board-42',
 })
 const closed = atom({ plugin: 'autoreview', key: 'closed' } as const, false, { shape: 'closed-1' })
 const usage = atom({ plugin: 'autoreview', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
@@ -118,7 +119,7 @@ const LIVE: AgentInfo['status'][] = ['pending', 'running', 'waiting']
 
 type Kind = NonNullable<Reviewer['task']>
 // How the pane and the notices name a task
-const TASKS: Record<Kind, string> = { reviewing: 'reviewing fully', verifying: 'verifying' }
+const TASKS: Record<Kind, string> = { reviewing: 'full review', verifying: 'verifying' }
 // A task as sent: its snapshots, one per repository, when it was sent,
 // and the path of each snapshot's worktree that it names, by the snapshot's commit
 type Sent = { snapshots: string[]; at: number; pathOf: Record<string, string> }
@@ -127,8 +128,9 @@ type Total = { input: number; output: number; cost: number }
 const NONE: Total = { input: 0, output: 0, cost: 0 }
 // A task out: its snapshots, its kind, when it came,
 // the totals of the review session it is for when its round started, once it has,
-// and how long its round ran before a withdrawal, when it goes on with a withdrawn task's round
-type Task = { snapshots: string[]; kind: Kind; at: number; start?: Total; carriedMs?: number }
+// and when it goes on with a withdrawn task's round,
+// how long that round ran before the withdrawal and when it began
+type Task = { snapshots: string[]; kind: Kind; at: number; start?: Total; carriedMs?: number; roundAt?: number }
 // Whether a task names a commit among its snapshots, either of the two maybe abbreviated
 function holds(task: Task, commit: string): boolean {
   return isSameCommit(task.snapshots, commit)
@@ -156,7 +158,11 @@ function endFixing(all: Rounds, at: number): void {
   // A gap whose next turn started before the review was known is left out first, up to its start.
   if (isInTurn) skipGap(all, turnStartedAt ?? at)
   const end = Math.min(all.waitFrom ?? at, at)
-  if (all.firstResultAt !== undefined) all.lastFixMs = end - all.firstResultAt
+  if (all.firstResultAt !== undefined) {
+    if (all.lastFixMs !== undefined) all.prevFixMs = all.lastFixMs
+    all.lastFixMs = end - all.firstResultAt
+  }
+  delete all.fixAt
   delete all.firstResultAt
   delete all.waitFrom
 }
@@ -559,9 +565,10 @@ async function stateAt($: EngineInterface, path: string): Promise<StateFile | un
 // from the tasks, withdrawals, results and steps that pass through the fixing session:
 // for each review session, by name, its tasks out, when its last task ended,
 // how many rounds it was given,
-// when it got its first task, when its last round ended and how long it took,
+// when it got its first task, when its last round ended and how long it and the one before took,
 // how long all its rounds took, how many new findings its last result gave,
-// how long the round a withdrawal took out ran and the totals it started at, for the task sent next,
+// how long the round a withdrawal took out ran, when it began and the totals it started at,
+// for the task sent next,
 // when a withdrawal took the last of its tasks out, when the last message other than a task
 // or a withdrawal went to it, and what its last round spent;
 // the newest task sent, the highest number each letter's findings had in the results,
@@ -579,6 +586,7 @@ type Rounds = {
       startedAt?: number
       lastRoundAt?: number
       lastRoundMs?: number
+      prevRoundMs?: number
       totalMs?: number
       lastFound?: number
       // How many findings its last result gave, new or not, as one left partly fixed or disputed
@@ -586,9 +594,10 @@ type Rounds = {
       // The snapshots its last result answered
       lastSnapshots?: string[]
       withdrawnAt?: number
-      // How long the round of the task a withdrawal took out ran, and the totals it started at,
+      // How long the round of the task a withdrawal took out ran, when it began,
+      // and the totals it started at,
       // which the task sent next goes on with, as that task sent again
-      carried?: { ms: number; start?: Total }
+      carried?: { ms: number; at: number; start?: Total }
       talkedAt?: number
       lastRoundTotal?: Total
     }
@@ -603,8 +612,10 @@ type Rounds = {
   roundAt?: number
   // Whether the round under way is a report, which its withdrawal takes back once
   roundIsReport?: boolean
-  // When the round's first result that gave a finding came,
-  // moved on by each gap between this session's turns with no task out since then
+  // When the round's first result that gave a finding came, as fixAt,
+  // and that moved on by each gap between this session's turns with no task out since then,
+  // from which the fixing span counts
+  fixAt?: number
   firstResultAt?: number
   // When a turn of this session's ended after the round's first result that gave a finding,
   // with no task out, from which the time until its next turn starts is left out of the fixing span
@@ -612,8 +623,10 @@ type Rounds = {
   // How long the last fixing took,
   // from a round's first result that found something to the next round's start,
   // a launch with no task out, or a pause,
-  // less the time between this session's turns with no task out
+  // less the time between this session's turns with no task out,
+  // and how long the fixing before it took
   lastFixMs?: number
+  prevFixMs?: number
   agents?: Record<string, AgentFacts>
   // Each agent's own cost as the agent list last gave it, by its ID,
   // from which its next rise counts,
@@ -1111,11 +1124,14 @@ async function noteSent(
     // else in the round of the task sent next, which goes on with it, with its totals.
     const under = one.pending[0]
     if (under !== undefined && isWithdrawn(under)) {
-      const ms = at - Math.max(under.at, one.freedAt) + (under.carriedMs ?? 0)
+      const clockAt = Math.max(under.at, one.freedAt)
+      const ms = at - clockAt + (under.carriedMs ?? 0)
       if (kept[0] !== undefined) {
         one.totalMs = (one.totalMs ?? 0) + ms
         kept[0].start = spentIn(all, agent)
-      } else one.carried = { ms, ...(under.start !== undefined && { start: under.start }) }
+      } else {
+        one.carried = { ms, at: under.roundAt ?? clockAt, ...(under.start !== undefined && { start: under.start }) }
+      }
       one.freedAt = at
     }
     if (kept.length === 0 && one.pending.length > 0) one.withdrawnAt = at
@@ -1178,7 +1194,7 @@ async function noteSent(
       kind,
       at,
       ...(one.pending.length === 0 && { start }),
-      ...(carried !== undefined && { carriedMs: carried.ms }),
+      ...(carried !== undefined && { carriedMs: carried.ms, roundAt: carried.at }),
     })
     one.rounds += 1
   }
@@ -1274,6 +1290,7 @@ async function noteResult(
   one.lastRoundAt = at
   // The round ran from when its clock started, as the pane shows it, to the result,
   // after what it ran before a withdrawal, when it goes on with a withdrawn task's round.
+  if (one.lastRoundMs !== undefined) one.prevRoundMs = one.lastRoundMs
   one.lastRoundMs = at - Math.max(one.pending[0]?.at ?? at, one.freedAt) + (one.pending[0]?.carriedMs ?? 0)
   one.totalMs = (one.totalMs ?? 0) + one.lastRoundMs
   // What the round spent, and where the next one starts
@@ -1290,8 +1307,9 @@ async function noteResult(
   one.lastLeft = ids.size
   // The round's first result that gives a finding, even one that answers an earlier round's task,
   // starts its fixing, unless the review is paused, which ended the round's fixing
-  if ((await stateAt($, path))?.paused === undefined && one.lastLeft > 0) {
-    all.firstResultAt ??= at
+  if ((await stateAt($, path))?.paused === undefined && one.lastLeft > 0 && all.firstResultAt === undefined) {
+    all.fixAt = at
+    all.firstResultAt = at
   }
   await writeRounds($)
 }
@@ -1315,6 +1333,8 @@ export const register: Register = on => {
       const at = await $.clock.now()
       turnStartedAt = at
       await noteTurnStart($, at).catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
+      // DEV's row moves between listening and fixing now, not at the next poll
+      void pollNow()
     }
     if (await noteActive($, e.agentId)) keepRounds($)
     return started
@@ -1391,6 +1411,8 @@ export const register: Register = on => {
     }
     if (e.agentId === undefined && endedAt !== undefined) {
       await noteTurnEnd($, endedAt, startedAt).catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
+      // DEV's row moves between fixing and listening now, as at its turn's start
+      void pollNow()
     }
     const agent = e.agentId
     // Every agent's turn end takes its hand-back out, so that none is kept or read again
@@ -1817,9 +1839,11 @@ export const register: Register = on => {
 
     // What a review session's rounds and its tree of agents tell:
     // its oldest task out, timed from when it came or the task before it ended, whichever is later,
-    // with how long its round ran before a withdrawal,
+    // with when its round began, before any withdrawal,
     // its rounds and their times, all its rounds' time so far included, what its tree spent,
-    // what its round under way spent, else its last one,
+    // how long its round under way ran so far, a withdrawn one included, else its last one,
+    // and how long the round before that one took,
+    // what its round under way spent, a withdrawn one included, else its last one,
     // when an agent of its tree last did anything,
     // and when its talk started, past the end of its last task
     const describe = (
@@ -1841,20 +1865,35 @@ export const register: Register = on => {
         oldest.start = { ...NONE }
         isRoundsMoved = true
       }
-      const round = oldest?.start !== undefined ? since(totals, oldest.start) : oldest ? undefined : one?.lastRoundTotal
+      const carried = oldest === undefined ? one?.carried : undefined
+      const round =
+        oldest?.start !== undefined
+          ? since(totals, oldest.start)
+          : oldest
+            ? undefined
+            : carried?.start !== undefined
+              ? since(totals, carried.start)
+              : one?.lastRoundTotal
+      const roundMs =
+        clockAt !== undefined
+          ? Math.max(0, now - clockAt) + (oldest?.carriedMs ?? 0)
+          : (carried?.ms ?? one?.lastRoundMs)
+      const prevRoundMs = clockAt !== undefined || carried !== undefined ? one?.lastRoundMs : one?.prevRoundMs
       return {
         ...(oldest &&
           clockAt !== undefined && {
             task: {
               kind: oldest.kind,
               since: clockAt,
-              ...(oldest.carriedMs !== undefined && { carriedMs: oldest.carriedMs }),
+              roundAt: oldest.roundAt ?? clockAt,
+              roundSince: clockAt - (oldest.carriedMs ?? 0),
             },
           }),
         rounds: one?.rounds ?? 0,
         ...(one?.startedAt !== undefined && { startedAt: one.startedAt }),
         ...(one?.lastRoundAt !== undefined && { lastRoundAt: one.lastRoundAt }),
-        ...(one?.lastRoundMs !== undefined && { lastRoundMs: one.lastRoundMs }),
+        ...(roundMs !== undefined && { roundMs }),
+        ...(prevRoundMs !== undefined && { prevRoundMs }),
         ...(totalMs > 0 && { totalMs }),
         ...(one?.lastFound !== undefined && { lastFound: one.lastFound }),
         ...(one?.withdrawnAt !== undefined && { withdrawnAt: one.withdrawnAt }),
@@ -2185,9 +2224,13 @@ export const register: Register = on => {
                     rounds: own.rounds + one.before.rounds,
                     totalMs: (own.totalMs ?? 0) + one.before.ms,
                     totals: sumOf([own.totals, one.before]),
-                    // Its last round's until it ends one of its own
-                    ...(own.lastRoundMs === undefined &&
-                      one.before.lastMs !== undefined && { lastRoundMs: one.before.lastMs }),
+                    // Its last round's until it starts one of its own
+                    ...(own.roundMs === undefined && one.before.lastMs !== undefined && { roundMs: one.before.lastMs }),
+                    // And as the round before its first round of its own, until it starts a second
+                    ...(own.roundMs !== undefined &&
+                      own.prevRoundMs === undefined &&
+                      one.before.lastMs !== undefined && { prevRoundMs: one.before.lastMs }),
+                    // Its last round's findings until it ends one of its own
                     ...(own.lastFound === undefined &&
                       one.before.lastFound !== undefined && { lastFound: one.before.lastFound }),
                   }
@@ -2230,10 +2273,9 @@ export const register: Register = on => {
               name,
               status,
               // On its task while busy, or idle with it out, as when its turn ended with no result,
-              // and on its status alone otherwise, even with a task out,
-              // timed from before a withdrawal when its round goes on with a withdrawn task's
+              // and on its status alone otherwise, even with a task out
               ...((status === 'busy' || status === 'idle') &&
-                task && { task: task.kind, since: task.since - (task.carriedMs ?? 0) }),
+                task && { task: task.kind, since: task.since, roundAt: task.roundAt, roundSince: task.roundSince }),
               // Busy with no task out: talking since its talk started,
               // else finishing its last task since it started finishing it
               ...(status === 'busy' &&
@@ -2299,16 +2341,23 @@ export const register: Register = on => {
         // What this session does in the round under way, which its first task began.
         // It is fixing once a result of the round gave a finding, new or not,
         // while a task is out and after that during its turns,
-        // counted from the round's first result that gave one.
+        // since the round's first result that gave one.
         // Else it is listening, as the DEV row has no idle or paused state:
         // while a task is out, from the later of the round's first task and the oldest task out,
-        // else from the later of the last result and the end of this session's last turn.
-        const devRound: Pick<Developer, 'state' | 'since'> =
+        // else from the later of the last result and the end of this session's last turn,
+        // with how long a fixing under way ran up to that end, as between its turns mid-fixing.
+        const devRound: Pick<Developer, 'state' | 'since' | 'fixSince' | 'fixMs'> =
           all.firstResultAt !== undefined && (isTaskOut || isInTurn)
-            ? { state: 'fixing', since: all.firstResultAt }
+            ? { state: 'fixing', since: all.fixAt ?? all.firstResultAt, fixSince: all.firstResultAt }
             : isTaskOut
               ? { state: 'listening', since: Math.max(sentAt, oldestOutAt) }
-              : { state: 'listening', ...(listenedAt > 0 && { since: listenedAt }) }
+              : {
+                  state: 'listening',
+                  ...(listenedAt > 0 && { since: listenedAt }),
+                  ...(all.firstResultAt !== undefined && {
+                    fixMs: Math.max(0, (all.waitFrom ?? now) - all.firstResultAt),
+                  }),
+                }
         const developer: Developer = {
           ...(dev?.model !== undefined && { model: modelName(dev.model) }),
           ...(dev?.effort !== undefined && { effort: dev.effort }),
@@ -2321,6 +2370,7 @@ export const register: Register = on => {
           ...(all.reports !== undefined && { rounds: all.reports }),
           ...devRound,
           ...(all.lastFixMs !== undefined && { lastFixMs: all.lastFixMs }),
+          ...(all.prevFixMs !== undefined && { prevFixMs: all.prevFixMs }),
           ...(ownContext.tokens !== undefined && {
             context: {
               tokens: ownContext.tokens,
@@ -2506,11 +2556,14 @@ export const register: Register = on => {
           if (notice === undefined) continue
           await setTold(name, notice)
           telling.add(name)
-          // Its state as its row names it: its task while one is out,
+          // Its state as its row names it, after "has been": its task while one is out,
+          // as "on its full review" for a /code-review,
           // else talking or finishing the task its last result or withdrawal ended
           const doing =
             facts.task !== undefined
-              ? TASKS[facts.task.kind]
+              ? facts.task.kind === 'reviewing'
+                ? `on its ${TASKS.reviewing}`
+                : TASKS[facts.task.kind]
               : facts.talkingSince !== undefined
                 ? 'talking'
                 : 'finishing its last task'
@@ -2538,7 +2591,8 @@ export const register: Register = on => {
         isActive = reviewers.some(one => one.status === 'busy')
         const nudges = await read($, nudged)
         tickWhile(
-          reviewers.some(one => one.since !== undefined || nudgedAtOf(one, nudges, file.isPaused) !== undefined),
+          developer.state === 'fixing' ||
+            reviewers.some(one => one.since !== undefined || nudgedAtOf(one, nudges, file.isPaused) !== undefined),
           now,
         )
 
@@ -2634,8 +2688,6 @@ export const register: Register = on => {
       await read($, board)
     const nudges = await read($, nudged)
     const nudgedAt = (one: Reviewer | undefined) => nudgedAtOf(one, nudges, isPaused)
-    // How long a state has lasted, as " for 2h 12m", if it says since when
-    const lasting = (since: number | undefined) => (since === undefined ? '' : ` for ${elapsedInTwoUnits(now - since)}`)
     // The plan's usage, a row per window that has a reading or a limit:
     // the share used, 0% once the window has reset since the reading, until a new one;
     // when it next resets, empty once it has reset; the share at which the review pauses;
@@ -2770,64 +2822,89 @@ export const register: Register = on => {
         { isNumber: true, width: 4 },
       ],
     )
-    // The second gives each its round under way, else its last:
-    // its number, the state it is in, as a phrase with how long or since when,
-    // how long its last round took, how many new findings its last result gave, as found,
+    // The second gives each its round under way, a paused one included, else its last:
+    // its number, the state it is in, when that state began,
+    // how long the round ran so far, as a paused round may go on after a resume,
+    // how long the round before it took, as prev,
+    // how many new findings its last result gave, as found,
     // and the tokens of its round.
     // DEV's row, first, gives its reports as its rounds, what it does in the round under way,
-    // as "fixing for 4m 10s" or "listening for 1h 05m",
-    // and how long its last fixing took,
-    // from a round's first result that found something to the next round's start,
+    // fixing or listening, and since when,
+    // and its fixings as a review session's rounds:
+    // while fixing, how long it has fixed so far and how long its last fixing took,
+    // and while listening, the fixing under way so far, as between its turns mid-fixing,
+    // else how long its last fixing took, and the one before it,
+    // each from a round's first result that found something to the next round's start,
     // a launch with no task out, or a pause, less the time between its turns with no task out.
+    const timeCell = (ms: number | undefined) => (ms === undefined ? '' : elapsedInTwoUnits(ms))
+    const atCell = (ms: number | undefined) => (ms === undefined ? '' : shortDateTime(ms, now))
     const roundLines = linesOf(
       [
-        ['name', '#', 'state', 'last', 'found', ...tokenHeads],
+        ['name', '#', 'state', 'at', 'dur', 'prev', 'found', ...tokenHeads],
         ...(developer === undefined
           ? []
           : [
               [
                 'DEV',
                 developer.rounds !== undefined ? String(developer.rounds) : '',
-                developer.state === undefined ? '' : `${developer.state}${lasting(developer.since)}`,
-                developer.lastFixMs !== undefined ? elapsedInTwoUnits(developer.lastFixMs) : '',
+                developer.state ?? '',
+                atCell(developer.since),
+                ...(developer.state === 'fixing'
+                  ? [
+                      timeCell(developer.fixSince === undefined ? undefined : Math.max(0, now - developer.fixSince)),
+                      timeCell(developer.lastFixMs),
+                    ]
+                  : developer.fixMs !== undefined
+                    ? [timeCell(developer.fixMs), timeCell(developer.lastFixMs)]
+                    : [timeCell(developer.lastFixMs), timeCell(developer.prevFixMs)]),
                 '',
                 ...tokenCells(undefined),
               ],
             ]),
-        ...reviewers.map(one => [
-          one.label,
-          String(one.rounds),
-          // The state and its time: how long it has been on its task,
-          // its round's time before a withdrawal included, as "reviewing fully for 2h 12m",
-          // or since this session first nudged it, as "nudging for 15m 04s";
+        ...reviewers.map(one => {
+          // The state and when it began:
+          // on its task since its round began, before any withdrawal,
+          // as "full review" or "verifying",
+          // or nudging since this session first nudged it;
           // busy with no task out, talking since a message went to it,
-          // as "talking for 1m 05s", else finishing its last task since it ended,
-          // as "finishing for 3m 12s";
-          // when a pause took its task, as "paused at 19:02";
-          // when it finished its last round, as "finished at 14:05"; else the state alone.
-          nudgedAt(one) !== undefined
-            ? `nudging${lasting(nudgedAt(one))}`
-            : one.task !== undefined
-              ? `${TASKS[one.task]}${lasting(one.since)}`
-              : one.status === 'busy'
-                ? `${one.isTalking ? 'talking' : 'finishing'}${lasting(one.since)}`
-                : one.pausedAt !== undefined
-                  ? `paused at ${shortDateTime(one.pausedAt, now)}`
-                  : one.status === 'idle' && one.lastRoundAt !== undefined
-                    ? `finished at ${shortDateTime(one.lastRoundAt, now)}`
-                    : one.status,
-          one.lastRoundMs !== undefined ? elapsedInTwoUnits(one.lastRoundMs) : '',
-          one.lastFound !== undefined ? String(one.lastFound) : '',
-          ...tokenCells(one.roundTokens),
-        ]),
+          // else finishing its last task since it ended;
+          // paused since a pause took its task;
+          // finished since its last round ended; else the state alone.
+          const [state, at] =
+            nudgedAt(one) !== undefined
+              ? ['nudging', nudgedAt(one)]
+              : one.task !== undefined
+                ? [TASKS[one.task], one.roundAt]
+                : one.status === 'busy'
+                  ? [one.isTalking ? 'talking' : 'finishing', one.since]
+                  : one.pausedAt !== undefined
+                    ? ['paused', one.pausedAt]
+                    : one.status === 'idle' && one.lastRoundAt !== undefined
+                      ? ['finished', one.lastRoundAt]
+                      : [one.status, undefined]
+          return [
+            one.label,
+            String(one.rounds),
+            state,
+            atCell(at),
+            // While on its task, worked out as it is drawn, as DEV's is,
+            // so that it moves each second
+            timeCell(one.roundSince !== undefined ? Math.max(0, now - one.roundSince) : one.roundMs),
+            timeCell(one.prevRoundMs),
+            one.lastFound !== undefined ? String(one.lastFound) : '',
+            ...tokenCells(one.roundTokens),
+          ]
+        }),
       ],
-      // The label, the round's number to 999, a state such as reviewing fully for 99d 23h,
-      // a duration such as 99d 23h, the new findings to 99999,
+      // The label, the round's number to 999, a state such as full review,
+      // a time such as 12-05 22:51, two durations such as 99d 23h, the new findings to 99999,
       // and token counts such as 1.2M, or a cost such as $45.6
       [
         { width: 2 },
         { isNumber: true, width: 3 },
-        { width: 27 },
+        { width: 11 },
+        { width: 11 },
+        { isNumber: true, width: 7 },
         { isNumber: true, width: 7 },
         { isNumber: true, width: 5 },
         ...tokenColumns,
