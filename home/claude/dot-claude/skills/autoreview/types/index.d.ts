@@ -142,6 +142,8 @@ export type Board = {
   // as the state file gives them
   weekLimit?: number
   fiveHourLimit?: number
+  // Whether the review's pause at each window's limit lifts by itself, as the state file says
+  autoresume?: { week: boolean; fiveHour: boolean }
   // A failure that keeps the rows from being current,
   // such as a poll that failed or a state file that does not parse,
   // and when it began, in milliseconds since the epoch

@@ -333,13 +333,13 @@ let isFetchingUsage = false
 // A window it gives as null runs no more, or the account has none,
 // and so the measurements leave it out:
 // it counts as reset at the fetch, at 0%, while the reading holds it,
-// or for the 5-hour window while the review is paused at its limit,
+// or for the window at whose limit the review is paused,
 // so that the pause lifts even after a restart,
 // and is left out otherwise.
 async function fetchUsage(
   $: EngineInterface,
   now: number,
-  isPausedAtFiveHours: boolean,
+  pausedWindow: string | undefined,
 ): Promise<void> {
   if (isFetchingUsage || now < usageDueAt) return
   const last = await read($, usage)
@@ -365,7 +365,7 @@ async function fetchUsage(
     const given = (kind: string) => body[kind] !== undefined
     await update($, usage, current => {
       if (current.at > now) return current
-      const isPaused = (kind: string) => kind === 'five_hour' && isPausedAtFiveHours
+      const isPaused = (kind: string) => kind === pausedWindow
       const isHeld = (kind: string) =>
         current.windows.some(one => one.kind === kind) || isPaused(kind)
       // Each window's share to a tenth, as responses measure it,
@@ -448,12 +448,14 @@ let turnEndedAt: number | undefined
 // What a review's state file, `<review>.state.json`, tells, as the fixing session writes it,
 // per the autoreview skill: the fixing session's IDs, the review sessions,
 // whether the review is paused and how, the shares of the plan's usage
-// at which it pauses, and the snapshots of a change with nothing new to review
+// at which it pauses, for which windows a pause at the limit lifts by itself,
+// and the snapshots of a change with nothing new to review
 type StateFile = {
   sessions?: string[]
   reviewers?: { name: string; agent?: string; started?: string; effort?: string; model?: string; before?: Before }[]
-  paused?: 'user' | 'five-hour'
+  paused?: 'user' | 'five-hour' | 'weekly'
   limits?: { week?: number; fiveHour?: number }
+  autoresume?: { week?: boolean; fiveHour?: boolean }
   nothingNewAt?: NothingNew[]
   before?: Before
 }
@@ -498,7 +500,7 @@ function stateIn(text: string): StateFile | undefined {
     return undefined
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
-  const { sessions, reviewers, paused, limits, nothingNewAt, before } = parsed as Record<string, unknown>
+  const { sessions, reviewers, paused, limits, autoresume, nothingNewAt, before } = parsed as Record<string, unknown>
   const strings = (value: unknown) =>
     Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : undefined
   const stringOf = (value: unknown) => (typeof value === 'string' ? value : undefined)
@@ -516,6 +518,8 @@ function stateIn(text: string): StateFile | undefined {
       : undefined
   const share = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)
   const shares = typeof limits === 'object' && limits !== null ? (limits as Record<string, unknown>) : {}
+  const resumes =
+    typeof autoresume === 'object' && autoresume !== null ? (autoresume as Record<string, unknown>) : {}
   return {
     sessions: strings(sessions),
     reviewers: Array.isArray(reviewers)
@@ -536,8 +540,9 @@ function stateIn(text: string): StateFile | undefined {
           ]
         })
       : undefined,
-    paused: paused === 'user' || paused === 'five-hour' ? paused : undefined,
+    paused: paused === 'user' || paused === 'five-hour' || paused === 'weekly' ? paused : undefined,
     limits: { week: share(shares.week), fiveHour: share(shares.fiveHour) },
+    autoresume: { week: resumes.week === true, fiveHour: resumes.fiveHour === true },
     nothingNewAt: nothingNewOf(nothingNewAt),
     before: beforeIn(before),
   }
@@ -1636,8 +1641,9 @@ export const register: Register = on => {
     // What this session's review tells, read again whenever its state file or review file changes:
     // the review file's path, the review sessions, as the state file gives them,
     // the count of the review file's findings by letter,
-    // whether the review is paused, and whether at the 5-hour limit,
+    // whether the review is paused, and at which window's limit,
     // the shares of the weekly and 5-hour usage at which it pauses,
+    // for which windows such a pause lifts by itself,
     // and the snapshots of a change with nothing new to review
     type Parsed = {
       path: string
@@ -1651,9 +1657,11 @@ export const register: Register = on => {
       }[]
       findings: Record<string, number>
       isPaused: boolean
-      isPausedAtFiveHours: boolean
+      // The window at whose limit the review is paused, as `five_hour`, while it is
+      pausedWindow?: string
       weekLimit?: number
       fiveHourLimit?: number
+      autoresume: { week: boolean; fiveHour: boolean }
       nothingNewAt: NothingNew[]
       // What the rounds file lacks of what this session did
       // before the plugin of this version ran the review
@@ -1718,9 +1726,11 @@ export const register: Register = on => {
         }),
         findings,
         isPaused: state.paused !== undefined,
-        isPausedAtFiveHours: state.paused === 'five-hour',
+        ...(state.paused === 'five-hour' && { pausedWindow: 'five_hour' }),
+        ...(state.paused === 'weekly' && { pausedWindow: 'seven_day' }),
         ...(typeof state.limits?.week === 'number' && { weekLimit: state.limits.week }),
         ...(typeof state.limits?.fiveHour === 'number' && { fiveHourLimit: state.limits.fiveHour }),
+        autoresume: { week: state.autoresume?.week === true, fiveHour: state.autoresume?.fiveHour === true },
         nothingNewAt: state.nothingNewAt ?? [],
         ...(state.before !== undefined && { before: state.before }),
       }
@@ -1919,7 +1929,7 @@ export const register: Register = on => {
           return
         }
         hasKnownReview = true
-        void fetchUsage($, now, file.isPausedAtFiveHours)
+        void fetchUsage($, now, file.pausedWindow)
 
         const all = await roundsOf($, file.path)
         // The windows the limits go by
@@ -1934,74 +1944,144 @@ export const register: Register = on => {
         // and for the session the conversation goes on in under a new ID,
         // so that a resume the user asks for holds
         // until the window starts anew or the share changes.
-        // While the review is paused by the user or at the weekly limit, which waits for the user,
+        // While the user has the review paused, as at a limit whose window has autoresume off,
         // keep the window's notice as told without telling it,
-        // so that the user's resume holds alike;
-        // while it is paused at the 5-hour limit, tell the weekly limit all the same,
-        // as that pause lifts by itself and the weekly one waits for the user.
-        // Once the 5-hour window whose limit paused the review starts anew,
-        // or the user raised the file's 5-hour limit above the window's usage,
-        // tell this session once to resume it, as the skill does while that pause stands.
+        // so that the user's resume holds alike,
+        // and keep its key as kept in that pause until the review runs again;
+        // while it is paused at a window's limit, tell the other window's all the same,
+        // as the skill then pauses it at that limit instead.
+        // Keep with each notice, once it enters, which pause it took the place of, if any.
+        // Once the window whose limit paused the review starts anew,
+        // or the user raised the file's limit above the window's usage or took it out,
+        // tell this session once to resume it, as the skill does while that pause stands,
+        // unless the other window is at its limit then:
+        // wait while its notice is still to go, which takes this pause's place,
+        // and tell it again in place of the resume when this pause took the place of its pause,
+        // or when its notice was kept while the user had the review paused,
+        // before autoresume turned that pause into this one,
+        // but not when the user resumed the review past it, as that resume holds.
+        // The resume also forgets the other window's notice whose place this pause took,
+        // as that window's limit no longer holds, so that its share set back tells it again.
         // A raise needs a share other than the one the pause was told at,
         // as a reading measured late may fall back under that one,
-        // and once its resume enters, the pause's notice is forgotten,
+        // and once the resume of a raise or of a limit taken out enters,
+        // or the other window's limit told in its place,
+        // the pause's notice is forgotten,
         // so that the share set back tells it again.
         // A notice that does not enter goes again RETRY_MS later.
         // A window's reset is kept by the hour, as readings may give it to the millisecond apart.
         const hourOf = (window: Usage['windows'][number]) =>
           window.resetsAt === undefined ? '' : String(Math.round(window.resetsAt / 3600000))
-        const tell = (kind: string, text: string, storeKey: string, key: string) => {
+        // Store each key's value once the notice enters
+        const tell = (kind: string, text: string, sets: [string, string][]) => {
           limitTelling.add(kind)
           void $.prompt
             .submit({ text })
             .then(async ran => {
-              if (ran.drop === undefined) await $.store.set(storeKey, key).catch(() => undefined)
-              else limitRetryAt.set(kind, now + RETRY_MS)
+              if (ran.drop !== undefined) {
+                limitRetryAt.set(kind, now + RETRY_MS)
+                return
+              }
+              for (const [storeKey, key] of sets) await $.store.set(storeKey, key).catch(() => undefined)
             })
             .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
             .finally(() => limitTelling.delete(kind))
         }
-        // The weekly window first:
-        // when a reading shows its limit reached and the 5-hour window's reset,
-        // the weekly pause goes before the resume, which the pause's "Paused." then holds back
-        for (const { kind, limit, name } of [
+        // A notice kept in a pause counts no more once the review runs again
+        if (!file.isPaused) {
+          for (const kind of FETCHED_WINDOWS) {
+            const keptKey = `${kind}KeptPaused:${file.path}`
+            const kept = await $.store.get(keptKey).catch(() => undefined)
+            if (typeof kept === 'string' && kept !== '') {
+              await $.store.set(keptKey, '').catch(() => undefined)
+            }
+          }
+        }
+        // Each window with a reading
+        const limited = [
           { kind: 'seven_day', limit: file.weekLimit, name: 'weekly' },
           { kind: 'five_hour', limit: file.fiveHourLimit, name: '5-hour' },
-        ]) {
-          const window = windows.find(one => one.kind === kind)
-          if (window === undefined || limitTelling.has(kind) || now < (limitRetryAt.get(kind) ?? 0)) continue
+        ].flatMap(one => {
+          const window = windows.find(reading => reading.kind === one.kind)
+          if (window === undefined) return []
           const hasReset = window.resetsAt !== undefined && window.resetsAt <= now
-          const toldKey = `${kind}LimitTold:${file.path}`
-          if (kind === 'five_hour' && file.isPausedAtFiveHours) {
+          const isReached = one.limit !== undefined && !hasReset && window.percentUsed >= one.limit
+          return [{ ...one, window, hasReset, isReached, toldKey: `${one.kind}LimitTold:${file.path}` }]
+        })
+        const pauseText = ({ name, limit, window }: (typeof limited)[number]) =>
+          `The plan's ${name} usage is at ${window.percentUsed}%, ` +
+          `at the review's ${name} limit of ${limit}%: pause the review, per the autoreview skill.`
+        for (const one of limited) {
+          const { kind, limit, name, window, hasReset, isReached, toldKey } = one
+          if (limitTelling.has(kind) || now < (limitRetryAt.get(kind) ?? 0)) continue
+          if (kind === file.pausedWindow) {
             const told = await $.store.get(toldKey).catch(() => undefined)
             const resumeKey = `${kind}ResumeTold:${file.path}`
             // Send no resume with no notice, as the window the pause began in is unknown,
-            // or with one a raise's resume emptied, as that resume went already
+            // or with one that the resume of a raise or of a limit taken out emptied,
+            // or the other window's limit told in its place, as that notice went already
             if (typeof told !== 'string' || told === '') continue
             const [toldShare, toldHour] = told.split(':')
             const isNewWindow = hasReset || hourOf(window) !== toldHour
-            const isRaised = limit !== undefined && window.percentUsed < limit && String(limit) !== toldShare
+            const isOff = limit === undefined
+            const isRaised = isOff || (window.percentUsed < limit && String(limit) !== toldShare)
             if (!isNewWindow && !isRaised) continue
             if ((await $.store.get(resumeKey).catch(() => undefined)) === told) continue
+            // Whether this pause took the place of the other window's pause,
+            // or of its notice kept while the user had the review paused
+            const other = limited.find(each => each.kind !== kind)
+            const [otherTold, kept] =
+              other === undefined
+                ? []
+                : await Promise.all([
+                    $.store.get(other.toldKey).catch(() => undefined),
+                    $.store.get(`${other.kind}KeptPaused:${file.path}`).catch(() => undefined),
+                  ])
+            const tookFrom = await $.store.get(`${kind}TookFrom:${file.path}`).catch(() => undefined)
+            const isInPlace =
+              other !== undefined &&
+              (tookFrom === `${other.kind}:${told}` || (typeof kept === 'string' && kept !== '' && kept === otherTold))
+            if (other?.isReached) {
+              if (limitTelling.has(other.kind) || now < (limitRetryAt.get(other.kind) ?? 0)) continue
+              const otherKey = `${other.limit}:${hourOf(other.window)}`
+              if (otherTold !== otherKey) continue
+              if (isInPlace) {
+                const blockKey = `${kind}BlockTold:${file.path}`
+                const key = `${otherKey}:${told}`
+                if ((await $.store.get(blockKey).catch(() => undefined)) === key) continue
+                // Its key keeps it from going twice, as the resume's does:
+                // the block key at a new window, else the emptied told key
+                tell(other.kind, pauseText(other), [isNewWindow ? [blockKey, key] : [toldKey, '']])
+                continue
+              }
+            }
             const text = isNewWindow
-              ? 'The 5-hour window whose limit paused the review has started anew: ' +
+              ? `The ${name} window whose limit paused the review has started anew: ` +
                 'resume the review, per the autoreview skill.'
-              : `The plan's 5-hour usage is at ${window.percentUsed}%, ` +
-                `under the review's 5-hour limit of ${limit}%: resume the review, per the autoreview skill.`
-            tell(kind, text, isNewWindow ? resumeKey : toldKey, isNewWindow ? told : '')
+              : isOff
+                ? `The review's ${name} limit is off: resume the review, per the autoreview skill.`
+                : `The plan's ${name} usage is at ${window.percentUsed}%, ` +
+                  `under the review's ${name} limit of ${limit}%: resume the review, per the autoreview skill.`
+            const sets: [string, string][] = [isNewWindow ? [resumeKey, told] : [toldKey, '']]
+            if (other !== undefined && isInPlace) sets.push([other.toldKey, ''])
+            tell(kind, text, sets)
             continue
           }
-          if (limit === undefined || hasReset || window.percentUsed < limit) continue
+          if (!isReached) continue
           const key = `${limit}:${hourOf(window)}`
           if ((await $.store.get(toldKey).catch(() => undefined)) === key) continue
-          if (file.isPaused && !file.isPausedAtFiveHours) {
+          const tookFromKey = `${kind}TookFrom:${file.path}`
+          if (file.isPaused && file.pausedWindow === undefined) {
             await $.store.set(toldKey, key).catch(() => undefined)
+            await $.store.set(tookFromKey, '').catch(() => undefined)
+            await $.store.set(`${kind}KeptPaused:${file.path}`, key).catch(() => undefined)
             continue
           }
-          const text =
-            `The plan's ${name} usage is at ${window.percentUsed}%, ` +
-            `at the review's ${name} limit of ${limit}%: pause the review, per the autoreview skill.`
-          tell(kind, text, toldKey, key)
+          const tookFrom = file.pausedWindow === undefined ? '' : `${file.pausedWindow}:${key}`
+          tell(kind, pauseText(one), [
+            [toldKey, key],
+            [tookFromKey, tookFrom],
+          ])
         }
 
         // The agents, with the parent of each one listed whose spawn the rounds miss,
@@ -2267,7 +2347,7 @@ export const register: Register = on => {
         )
         // Writing the rows drops an error that an earlier poll noted,
         // but a state file's that stays.
-        const { isPaused, weekLimit, fiveHourLimit } = file
+        const { isPaused, weekLimit, fiveHourLimit, autoresume } = file
         const rowsNow = {
           reviewers,
           developer,
@@ -2275,6 +2355,7 @@ export const register: Register = on => {
           isPaused,
           weekLimit,
           fiveHourLimit,
+          autoresume,
           ...(stateError !== undefined && { error: stateError }),
         }
         if (JSON.stringify(rowsNow) !== JSON.stringify(last)) await update($, board, () => rowsNow)
@@ -2504,17 +2585,24 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
-    const { reviewers, developer, snapshots, error, isPaused, weekLimit, fiveHourLimit } = await read($, board)
+    const { reviewers, developer, snapshots, error, isPaused, weekLimit, fiveHourLimit, autoresume } =
+      await read($, board)
     const nudges = await read($, nudged)
     const nudgedAt = (one: Reviewer | undefined) => nudgedAtOf(one, nudges, isPaused)
     // How long a state has lasted, as " for 2h 12m", if it says since when
     const lasting = (since: number | undefined) => (since === undefined ? '' : ` for ${elapsedInTwoUnits(now - since)}`)
     // The plan's usage, a row per window that has a reading or a limit:
     // the share used, 0% once the window has reset since the reading, until a new one;
-    // when it next resets, empty once it has reset; and the share at which the review pauses.
-    // A window with a limit but no reading shows only that share.
+    // when it next resets, empty once it has reset; the share at which the review pauses;
+    // and whether that pause lifts by itself as the window starts anew, which autoresume says.
+    // A window with a limit but no reading shows only that share
+    // and whether its pause lifts by itself.
     const readings = (await read($, usage)).windows
     const limitOf: Record<string, number | undefined> = { five_hour: fiveHourLimit, seven_day: weekLimit }
+    const resumesOf: Record<string, boolean | undefined> = {
+      five_hour: autoresume?.fiveHour,
+      seven_day: autoresume?.week,
+    }
     const usageRows = Object.keys(WINDOWS).flatMap(kind => {
       const one = readings.find(reading => reading.kind === kind)
       const limit = limitOf[kind]
@@ -2526,13 +2614,15 @@ export const register: Register = on => {
           one === undefined ? '' : `${hasReset ? 0 : Math.round(one.percentUsed)}%`,
           one?.resetsAt === undefined || hasReset ? '' : shortDateTime(one.resetsAt, now),
           limit === undefined ? '' : `${limit}%`,
+          limit === undefined ? '' : resumesOf[kind] === true ? 'on' : 'off',
         ],
       ]
     })
-    // The window, a share such as 100%, a time such as 11-19 03:03, and a share such as 98%
+    // The window, a share such as 100%, a time such as 11-19 03:03, a share such as 98%,
+    // and on or off
     const usageLines = linesOf(
-      [['window', 'used', 'resets', 'pause at'], ...usageRows],
-      [{ width: 5 }, { isNumber: true, width: 4 }, { width: 11 }, { isNumber: true, width: 4 }],
+      [['window', 'used', 'resets', 'pause at', 'autoresume'], ...usageRows],
+      [{ width: 5 }, { isNumber: true, width: 4 }, { width: 11 }, { isNumber: true, width: 4 }, { width: 10 }],
     )
     const hasUsage = usageRows.length > 0
     // The tokens of the whole review: the developer's since it began, and the review sessions'
