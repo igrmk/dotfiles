@@ -21,13 +21,13 @@ such as A for `rw-a`.
 
 Whenever a message to a review session needs an answer, ask it to answer in its report,
 and not to open that report with "Result for snapshot",
-which the `reviewers` plugin takes for the task's result.
+which the `autoreview` plugin takes for the task's result.
 Don't guess why a review session does something: ask it, even when the user asks you why.
 To withdraw a task, as when the user pauses the review,
 send each review session that has it a message whose first line is "Withdraw snapshot <commit>.",
 or for several repositories "Withdraw snapshots <commit>, <commit>.",
 naming every one of the task's,
-which the `reviewers` plugin reads,
+which the `autoreview` plugin reads,
 asking it to drop the task and stop any background run of it, such as its `@code-review`,
 and to confirm that it has,
 and once all have confirmed,
@@ -118,7 +118,7 @@ The first argument names what to do, else it is `add`:
 the review's weekly limit, and `pause 5h <N>` that of the plan's 5-hour usage,
 the review's 5-hour limit, and `pause <N>` both,
 each in place of any set before, and none pauses the review at once:
-keep them as the state file's `limits`, which the `reviewers` plugin reads
+keep them as the state file's `limits`, which the `autoreview` plugin reads
 and the Cockpit shows in its usage rows,
 and take a window's share out on `pause week off` or `pause 5h off`, and both on `pause off`.
 Once a window's usage reaches its share, the plugin sends this session a message,
@@ -200,7 +200,7 @@ leaving the index and the working tree untouched.
 Either way it holds the review files and the review sessions' worktrees only as HEAD does,
 whatever git ignores.
 
-The `reviewers` plugin runs the same script, so that the two build the same trees,
+The `autoreview` plugin runs the same script, so that the two build the same trees,
 in the worktree each task names for its snapshot,
 or in the checkout the state file's `nothingNewAt` names for it.
 Below a task's opening line, name each snapshot's worktree, one repository's too,
@@ -225,12 +225,12 @@ Make its worktree at the snapshot in each repository of the work,
 with `git worktree add --detach '<its worktree>' '<commit>'`,
 then start it with the Agent tool:
 
-- `description`: `rw-<letter>`, by which the `reviewers` plugin knows it;
-- `subagent_type`: `reviewers:reviewer`, the `reviewers` plugin's agent type for a review session,
-  or `general-purpose` while the Agent tool lists no `reviewers:reviewer`,
+- `description`: `rw-<letter>`, by which the `autoreview` plugin knows it;
+- `subagent_type`: `autoreview:reviewer`, the `autoreview` plugin's agent type for a review session,
+  or `general-purpose` while the Agent tool lists no `autoreview:reviewer`,
   as in a session that loaded the plugin before it had the type,
   until the user runs `/reload-plugins`, per the "Autoreview Cockpit" section.
-  `reviewers:reviewer` stays in the background, so that a review never holds this session up,
+  `autoreview:reviewer` stays in the background, so that a review never holds this session up,
   and its prompt cache lasts an hour,
   as a review session waits between tasks longer than the five minutes of other subagents' cache,
   which would have it write its whole context again after each wait.
@@ -262,7 +262,7 @@ so that the new one checks the latest fixes and changes and joins the next round
 when no report has gone out yet, ask the user instead, as there is nothing to start from.
 Leave out the rules below the report's opening line, as the new one has its own above it.
 
-The `reviewers` plugin starts it in its worktree of the repository of the task's first snapshot,
+The `autoreview` plugin starts it in its worktree of the repository of the task's first snapshot,
 so that a path or a command of its own or of its subagents that names no worktree
 reads the snapshot, not this session's work.
 It runs in this session's permission mode and with its allow and deny rules,
@@ -341,12 +341,12 @@ and ask nothing in a report: the fixing session asks the user every question.
 Then add the review session to the state file's `reviewers`, below,
 with its name, its agent ID, which the Agent tool's result gives,
 its worktrees, by repository,
-when it started, the time of the launch, in local time, which the `reviewers` plugin shows,
+when it started, the time of the launch, in local time, which the `autoreview` plugin shows,
 and the level and the model it was started with.
 
 Keep the review's state in a state file beside the review file,
 `<name>.state.json` for `<name>.review`,
-as the `reviewers` plugin reads it there, in place of the review file's header,
+as the `autoreview` plugin reads it there, in place of the review file's header,
 and write it in the same step as each line of the review file it mirrors:
 
 ```json
@@ -389,15 +389,16 @@ and the last left open as `<start>..` while this session adds commits there,
 taking each of them in.
 Keep it current as tasks change the target, per the "Commits that are no part of the work" section,
 and when a rebase or a squash gives the work's commits new hashes, rewrite its ranges to them.
-When the review began under another version of the `reviewers` plugin,
-whose figures this one cannot read, `before` holds what this session did until then,
+When the review began under an older version of the plugin
+that kept its figures in `~/.claude/reviewers/sessions/<session ID>.json`,
+which this one cannot read, `before` holds what this session did until then,
 in the shape of a review session's `before`, which the plugin adds to this session's row:
 its time, tokens and cost, with no rounds, as the rounds file keeps this session's reports.
-That plugin kept them in `~/.claude/reviewers/sessions/<session ID>.json`:
-the tokens as `totals`, the cost as `totals.cost` with `costBefore` added where the file has it,
+That version's facts file holds the tokens as `totals`,
+the cost as `totals.cost` with `costBefore` added where the file has it,
 and the time as `turnsMs`.
 Name the state file in the review file's header,
-as "The `reviewers` plugin reads the review's state from `<path of the state file>`."
+as "The `autoreview` plugin reads the review's state from `<path of the state file>`."
 The plugin keeps a file of its own beside them, `<name>.rounds.json`:
 the rounds of each review session, from the tasks, withdrawals and results that pass through
 this session,
@@ -448,7 +449,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   naming the letter its findings now carry when it differs from the transcript's.
 - Give the new one, in its state file entry, the start of the session it replaces,
   and as `before` what the rounds file lacks of that session under the new one's name,
-  which the `reviewers` plugin adds to the new one's row:
+  which the `autoreview` plugin adds to the new one's row:
   `{"rounds": <rounds>, "ms": <their time in milliseconds>,
   "input": <tokens>, "output": <tokens>, "cost": <dollars>,
   "lastMs": <its last round's time in milliseconds>, "lastFound": <that round's findings>}`,
@@ -514,14 +515,14 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   and one may stay busy after its result on a background run it left behind.
   When one on its task, or busy after its result, has done nothing, nor its subagents,
   for ten minutes, and again each time that time doubles,
-  the `reviewers` plugin sends this session a message, unless the review is paused.
+  the `autoreview` plugin sends this session a message, unless the review is paused.
   Then read the ends of its transcript and of its subagents' transcripts written last,
   among which the work under way is,
   in `~/.claude/projects/*/<this session's ID>/subagents/`, as `agent-<agent ID>.jsonl`.
   When it is stuck, tell it with `SendMessage`, in a message whose first line is "Go on.",
   what is stuck and to go on,
   or after its result, which background runs of its own to stop,
-  asking it to say so in its report, which ends its nudging in the `reviewers` plugin;
+  asking it to say so in its report, which ends its nudging in the `autoreview` plugin;
   otherwise, as on a long command, leave it until the next such message.
   A review session's permission prompt shows in this session, where the user answers it.
 - Tell the user in the reply about every check a review session says it skipped,
@@ -592,7 +593,7 @@ and in the state file's `nothingNewAt`, each with the checkout the work is in no
 as the main worktree once a worktree of the work is merged and dropped,
 naming a checkout that holds several snapshots once for each,
 as the main worktree twice when two worktrees of the work are merged into it,
-so that the `reviewers` plugin shows the work there, as not changed since.
+so that the `autoreview` plugin shows the work there, as not changed since.
 Write them so too when the work moves to another checkout with nothing new to review,
 as at such a merge or a `git worktree move`.
 Take the line out once a task goes out,
@@ -600,7 +601,7 @@ naming in it the commits that went to no review session as no part of the work,
 per the "Commits that are no part of the work" section.
 Once a commit, such as another session's, has moved the work past the last snapshot sent,
 or past the one that line names, and five minutes have passed with no task out,
-the `reviewers` plugin tells this session so, unless the review is paused.
+the `autoreview` plugin tells this session so, unless the review is paused.
 Then send a round or write that line,
 or, for a change of this session's own not done yet, as while it waits on the user,
 wait until it is done.
@@ -649,7 +650,7 @@ Take the repositories in the order the target names them:
   as the `review-file` skill gives them for several repositories,
   and give the state file's `target` the ranges of each repository.
 - Take a snapshot in each repository, and open each task with all of them, in that order,
-  as `Snapshots <commit>, <commit>: run /code-review ...`, which the `reviewers` plugin reads,
+  as `Snapshots <commit>, <commit>: run /code-review ...`, which the `autoreview` plugin reads,
   with a line `<absolute path of the worktree it was taken in>: <commit>` per repository below it,
   as for a task of one,
   by which the plugin tells the worktree of each snapshot,
@@ -686,7 +687,7 @@ and before the `Unanswered questions` line when there is one:
 
 ## Autoreview Cockpit
 
-The `reviewers` plugin in this skill's folder, the folder of a Claude Code plugin as well,
+The `autoreview` plugin in this skill's folder, the folder of a Claude Code plugin as well,
 shows the plan's usage, the review sessions and this session in a pane, the Autoreview Cockpit:
 the usage as this session's responses report it,
 and as the plugin fetches it for the whole account about once a minute, whichever is newer,

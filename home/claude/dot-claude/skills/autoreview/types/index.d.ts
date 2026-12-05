@@ -152,7 +152,7 @@ export type Board = {
 
 declare module 'claude-code' {
   interface PluginState {
-    reviewers: {
+    autoreview: {
       board: Shaped<Board>
       usage: Shaped<Usage>
       // Whether the user closed the pane by hand,

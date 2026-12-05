@@ -3,7 +3,7 @@ import type { AgentInfo, EngineInterface, Register, SessionRateLimit, Timer } fr
 
 import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } from '../types'
 
-const PANE = 'reviewers'
+const PANE = 'autoreview'
 const TITLE = 'Autoreview Cockpit'
 // The width the pane opens at, as a dock may be as narrow as 24 columns, which would wrap its rows:
 // 2 columns past its longest row, 73 columns,
@@ -13,23 +13,23 @@ const COLUMNS = 75
 
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
-const board = atom({ plugin: 'reviewers', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
+const board = atom({ plugin: 'autoreview', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
   shape: 'board-40',
 })
-const closed = atom({ plugin: 'reviewers', key: 'closed' } as const, false, { shape: 'closed-1' })
-const usage = atom({ plugin: 'reviewers', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
+const closed = atom({ plugin: 'autoreview', key: 'closed' } as const, false, { shape: 'closed-1' })
+const usage = atom({ plugin: 'autoreview', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
   shape: 'usage-4',
 })
-const review = atom({ plugin: 'reviewers', key: 'review' } as const, '', { shape: 'review-1' })
-const unit = atom({ plugin: 'reviewers', key: 'unit' } as const, 'tokens' as 'tokens' | 'dollars', {
+const review = atom({ plugin: 'autoreview', key: 'review' } as const, '', { shape: 'review-1' })
+const unit = atom({ plugin: 'autoreview', key: 'unit' } as const, 'tokens' as 'tokens' | 'dollars', {
   shape: 'unit-1',
 })
 const quietTold = atom(
-  { plugin: 'reviewers', key: 'quietTold' } as const,
+  { plugin: 'autoreview', key: 'quietTold' } as const,
   {} as Record<string, { activeAt: number; due: number }>,
   { shape: 'quiet-told-1' },
 )
-const nudged = atom({ plugin: 'reviewers', key: 'nudged' } as const, {} as Record<string, number>, {
+const nudged = atom({ plugin: 'autoreview', key: 'nudged' } as const, {} as Record<string, number>, {
   shape: 'nudged-1',
 })
 
@@ -386,7 +386,7 @@ async function fetchUsage(
     })
     usageEveryMs = dueIn = USAGE_MS
   } catch (error) {
-    $.ui.log(`reviewers: fetching the plan's usage failed: ${String(error)}`, { to: 'debug' })
+    $.ui.log(`autoreview: fetching the plan's usage failed: ${String(error)}`, { to: 'debug' })
     usageEveryMs = dueIn = Math.min(usageEveryMs * 2, USAGE_MAX_MS)
   } finally {
     usageDueAt = now + dueIn
@@ -670,11 +670,11 @@ async function roundsOf($: EngineInterface, path: string): Promise<Rounds> {
       if (moved?.exitCode === 0) {
         isMoved = true
         unreadStamp = ''
-        $.ui.log(`reviewers: the rounds file ${file} is unreadable, set aside as ${file}.broken`, { to: 'debug' })
+        $.ui.log(`autoreview: the rounds file ${file} is unreadable, set aside as ${file}.broken`, { to: 'debug' })
       } else {
         // A set-aside that failed waits again before the next try.
         unreadSince = now
-        $.ui.log(`reviewers: the rounds file ${file} is unreadable, and setting it aside failed`, { to: 'debug' })
+        $.ui.log(`autoreview: the rounds file ${file} is unreadable, and setting it aside failed`, { to: 'debug' })
       }
     }
   }
@@ -702,7 +702,7 @@ function writeRounds($: EngineInterface): Promise<void> {
   roundsWriting += 1
   roundsQueue = roundsQueue
     .then(() => writeNow($))
-    .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+    .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
     .finally(() => {
       roundsWriting -= 1
       roundsWritten += 1
@@ -718,7 +718,7 @@ async function writeNow($: EngineInterface): Promise<void> {
     // this write's own change is then lost,
     // which only a change landing between the hook's read and this write costs.
     if ((await stampOf($, path)) !== roundsStamp) {
-      $.ui.log(`reviewers: the rounds file ${path} is another hand's or unread, so a write was skipped`, {
+      $.ui.log(`autoreview: the rounds file ${path} is another hand's or unread, so a write was skipped`, {
         to: 'debug',
       })
       return
@@ -727,7 +727,7 @@ async function writeNow($: EngineInterface): Promise<void> {
     await $.process.run(['mv', `${path}.new`, path], { timeoutMs: 20000 })
     roundsStamp = await stampOf($, path)
   } catch (error) {
-    $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' })
+    $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' })
   }
 }
 
@@ -794,7 +794,7 @@ let costQueue: Promise<void> = Promise.resolve()
 function shareCost($: EngineInterface, all: Rounds | undefined, agentId: string | undefined): Promise<void> {
   costQueue = costQueue
     .then(() => shareCostNow($, all, agentId))
-    .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+    .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
   return costQueue
 }
 
@@ -1289,7 +1289,7 @@ export const register: Register = on => {
       isInTurn = true
       const at = await $.clock.now()
       turnStartedAt = at
-      await noteTurnStart($, at).catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+      await noteTurnStart($, at).catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
     }
     if (await noteActive($, e.agentId)) keepRounds($)
     return started
@@ -1365,7 +1365,7 @@ export const register: Register = on => {
       keepRounds($, true)
     }
     if (e.agentId === undefined && endedAt !== undefined) {
-      await noteTurnEnd($, endedAt, startedAt).catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+      await noteTurnEnd($, endedAt, startedAt).catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
     }
     const agent = e.agentId
     // Every agent's turn end takes its hand-back out, so that none is kept or read again
@@ -1455,14 +1455,14 @@ export const register: Register = on => {
         name: 'autoreview-cockpit',
         description: 'Show the Autoreview Cockpit: the plan\'s usage, this session and its review sessions',
       })
-      .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+      .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
     // The commands that show the Cockpit's tokens as input and output, or costs in their place
     await $.command
       .register({ name: 'autoreview-tokens', description: 'Show tokens in the Autoreview Cockpit as input and output' })
-      .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+      .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
     await $.command
       .register({ name: 'autoreview-dollars', description: 'Show costs in the Autoreview Cockpit in place of tokens' })
-      .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+      .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
 
     // A pane keeps the width it was opened with until it is opened again, which sets it anew,
     // and a reload leaves it open, so open it again in place, as after a change to COLUMNS.
@@ -1984,7 +1984,7 @@ export const register: Register = on => {
               }
               for (const [storeKey, key] of sets) await $.store.set(storeKey, key).catch(() => undefined)
             })
-            .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+            .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
             .finally(() => limitTelling.delete(kind))
         }
         // A notice kept in a pause counts no more once the review runs again
@@ -2421,7 +2421,7 @@ export const register: Register = on => {
                   }
                 })
                 .catch(async error => {
-                  $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' })
+                  $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' })
                   await $.store.delete(storeKey).catch(() => undefined)
                   behindSince = { key, at: (await $.clock.now()) - BEHIND_MS + RETRY_MS }
                 })
@@ -2484,9 +2484,9 @@ export const register: Register = on => {
                 return
               }
               await setTold(name, { activeAt, due: now - quietSince + RETRY_MS })
-              $.ui.log(`reviewers: the notice about ${name} did not enter`, { to: 'debug' })
+              $.ui.log(`autoreview: the notice about ${name} did not enter`, { to: 'debug' })
             })
-            .catch(error => $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' }))
+            .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
             .finally(() => telling.delete(name))
         }
 
@@ -2503,7 +2503,7 @@ export const register: Register = on => {
           await $.ui.open({ id: PANE, title: TITLE, columns: COLUMNS })
         }
       } catch (error) {
-        $.ui.log(`reviewers: ${String(error)}`, { to: 'debug' })
+        $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' })
         await noteError(`the poll failed: ${String(error).split('\n')[0]}`, now).catch(() => undefined)
       } finally {
         isPolling = false
