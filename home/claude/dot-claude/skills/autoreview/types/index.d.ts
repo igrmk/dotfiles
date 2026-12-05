@@ -42,9 +42,11 @@ export type Reviewer = {
   // When its last round finished, by its result, in milliseconds since the epoch
   lastRoundAt?: number
   // How long its last round took, in milliseconds:
-  // from when its clock started, as the pane shows it while it is busy, to its result
+  // from when its clock started, as the pane shows it while it is busy, to its result,
+  // with what the round ran before a withdrawal, when its task went on with a withdrawn one's
   lastRoundMs?: number
-  // How long all its rounds took, in milliseconds, each from when its clock started to its result
+  // How long all its rounds took, in milliseconds, each from when its clock started to its result,
+  // the round under way so far included, and a round a withdrawal cut short
   totalMs?: number
   // The tokens it and its subagents used while the review was known,
   // and in its round under way, else in its last one, from when its clock started to its result,
