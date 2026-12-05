@@ -416,7 +416,7 @@ end
 function _G.title_with_shortened_path()
     local name = vim.api.nvim_buf_get_name(0)
     if name == '' then
-        return '⌶'
+        return 'vi'
     end
     local diff = name:match('^diffview://(.*)')
     local oil = name:match('^oil://(.*)')
@@ -424,9 +424,9 @@ function _G.title_with_shortened_path()
     if path == '' and oil then
         path = vim.fn.fnamemodify(oil, ':~')
     end
-    local prefix = diff and '⌶ ∆' or '⌶ '
+    local prefix = diff and 'vi ∆' or 'vi '
     -- Fit the 40 cells tmux and kitty show of a title
-    return path == '' and '⌶' or prefix .. shorten_path(path, 40 - vim.fn.strdisplaywidth(prefix))
+    return path == '' and 'vi' or prefix .. shorten_path(path, 40 - vim.fn.strdisplaywidth(prefix))
 end
 opt.title = true
 opt.titlestring = '%{v:lua.title_with_shortened_path()}'
