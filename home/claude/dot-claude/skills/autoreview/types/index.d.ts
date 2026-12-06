@@ -37,7 +37,8 @@ export type Reviewer = {
   // and the effort it was started with, such as `max`
   model?: string
   effort?: string
-  // How many tasks it was given, first reviews and checks alike, less those withdrawn
+  // How many tasks it was given, first reviews and checks alike,
+  // less those withdrawn that it handed back no result for
   rounds: number
   // How many of the review file's findings carry its letter
   findings: number

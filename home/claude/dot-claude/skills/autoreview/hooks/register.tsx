@@ -595,9 +595,10 @@ type Rounds = {
       lastSnapshots?: string[]
       withdrawnAt?: number
       // How long the round of the task a withdrawal took out ran, when it began,
-      // and the totals it started at,
-      // which the task sent next goes on with, as that task sent again
-      carried?: { ms: number; at: number; start?: Total }
+      // the totals it started at and the task's snapshots,
+      // which the task sent next goes on with, as that task sent again,
+      // unless a result for the task, finished before the withdrawal reached it, ends the round
+      carried?: { ms: number; at: number; start?: Total; snapshots?: string[] }
       talkedAt?: number
       lastRoundTotal?: Total
     }
@@ -1130,7 +1131,12 @@ async function noteSent(
         one.totalMs = (one.totalMs ?? 0) + ms
         kept[0].start = spentIn(all, agent)
       } else {
-        one.carried = { ms, at: under.roundAt ?? clockAt, ...(under.start !== undefined && { start: under.start }) }
+        one.carried = {
+          ms,
+          at: under.roundAt ?? clockAt,
+          snapshots: under.snapshots,
+          ...(under.start !== undefined && { start: under.start }),
+        }
       }
       one.freedAt = at
     }
@@ -1248,6 +1254,7 @@ async function noteTo(
 
 // Note a review session's result as its turn hands it back to this session:
 // it ends the oldest task out whose snapshots its first line names, with those before it,
+// else the round of the withdrawn task it names,
 // and gives as new findings those of its own letter whose numbers pass the highest
 // that earlier results gave, which every result raises, whether or not it ends a task.
 async function noteResult(
@@ -1283,25 +1290,42 @@ async function noteResult(
     highest[letter] = Math.max(highest[letter] ?? 0, number)
   }
   all.highest = highest
-  if (i < 0) {
+  // A result for the task a withdrawal took out, which the review session finished before
+  // the withdrawal reached it, ends that task's round, which the withdrawal kept
+  const carried = one.carried
+  const commits = first.match(new RegExp(COMMIT, 'g')) ?? []
+  const isCarried =
+    i < 0 && carried?.snapshots !== undefined && carried.snapshots.every(commit => isSameCommit(commits, commit))
+  if (i < 0 && !isCarried) {
     await writeRounds($)
     return
   }
   one.lastRoundAt = at
-  // The round ran from when its clock started, as the pane shows it, to the result,
-  // after what it ran before a withdrawal, when it goes on with a withdrawn task's round.
   if (one.lastRoundMs !== undefined) one.prevRoundMs = one.lastRoundMs
-  one.lastRoundMs = at - Math.max(one.pending[0]?.at ?? at, one.freedAt) + (one.pending[0]?.carriedMs ?? 0)
-  one.totalMs = (one.totalMs ?? 0) + one.lastRoundMs
-  // What the round spent, and where the next one starts
   const totals = spentIn(all, agent)
-  const start = one.pending[0]?.start
-  if (start !== undefined) one.lastRoundTotal = since(totals, start)
-  else delete one.lastRoundTotal
-  const answered = one.pending[i]
-  if (answered !== undefined) one.lastSnapshots = answered.snapshots
-  one.pending.splice(0, i + 1)
-  if (one.pending[0] !== undefined) one.pending[0].start = totals
+  if (carried !== undefined && isCarried) {
+    // The round ran before the withdrawal, then on to the result
+    one.lastRoundMs = carried.ms + Math.max(0, at - one.freedAt)
+    if (carried.start !== undefined) one.lastRoundTotal = since(totals, carried.start)
+    else delete one.lastRoundTotal
+    one.lastSnapshots = carried.snapshots ?? []
+    one.rounds += 1
+    one.withdrawnAt = undefined
+    delete one.carried
+  } else {
+    // The round ran from when its clock started, as the pane shows it, to the result,
+    // after what it ran before a withdrawal, when it goes on with a withdrawn task's round.
+    one.lastRoundMs = at - Math.max(one.pending[0]?.at ?? at, one.freedAt) + (one.pending[0]?.carriedMs ?? 0)
+    // What the round spent, and where the next one starts
+    const start = one.pending[0]?.start
+    if (start !== undefined) one.lastRoundTotal = since(totals, start)
+    else delete one.lastRoundTotal
+    const answered = one.pending[i]
+    if (answered !== undefined) one.lastSnapshots = answered.snapshots
+    one.pending.splice(0, i + 1)
+    if (one.pending[0] !== undefined) one.pending[0].start = totals
+  }
+  one.totalMs = (one.totalMs ?? 0) + one.lastRoundMs
   one.freedAt = at
   one.lastFound = found
   one.lastLeft = ids.size

@@ -30,7 +30,8 @@ naming every one of the task's,
 which the `autoreview` plugin reads,
 asking it to drop the task and stop any background run of it, such as its `@code-review`,
 and to confirm that it has,
-and once all have confirmed,
+or when it has finished the task already, to hand back its result as usual, with its result line,
+and once each has confirmed or handed back its result,
 take "Waiting for findings." out of the review file as when the last result arrives.
 While the user has the review paused, keep "Paused." in its place,
 and `"paused": "user"` in the state file, which the plugin shows,
@@ -38,7 +39,7 @@ and send no task until the user resumes the review, which an `add` does first;
 then send every review session one task at a new snapshot:
 its withdrawn task with what changed meanwhile added to its report,
 or for one that had none out, a report of what changed meanwhile, when anything did.
-A result that came for a withdrawn task before its withdrawal reached the review session
+A result for a withdrawn task that the review session finished before its withdrawal reached it
 counts as the task's, so that task goes out again only with what changed since.
 A withdrawn task whose run the review session stopped in the background,
 as a `/code-review` runs as `@code-review`, goes on where it stopped instead, at its own snapshot:
@@ -73,7 +74,7 @@ and takes in every commit this session adds, since its range ends at the snapsho
 Never suggest ending the review, nor ask whether to end it, as only the user decides when,
 and keep sending rounds until then.
 Once the user ends the review, withdraw each task still out, as above,
-and once all have confirmed,
+and once each has confirmed or handed back its result,
 remove each review session's worktrees,
 with `git -C '<repository>' worktree remove --force --force '<its worktree>'`,
 and for one started with worktree isolation, its branch too,
