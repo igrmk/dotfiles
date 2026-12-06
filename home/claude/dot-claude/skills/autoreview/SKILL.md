@@ -390,14 +390,9 @@ and the last left open as `<start>..` while this session adds commits there,
 taking each of them in.
 Keep it current as tasks change the target, per the "Commits that are no part of the work" section,
 and when a rebase or a squash gives the work's commits new hashes, rewrite its ranges to them.
-When the review began under an older version of the plugin
-that kept its figures in `~/.claude/reviewers/sessions/<session ID>.json`,
-which this one cannot read, `before` holds what this session did until then,
+`before`, where the state file has it, holds what this session did before the plugin counted it,
 in the shape of a review session's `before`, which the plugin adds to this session's row:
 its time, tokens and cost, with no rounds, as the rounds file keeps this session's reports.
-That version's facts file holds the tokens as `totals`,
-the cost as `totals.cost` with `costBefore` added where the file has it,
-and the time as `turnsMs`.
 Name the state file in the review file's header,
 as "The `autoreview` plugin reads the review's state from `<path of the state file>`."
 The plugin keeps a file of its own beside them, `<name>.rounds.json`:
@@ -456,12 +451,12 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   "lastMs": <its last round's time in milliseconds>, "lastFound": <that round's findings>}`,
   `lastMs` shown as its last round until the new one starts a round of its own,
   and as the round before until it starts a second, and `lastFound` until it ends one.
-  `before` always holds its tokens and cost, which the new one's agent does not count,
-  as the plugin that ran it kept them,
-  in its facts file, `~/.claude/reviewers/sessions/<session ID>.json`, where it has one,
-  or for a subagent, in the rounds file's `agents` under its agent ID,
+  `before` always holds the tokens and cost of one that ran as this session's subagent,
+  which the new one's agent does not count,
+  from the rounds file's `agents` entry under its agent ID,
   taking that entry out of the rounds file when it goes into `before`,
-  as the plugin would count it in this session's row too.
+  as the plugin would count it in this session's row too;
+  one that ran as a session of its own brings none, as nothing kept them for it.
   It holds the rest only when the new one's name is another,
   as the rounds file keeps a review session's rounds by its name,
   unless its key in the rounds file's `reviewers` is renamed to the new one's name.
