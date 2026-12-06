@@ -572,8 +572,11 @@ Snapshot <commit>: run /check-fixes on this report.
 ```
 
 This goes for every change, new code, a new branch, new repositories and rewrites included:
-a review session gets `/code-review` only as it starts, unless warm, or when the user asks for one,
-as each costs a whole review per review session.
+a review session gets `/code-review` only as it starts, unless warm,
+and at any other time only once the user has given permission for that `/code-review`,
+as each costs a whole review per review session:
+ask the user first, and send a request to check, look for or focus on something
+as a `/check-fixes` task, which is no such permission.
 Send it to a review session with a task out once that task's result is back,
 rather than withdrawing that task to widen it or sending it at once,
 as a message to a subagent at work reaches the run under way,
