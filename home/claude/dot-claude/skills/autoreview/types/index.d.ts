@@ -127,7 +127,8 @@ export type Usage = {
 export type Snapshot = {
   // The repository, by the name of its main worktree's folder,
   // and the branch checked out in its checkout,
-  // or the name of the checkout's folder when it is detached;
+  // or the branch that a rebase under way detached it from, or `detached` when it has none,
+  // or empty when git fails to tell;
   // when that checkout is gone, the name of its repository's folder,
   // the folder above `.claude/worktrees` for a worktree there, else its own,
   // as isGone says, and no branch

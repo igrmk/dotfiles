@@ -1849,40 +1849,51 @@ export const register: Register = on => {
       const [current, then] = await Promise.all([currentOf(where), treeOf(snapshot, where)])
       return current === undefined || then === undefined ? undefined : current !== then
     }
-    // For each worktree's path: its repository's name, the name of its own folder,
-    // and its git folder, cached for good once found, as none of them changes.
+    // For each worktree's path: its repository's name and its git folder,
+    // cached for good once found, as neither changes.
     // A repository's name is the name of its main worktree's folder.
-    const layouts = new Map<string, Promise<{ repo: string; folder: string; gitDir: string } | undefined>>()
+    const layouts = new Map<string, Promise<{ repo: string; gitDir: string } | undefined>>()
     const layoutOf = (where: string) => {
       const known = layouts.get(where)
       if (known !== undefined) return known
-      const argv = ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel', '--git-dir']
+      const argv = ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir']
       const layout = run(argv, { cwd: where }).then(out => {
-        const [common, top, gitDir] = out?.split('\n') ?? []
-        if (common === undefined || top === undefined || gitDir === undefined) {
+        const [common, gitDir] = out?.split('\n') ?? []
+        if (common === undefined || gitDir === undefined) {
           layouts.delete(where)
           return undefined
         }
         // As worktreeFor finds the main worktree
         const root = common.endsWith('/.git') ? common.slice(0, -'/.git'.length) : common
-        const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
-        return { repo: nameOf(root), folder: nameOf(top), gitDir }
+        return { repo: root.slice(root.lastIndexOf('/') + 1), gitDir }
       })
       layouts.set(where, layout)
       return layout
     }
     // A worktree's repository, and the branch checked out in it now, read from its HEAD file,
     // which names it even before its first commit, or from git when that file is reftable's stub,
-    // or the name of its own folder when it is detached
+    // or the branch that a rebase under way detached it from, as git keeps it in its rebase state,
+    // or `detached` when it has none, or nothing when git fails to tell
     const worktreeOf = async (where: string) => {
       const layout = await layoutOf(where)
       if (layout === undefined) return undefined
       const head = await $.fs.read(`${layout.gitDir}/HEAD`).catch(() => undefined)
       if (head === undefined) return undefined
       const named = /^ref: refs\/heads\/(.+)$/m.exec(head)?.[1]
-      const branch =
-        named === '.invalid' ? await run(['git', 'symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: where }) : named
-      return { repo: layout.repo, branch: branch ?? layout.folder }
+      // git's exit status 1 says that HEAD is detached, and any other failure tells nothing
+      const fromGit = async () => {
+        const ran = await $.process
+          .run(['git', 'symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: where, timeoutMs: 20000 })
+          .catch(() => undefined)
+        return ran?.exitCode === 0 ? ran.stdout.trim() : ran?.exitCode === 1 ? undefined : ''
+      }
+      const branch = named === '.invalid' ? await fromGit() : named
+      let rebased: string | undefined
+      for (const dir of branch === undefined ? ['rebase-merge', 'rebase-apply'] : []) {
+        const name = await $.fs.read(`${layout.gitDir}/${dir}/head-name`).catch(() => undefined)
+        rebased ??= /^refs\/heads\/(.+)$/m.exec(name ?? '')?.[1]
+      }
+      return { repo: layout.repo, branch: branch ?? rebased ?? 'detached' }
     }
     // Note a failure on the board, from when it began,
     // which the next poll that writes the rows drops
@@ -2973,7 +2984,8 @@ export const register: Register = on => {
     // The third gives each repository of the review, as the newest task names it,
     // in its checkout, the one nothingNewAt names, else the worktree the task names:
     // its repo, by the name of the repository's main worktree's folder,
-    // and the branch of its checkout, or the name of its folder when it is detached,
+    // and the branch of its checkout, also while a rebase detaches it,
+    // or `detached` when it is detached otherwise, or nothing when git fails to tell,
     // or when its checkout is gone, the name of its folder and gone,
     // its snapshot in the newest task, and whether the work there has changed since,
     // past any change the state file says has nothing new to review:
