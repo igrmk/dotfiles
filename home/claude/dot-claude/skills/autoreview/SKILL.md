@@ -30,12 +30,11 @@ naming every one of the task's,
 which the `autoreview` plugin reads,
 asking it to drop the task and stop any background run of it, such as its `@code-review`,
 and to confirm that it has,
-or when it has finished the task already, to hand back its result as usual, with its result line,
-and once each has confirmed or handed back its result,
-take "Waiting for findings." out of the review file as when the last result arrives.
-While the user has the review paused, keep "Paused." in its place,
-and `"paused": "user"` in the state file, which the plugin shows,
-and send no task until the user resumes the review, which an `add` does first;
+or when it has finished the task already, to hand back its result as usual, with its result line.
+While the user has the review paused, keep `"paused": "user"` in the state file,
+which the plugin shows,
+and send no task until the user resumes the review, which an `add` does first,
+taking `paused` and `pausedBy` out of the state file;
 then send every reviewer one task at a new snapshot:
 its withdrawn task with what changed meanwhile added to its report,
 or for one that had none out, a report of what changed meanwhile, when anything did.
@@ -80,8 +79,7 @@ with `git -C '<repository>' worktree remove --force --force '<its worktree>'`,
 and for one started with worktree isolation, its branch too,
 with `git -C '<repository>' branch -D 'worktree-agent-<agent ID>'`,
 as nothing else does,
-and take "Paused." out of the review file,
-and the reviewers and `paused` out of the state file,
+and take the reviewers, `paused` and `pausedBy` out of the state file,
 so that neither the plugin nor a later `add` counts them as this session's.
 This session's reviewers are the ones its state file names,
 the ones from before a restart of this session included.
@@ -133,22 +131,24 @@ and each of them with `off` after it turns autoresume off for its windows.
 Keep it as the state file's `autoresume`, such as `{"week": true, "fiveHour": true}`,
 leaving out a window with it off.
 The Cockpit shows it in its usage rows.
-With autoresume on for the window, write "Paused at the 5-hour limit."
-or "Paused at the weekly limit." in place of "Paused.",
-unless the file says "Paused." already, which waits for the user.
-Such a line counts as "Paused." everywhere, but its pause lifts by itself:
+A limit's pause sets `paused` to `"user"` and `pausedBy` to its window, `"five-hour"` or `"weekly"`,
+or with autoresume on for its window, sets `paused` to that window's,
+unless it is `"user"` already, which waits for the user.
+Such a window's pause counts as the user's everywhere, but it lifts by itself:
 once its window starts anew, or a `pause` puts its share above the window's usage or takes it out,
 the plugin sends this session another message,
 and then resume the review, as `resume` does,
-unless "Paused." or the other window's line has taken that line's place by then.
-The other window's limit message during that pause writes that window's line in its place,
-or "Paused." when that window has autoresume off, as the review waits while either limit holds;
-autoresume turned off for its window, or a `pause` alone, writes "Paused." in its place,
-as those pauses wait for the user.
-Autoresume turned on for a window while its limit's "Paused." stands
-writes that window's line in its place, which the plugin then lifts as it lifts any such line.
-A `pause off`, `pause week off` or `pause 5h off` during a limit's "Paused." leaves it in place,
-as that pause waits for the user's `resume`: say so in the reply.
+unless `paused` has become `"user"` or the other window's by then.
+The other window's limit message during that pause sets `paused` to that window's,
+or when that window has autoresume off, to `"user"`, with `pausedBy` naming that window,
+as the review waits while either limit holds;
+autoresume turned off for its window sets `paused` to `"user"`, with `pausedBy` naming that window,
+and a `pause` alone sets it to `"user"` and takes `pausedBy` out, as those pauses wait for the user.
+Autoresume turned on for the window that `pausedBy` names, while `paused` is `"user"`,
+sets `paused` to that window's and takes `pausedBy` out,
+which the plugin then lifts as it lifts any such pause.
+A `pause off`, `pause week off` or `pause 5h off` while `pausedBy` names a window
+leaves the pause as it is, as it waits for the user's `resume`: say so in the reply.
 A resume the user asks for holds until the window starts anew or the share changes.
 
 ## Arguments of `add`
@@ -349,8 +349,7 @@ and the level and the model it was started with.
 
 Keep the review's state in a state file beside the review file,
 `<name>.state.json` for `<name>.review`,
-as the `autoreview` plugin reads it there, in place of the review file's header,
-and write it in the same step as each line of the review file it mirrors:
+as the `autoreview` plugin reads it there, in place of the review file's header:
 
 ```json
 {
@@ -361,6 +360,7 @@ and write it in the same step as each line of the review file it mirrors:
      "started": "2026-12-02 01:10", "effort": "max", "model": "opus"}
   ],
   "paused": "user",
+  "pausedBy": "five-hour",
   "limits": {"week": 80, "fiveHour": 90},
   "autoresume": {"week": true, "fiveHour": true},
   "nothingNewAt": [{"checkout": "<checkout path>", "commit": "<commit>"}],
@@ -379,12 +379,14 @@ before doing anything else, as the plugin knows the review under that ID only on
 `reviewers` holds each reviewer, as the "Start a reviewer" section gives it,
 and for an adopted reviewer its figures from before,
 per the "Adopted reviewers" section,
-`paused` is `"user"` while the file says "Paused.", `"five-hour"`
-while it says "Paused at the 5-hour limit.", `"weekly"` while it says "Paused at the weekly limit.",
-and is left out otherwise,
+`paused` is `"user"`, `"five-hour"` or `"weekly"` while the review is paused,
+per the "Usage limits" section, and is left out otherwise,
+`pausedBy` names the window whose limit paused the review while that pause waits for the user,
+per the "Usage limits" section, and is left out otherwise,
 `limits` holds the shares of the usage limits, leaving out a window with none,
 `autoresume` holds `true` for each window the user has it on for, leaving out the rest,
-`nothingNewAt` the commits of the line "Nothing new to review at", while there is one,
+`nothingNewAt` the commits of the header item "Nothing new to review at", while there is one,
+written in the same step as that item,
 one for each of the task's snapshots, in their order, each with the checkout the work is in now,
 and `target` what the reviewers review, per repository by its path,
 as ranges of the work's own commits: `<start>..<end>`,
@@ -395,24 +397,24 @@ and when a rebase or a squash gives the work's commits new hashes, rewrite its r
 `before`, where the state file has it, holds what this session did before the plugin counted it,
 in the shape of a reviewer's `before`, which the plugin adds to this session's row:
 its time, tokens and cost, with no rounds, as the rounds file keeps this session's reports.
-Name the state file in the review file's header,
-as "The `autoreview` plugin reads the review's state from `<path of the state file>`."
-The plugin keeps a file of its own beside them, `<name>.rounds.json`:
+The plugin keeps a file of its own beside them, the rounds file, `<name>.rounds.json`:
 the rounds of each reviewer, from the tasks, withdrawals and results that pass through
 this session,
 and the tokens, cost, model, context and activity of each reviewer and of this session,
 from the steps that pass through this session while it knows the review.
 It counts the rounds from the first task that passes through this session after the file is made,
 so a review begun before has none of its earlier rounds.
+Name both files in the review file's header, after its resume item, as the plugin's own,
+each path relative to the directory that the review file's open command enters:
+
+```markdown
+- Internal files of the `autoreview` plugin:
+  - State: `<path of the state file>`
+  - Rounds: `<path of the rounds file>`
+```
 
 Create the file when this session has none, in the default place, where the plugin finds it,
-with "Waiting for findings." under the header,
 so that the user can open it right away and watch the findings come in.
-The line sits above the status lines, where "Nothing left." goes,
-and comes back whenever a task is sent.
-It stays until every reviewer with a task has handed back its result,
-and then goes, or gives way to the line that the `review-file` skill puts there,
-"Nothing left." or "Nothing to post.", when it calls for one.
 
 ## Adopted reviewers
 
@@ -590,9 +592,9 @@ as when the only change is another session's commit to other files,
 send it to no reviewer, as there is nothing in it to review,
 unless the user asked to check it, per the "Commits that are no part of the work" section.
 Take a snapshot instead and put it in the review file's header,
-as "Nothing new to review at `<commit>`.",
-or for several repositories "Nothing new to review at `<commit>`, `<commit>`.",
-one for each of the task's snapshots, in their order, in place of any such line before,
+as the item "- Nothing new to review at `<commit>`.",
+or for several repositories "- Nothing new to review at `<commit>`, `<commit>`.",
+one for each of the task's snapshots, in their order, in place of any such item before,
 and in the state file's `nothingNewAt`, each with the checkout the work is in now,
 as the main worktree once a worktree of the work is merged and dropped,
 naming a checkout that holds several snapshots once for each,
@@ -600,13 +602,13 @@ as the main worktree twice when two worktrees of the work are merged into it,
 so that the `autoreview` plugin shows the work there, as not changed since.
 Write them so too when the work moves to another checkout with nothing new to review,
 as at such a merge or a `git worktree move`.
-Take the line out once a task goes out,
+Take the item out once a task goes out,
 naming in it the commits that went to no reviewer as no part of the work,
 per the "Commits that are no part of the work" section.
 Once a commit, such as another session's, has moved the work past the last snapshot sent,
-or past the one that line names, and five minutes have passed with no task out,
+or past the one that item names, and five minutes have passed with no task out,
 the `autoreview` plugin tells this session so, unless the review is paused.
-Then send a round or write that line,
+Then send a round or write that item,
 or, for a change of this session's own not done yet, as while it waits on the user,
 wait until it is done.
 
@@ -644,13 +646,13 @@ such as one to deploy now and one to clean up later,
 since every reviewer reviews all of this session's work.
 Leave out a repository whose snapshot holds nothing past where its range would start,
 as a worktree with no commits of the work yet,
-from the target, the snapshots and the checkout lines until it holds something.
+from the target, the snapshots and the checkout items until it holds something.
 Run each repository's commands in it, as `( cd '<repository>' && ... )`,
 since this session may run in another repository or outside them all,
 such as in a folder that holds them.
 Take the repositories in the order the target names them:
 
-- Place the review file, with its checkout lines,
+- Place the review file, with its checkout items,
   as the `review-file` skill gives them for several repositories,
   and give the state file's `target` the ranges of each repository.
 - Take a snapshot in each repository, and open each task with all of them, in that order,
@@ -668,7 +670,7 @@ Take the repositories in the order the target names them:
 
 A session with several review files, as from before a split of the work counted as one review,
 merges them into the first:
-move the others' findings and checkout lines into it,
+move the others' findings and checkout items into it,
 and their state files' reviewers and `target` ranges into its state file,
 taking them out of the others, so that the plugin finds the first alone.
 

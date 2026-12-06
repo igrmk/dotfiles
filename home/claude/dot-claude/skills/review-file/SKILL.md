@@ -29,7 +29,8 @@ the file keeps every finding in place, per the "The file" section.
   to write the file there, leave the worktree with `ExitWorktree`, keeping it, write the file,
   and enter the worktree again with `EnterWorktree` and its path.
 - The file is the record of the review: never drop a finding from it.
-  Keep findings as `###` headings, adding each at the end of the file as it comes,
+  Keep findings as `###` headings in the `## Findings` section,
+  adding each at the end of the file as it comes,
   and never move one, so that nothing jumps while the user watches the file.
   Give each a `- Status:` field right after its heading:
   `Open`, `Disputed`, `Fixed`, `Accepted` for a finding whose own Fix asks to change nothing,
@@ -37,14 +38,13 @@ the file keeps every finding in place, per the "The file" section.
   A judgment call accepted as is counts as Declined all the same, per the `format-findings` skill,
   so that `/check-fixes` weighs its reason.
   As the status changes, change that field, the outcome fields that go with it,
-  and the status lines at the top.
+  and the status lines.
   The outcome fields are the `- Fix:` of a fixed finding, naming the change made,
   `- Accepted:`, `- Declined:`, `- Disputed:` and `- Progress:`.
-- Right under the header, give a plain line per status that has findings, with their numbers,
+- In the `## Status` section, give a plain line per status that has findings, with their numbers,
   such as `Open: A3`, in the order of the statuses above, each line's numbers in the file's order,
+  wrapped per the `reflow` skill,
   with an empty line between two statuses, since a long one wraps into the next.
-  Above them write "Nothing left." when no finding is Open, Disputed or Posted,
-  or "Nothing to post." when none is Open or Disputed but some are Posted.
 - A declined finding gets a `- Declined:` field with the reason, right after `- Path:`.
   A disputed one keeps that field, with a `- Disputed:` field answering the reason right after it.
   An accepted one gets an `- Accepted:` field right after `- Path:`,
@@ -69,7 +69,7 @@ the file keeps every finding in place, per the "The file" section.
   Put the command that checks out what was reviewed in the header,
   adding `git pull` when the local branch is behind its upstream.
   When the branch is checked out in another worktree, `cd` to that worktree instead.
-  For several repos, give each its own such line, all worded alike,
+  For several repos, give each its own such item, all worded alike,
   in the order the review's target names them.
 - Once the reviewed branch is merged into the default branch,
   point that command at the main worktree, since the branch's worktree is dropped after the merge.
@@ -80,7 +80,7 @@ the file keeps every finding in place, per the "The file" section.
   and rewrite the header when the user renames the session,
   and whenever the conversation that ran the review writes the file under a new session ID,
   as after the user leaves for the agents view, which `$CLAUDE_CODE_SESSION_ID` then gives.
-  Another conversation that updates the file leaves the resume line alone,
+  Another conversation that updates the file leaves the resume item alone,
   except per the "Reviewers" section.
 - Whenever you create the file, give the command to open it:
   the reviewed repo's checkout command from the header, followed by `&& vi <path>`,
@@ -130,13 +130,13 @@ keeps one file for the findings of all of them, with no letter in its name.
   Keep a bare number the reporter gave, as XIG3 for 3, unless another finding has it,
   and number the rest after the highest number with that label in the file.
 - A conversation that adds reviewers to a file another conversation started
-  points the resume line at itself, as on a rename.
+  points the resume item at itself, as on a rename.
 
 ## Paths
 
 - A location in the reviewed repo is `<repo-relative path>:<line>`.
   In a review of several repos,
-  it is the path of the file in the checkout that its repo's checkout line enters,
+  it is the path of the file in the checkout that its repo's checkout item enters,
   not in a reviewer's worktree,
   relative to the directory the open command enters when it is under that directory, else absolute.
 - Write a location in the file bare, with no backticks around it,
@@ -150,7 +150,16 @@ keeps one file for the findings of all of them, with no letter in its name.
 ```markdown
 # Review of `<what was reviewed>`
 
-Check out what was reviewed with `cd <absolute repo path> && <command>`.
+- Check out: `cd <absolute repo path> && <command>`
+- Resume `<session name>`: `cd <directory Claude started in> && claude -r <session ID>`
 
-Resume `<session name>`: `cd <directory Claude started in> && claude -r <session ID>`
+## Status
+
+Open: A3
+
+Fixed: A1, A2
+
+## Findings
+
+### A1. …
 ```
