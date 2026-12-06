@@ -3,7 +3,7 @@
 and every message, queued prompt, tool call, tool result and thinking after it, in order,
 long tool calls, results and thinking cut, with a mark of each cut,
 but for the messages and reports the session wrote and what it read of its own previous habitat,
-for a new review session to read as its previous habitat."""
+for a new reviewer to read as its previous habitat."""
 import json
 import re
 import sys

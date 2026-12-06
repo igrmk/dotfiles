@@ -14,13 +14,13 @@ the file keeps every finding in place, per the "The file" section.
 ## The file
 
 - Start the file only in the conversation where the user ran the review,
-  never in a review agent or its subagents, and never in a review session:
-  its fixing session keeps the file, per the "Review sessions" section.
+  never in an agent that a `/code-review` runs, or its subagents, and never in a reviewer:
+  its fixing session keeps the file, per the "Reviewers" section.
   In another conversation, update the file the user names instead of starting one.
 - Write it where the user says,
   by default in the reviewed repo's main worktree
   to `.claude/reviews/<feature-name>-<prefix>-<YYYY-MM-DD>-<seq>.review`.
-  Keep one file per conversation and letter, except per the "Review sessions" section.
+  Keep one file per conversation and letter, except per the "Reviewers" section.
   Leave out `-<prefix>` when no letter was given,
   and add `-<seq>`, numbered from 2, only when another conversation already used the name.
   For a review of several repos, the default place is the directory the session was started in,
@@ -81,7 +81,7 @@ the file keeps every finding in place, per the "The file" section.
   and whenever the conversation that ran the review writes the file under a new session ID,
   as after the user leaves for the agents view, which `$CLAUDE_CODE_SESSION_ID` then gives.
   Another conversation that updates the file leaves the resume line alone,
-  except per the "Review sessions" section.
+  except per the "Reviewers" section.
 - Whenever you create the file, give the command to open it:
   the reviewed repo's checkout command from the header, followed by `&& vi <path>`,
   the path relative to the directory that command enters when the file is under it, else absolute.
@@ -97,9 +97,9 @@ the file keeps every finding in place, per the "The file" section.
 - Wrap per the `reflow` skill.
 - Keep field labels plain, e.g. `- Fix:`, since vim shows bold markers as raw asterisks.
 
-## Review sessions
+## Reviewers
 
-The fixing session of review sessions, as the `autoreview` skill names them,
+The fixing session of reviewers, as the `autoreview` skill names them,
 keeps one file for the findings of all of them, with no letter in its name.
 
 - Keep the file read-only for the user, as this session rewrites it all the time:
@@ -107,11 +107,11 @@ keeps one file for the findings of all of them, with no letter in its name.
   and give the command to open it with `vi -c 'setlocal readonly'` in place of `vi`,
   which keeps that file read-only, and not the files opened from it.
 
-- Add each finding as it arrives, keeping the review session's wording,
+- Add each finding as it arrives, keeping the reviewer's wording,
   and give it the layout of the "The file" section where it lacks it:
   plain labels, its locations as the `path:line` of the "Paths" section,
   and wrapped per the "The file" section.
-  Replace it when the review session renders it again, such as with its Path's line moved,
+  Replace it when the reviewer renders it again, such as with its Path's line moved,
   or as partly fixed, with a `- Progress:` field,
   keeping the outcome fields this session gave it, and its status,
   unless the rendering finds it left, which makes it Open,
@@ -119,17 +119,17 @@ keeps one file for the findings of all of them, with no letter in its name.
   and merging the new rendering's `- Progress:` field into the one it has.
 - Change only its status, the outcome fields that go with it and its line numbers,
   per the "The file" section.
-- Add each finding the user reports from outside the review sessions,
+- Add each finding the user reports from outside the reviewers,
   such as a colleague's MR comment, as it comes,
   with who raised it and the label they gave it, if any, in its Details.
   Label each such reporter's findings with X and two uppercase letters from A to Z, as XIG1, XIG2,
-  so that no outside label takes a letter that a review session would number its findings with.
+  so that no outside label takes a letter that a reviewer would number its findings with.
   The two letters are the reporter's initials,
   or the first two letters of a single name, as XIG for Igor,
   or random ones when the reporter is unknown or another reporter in the file has that label.
   Keep a bare number the reporter gave, as XIG3 for 3, unless another finding has it,
   and number the rest after the highest number with that label in the file.
-- A conversation that adds review sessions to a file another conversation started
+- A conversation that adds reviewers to a file another conversation started
   points the resume line at itself, as on a rename.
 
 ## Paths
@@ -137,7 +137,7 @@ keeps one file for the findings of all of them, with no letter in its name.
 - A location in the reviewed repo is `<repo-relative path>:<line>`.
   In a review of several repos,
   it is the path of the file in the checkout that its repo's checkout line enters,
-  not in a review session's worktree,
+  not in a reviewer's worktree,
   relative to the directory the open command enters when it is under that directory, else absolute.
 - Write a location in the file bare, with no backticks around it,
   except in a comment to paste on an MR, per the `review-human` skill,

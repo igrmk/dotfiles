@@ -27,13 +27,13 @@ check that first and most closely, and still check the rest.
 - When the working tree is clean, the fixed state is HEAD:
   note its hash when you start and check that commit, since the working tree may change meanwhile.
   Read it with `git show` and `git diff`, and name it in the report.
-  Run the checks in place only in a review session's own worktree,
+  Run the checks in place only in an autoreview reviewer's own worktree,
   else in a temporary worktree at it, since another session may change the working tree meanwhile.
   In place, run the project's clean step first,
   since build output that earlier snapshots left can make a check pass,
   and run the checks in a temporary worktree instead when they leave such output with no clean step.
 - Never touch a working tree that another session may use, or move its HEAD,
-  but for the clean step and the checks in a review session's own worktree, as above.
+  but for the clean step and the checks in an autoreview reviewer's own worktree, as above.
   When the fixed state sits on another branch, work in the worktree that holds it,
   or in a temporary one created at it.
   Drop every temporary worktree once the check is done.

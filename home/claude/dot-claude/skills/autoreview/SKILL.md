@@ -1,30 +1,30 @@
 ---
 name: autoreview
 description: >-
-  Run a review in the background: start review sessions that review snapshots of the work
+  Run a review in the background: start reviewers that review snapshots of the work
   and hand their findings back here, fix them and send fix reports back,
   pause, resume or end the review, and limit its usage.
-  Use when the user runs /autoreview or asks for a review session,
-  and when findings arrive from a review session.
+  Use when the user runs /autoreview or asks for a reviewer,
+  and when findings arrive from a reviewer.
 argument-hint: "add [level] [model] [warm] [pause [5h|week] <N>] [autoresume [5h|week]] [target] | pause [[5h|week] <N|off>] | autoresume [5h|week] [off] | resume | end"
 ---
 
 # autoreview
 
 This session is the fixing session `<name>`, its name as `ListAgents` shows it.
-It starts review sessions, background subagents of its own, each described as `rw-<letter>`,
+It starts reviewers, background subagents of its own, each described as `rw-<letter>`,
 and gives them every task they do:
 it starts each with the Agent tool, sends it each later task with `SendMessage` to its agent ID,
-and gets each result as the report the review session hands back as its turn ends.
-In replies to the user, call a review session by its letter in uppercase, as its findings carry it,
+and gets each result as the report the reviewer hands back as its turn ends.
+In replies to the user, call a reviewer by its letter in uppercase, as its findings carry it,
 such as A for `rw-a`.
 
-Whenever a message to a review session needs an answer, ask it to answer in its report,
+Whenever a message to a reviewer needs an answer, ask it to answer in its report,
 and not to open that report with "Result for snapshot",
 which the `autoreview` plugin takes for the task's result.
-Don't guess why a review session does something: ask it, even when the user asks you why.
+Don't guess why a reviewer does something: ask it, even when the user asks you why.
 To withdraw a task, as when the user pauses the review,
-send each review session that has it a message whose first line is "Withdraw snapshot <commit>.",
+send each reviewer that has it a message whose first line is "Withdraw snapshot <commit>.",
 or for several repositories "Withdraw snapshots <commit>, <commit>.",
 naming every one of the task's,
 which the `autoreview` plugin reads,
@@ -36,35 +36,35 @@ take "Waiting for findings." out of the review file as when the last result arri
 While the user has the review paused, keep "Paused." in its place,
 and `"paused": "user"` in the state file, which the plugin shows,
 and send no task until the user resumes the review, which an `add` does first;
-then send every review session one task at a new snapshot:
+then send every reviewer one task at a new snapshot:
 its withdrawn task with what changed meanwhile added to its report,
 or for one that had none out, a report of what changed meanwhile, when anything did.
-A result for a withdrawn task that the review session finished before its withdrawal reached it
+A result for a withdrawn task that the reviewer finished before its withdrawal reached it
 counts as the task's, so that task goes out again only with what changed since.
-A withdrawn task whose run the review session stopped in the background,
+A withdrawn task whose run the reviewer stopped in the background,
 as a `/code-review` runs as `@code-review`, goes on where it stopped instead, at its own snapshot:
-send it again, telling the review session below its opening line
+send it again, telling the reviewer below its opening line
 to send that run a message to go on rather than starting it again,
 saying that the subagents it started stopped with it, so that it sends each of them one too,
 and send what changed meanwhile after it, as a report,
 per the "When the work changes otherwise" section.
 
-Each review session works in worktrees of its own, one per repository of the work,
+Each reviewer works in worktrees of its own, one per repository of the work,
 `<that repository's main worktree>/.claude/worktrees/rw-<letter>`,
-which this session makes, detached, before it starts the review session,
-and which the review session moves to the snapshot of each task.
+which this session makes, detached, before it starts the reviewer,
+and which the reviewer moves to the snapshot of each task.
 A repository of the work that shares its main worktree with one before it in the target,
 as another worktree of it, adds `-<folder>` to that path,
 `<folder>` being the name of its own folder.
 The worktrees stay from task to task,
 as moving one to the next snapshot rewrites only the files that changed and keeps what git ignores,
 such as installed dependencies and build caches.
-A review session that an earlier version of this skill started with the Agent tool's
+A reviewer that an earlier version of this skill started with the Agent tool's
 worktree isolation can run git, in the repository of its isolated worktree,
 `<main worktree>/.claude/worktrees/agent-<agent ID>`, only in that worktree,
 as the isolation refuses the others:
 keep that one as its worktree of that repository,
-give it worktrees in the work's other repositories as for any review session,
+give it worktrees in the work's other repositories as for any reviewer,
 and give it the rules with `-e .autoreview-keep` added to their `git clean`
 and a sentence that has it make the empty file `.autoreview-keep` in that worktree
 with `touch` before each task,
@@ -75,18 +75,18 @@ Never suggest ending the review, nor ask whether to end it, as only the user dec
 and keep sending rounds until then.
 Once the user ends the review, withdraw each task still out, as above,
 and once each has confirmed or handed back its result,
-remove each review session's worktrees,
+remove each reviewer's worktrees,
 with `git -C '<repository>' worktree remove --force --force '<its worktree>'`,
 and for one started with worktree isolation, its branch too,
 with `git -C '<repository>' branch -D 'worktree-agent-<agent ID>'`,
 as nothing else does,
 and take "Paused." out of the review file,
-and the review sessions and `paused` out of the state file,
+and the reviewers and `paused` out of the state file,
 so that neither the plugin nor a later `add` counts them as this session's.
-This session's review sessions are the ones its state file names,
+This session's reviewers are the ones its state file names,
 the ones from before a restart of this session included.
 
-Never stop a review session.
+Never stop a reviewer.
 Its run stops by itself as its turn ends.
 A run under way stops as this session's process ends,
 unless this session runs in the background, where it carries over to the next process.
@@ -94,13 +94,13 @@ A run that stopped shows in the resumed transcript as a note that it didn't fini
 and `SendMessage` to its agent ID starts it again with its whole context,
 even in a later run of this session, as its transcript keeps it.
 So once this session runs again, send a message to go on with its task
-to each review session with its task out whose run the transcript notes as not finished.
+to each reviewer with its task out whose run the transcript notes as not finished.
 
 ## Verbs
 
 The first argument names what to do, else it is `add`:
 
-- `add` starts a review session, with the arguments below, per the "Start a review session" section,
+- `add` starts a reviewer, with the arguments below, per the "Start a reviewer" section,
   resuming the review first when the user has it paused.
 - `pause` pauses the review, as above;
   `pause week <N>`, as `pause week 80`, pauses it once the plan's weekly usage reaches N percent,
@@ -157,7 +157,7 @@ Tell the arguments apart by their values:
 
 - a level, one of `low`, `medium`, `high`, `xhigh` and `max`, else `max`;
   for `ultra`, ask the user what to run instead,
-  as it is no effort a review session can run with
+  as it is no effort a reviewer can run with
   but a billed review in the cloud that `/code-review` alone starts,
   and only when the user asks for it;
 - a model that the Agent tool's `model` takes, `opus`, `sonnet`, `haiku` or `fable`, else `opus`,
@@ -165,8 +165,8 @@ Tell the arguments apart by their values:
   turn a model ID or a spoken name of one of those, such as `claude-opus-5-5` or `opus5.5`,
   into its alias, here `opus`,
   and tell the user so;
-- `warm`, which starts the review session warm, on the last report sent to the others,
-  instead of a `/code-review` of the whole target, as the "Start a review session" section says;
+- `warm`, which starts the reviewer warm, on the last report sent to the others,
+  instead of a `/code-review` of the whole target, as the "Start a reviewer" section says;
 - `pause <N>`, `pause week <N>` or `pause 5h <N>`, as `pause week 85`,
   which sets its limits as the `pause` verb does;
 - `autoresume`, `autoresume 5h` or `autoresume week`,
@@ -182,7 +182,7 @@ Tell the arguments apart by their values:
   Keep the target in the state file's `target`, per repository, as ranges of the work's own commits,
   each leaving out its start: for a history a, b, c, d whose work is b and d,
   `{"<repository path>": ["a..b", "c..d"]}`.
-  A later review session reviews the state file's `target`, so that a push meanwhile narrows none.
+  A later reviewer reviews the state file's `target`, so that a push meanwhile narrows none.
   The target holds every commit of the work, in every repository that the work needs or ships with,
   the parts the latest work leaves unchanged included,
   but for the commits that the "Commits that are no part of the work" section keeps out.
@@ -191,14 +191,14 @@ Tell the arguments apart by their values:
 ## Snapshot
 
 The user and this session keep working in the working tree,
-so hand a review session the work as a commit that stays put while the tree changes.
+so hand a reviewer the work as a commit that stays put while the tree changes.
 Take the snapshot when handing work over, between edits,
 by running the `snapshot` script beside this skill in the working tree:
 it prints the snapshot commit.
 That is HEAD when nothing changed.
 Otherwise it commits the working tree, untracked files included, through a copy of the index,
 leaving the index and the working tree untouched.
-Either way it holds the review files and the review sessions' worktrees only as HEAD does,
+Either way it holds the review files and the reviewers' worktrees only as HEAD does,
 whatever git ignores.
 
 The `autoreview` plugin runs the same script, so that the two build the same trees,
@@ -209,31 +209,31 @@ as a line `<absolute path of the worktree it was taken in>: <commit>` per reposi
 in the order of the snapshots, which the plugin reads to tell where the work is,
 unless `nothingNewAt` names another checkout.
 
-## Start a review session
+## Start a reviewer
 
 Each `/autoreview add` starts a new one, even while others run.
 A session that entered a worktree with `EnterWorktree` cannot write to the main worktree,
 where the review file and the state file are,
 so after the snapshot, leave yours with `ExitWorktree`, keeping it,
-and enter it again with `EnterWorktree` and its path once the state file has the review session.
-Take a snapshot and pick the review session's letter: the next one that no review session
+and enter it again with `EnterWorktree` and its path once the state file has the reviewer.
+Take a snapshot and pick the reviewer's letter: the next one that no reviewer
 of the state file, no finding heading of the review file
 and no worktree of `git worktree list` in any repository of the work
 carries, with or without a `-<folder>`,
-as other sessions' review sessions in those repositories name their worktrees alike;
+as other sessions' reviewers in those repositories name their worktrees alike;
 when the letters up to `z` are all taken, ask the user instead.
 Make its worktree at the snapshot in each repository of the work,
 with `git worktree add --detach '<its worktree>' '<commit>'`,
 then start it with the Agent tool:
 
 - `description`: `rw-<letter>`, by which the `autoreview` plugin knows it;
-- `subagent_type`: `autoreview:reviewer`, the `autoreview` plugin's agent type for a review session,
+- `subagent_type`: `autoreview:reviewer`, the `autoreview` plugin's agent type for a reviewer,
   or `general-purpose` while the Agent tool lists no `autoreview:reviewer`,
   as in a session that loaded the plugin before it had the type,
   until the user runs `/reload-plugins`, per the "Autoreview Cockpit" section.
   `autoreview:reviewer` stays in the background, so that a review never holds this session up,
   and its prompt cache lasts an hour,
-  as a review session waits between tasks longer than the five minutes of other subagents' cache,
+  as a reviewer waits between tasks longer than the five minutes of other subagents' cache,
   which would have it write its whole context again after each wait.
   While the Claude subscription uses usage credits, the cache lasts five minutes.
   `general-purpose` keeps the five-minute cache
@@ -253,7 +253,7 @@ per the "Snapshot" section.
 Its `<target>` is the state file's `target`, each open range ending at the snapshot,
 as `the ranges a..b and c..<commit> in <its worktree of the repository>,
 reading every file there by its absolute path`.
-With `warm`, the task is instead the last report sent to the other review sessions, as they got it,
+With `warm`, the task is instead the last report sent to the other reviewers, as they got it,
 opening with the snapshots just taken, every repository's,
 and naming the snapshots that the report's changes start from, as "Compare <commit> with <commit>.",
 which the new one has no earlier task to know,
@@ -269,12 +269,12 @@ and its permission prompts show in this session, where the user answers them.
 Give it the rules again in every later task, below the task's opening line,
 as a subagent's context compacts by itself and may lose them.
 In the rules, `<number>` is one past the highest number of its letter's findings in the review file
-and, for an adopted review session, of the findings the old session raised, else 1.
+and, for an adopted reviewer, of the findings the old session raised, else 1.
 
 The rules:
 
 ```
-This is a review session for the fixing session <name>, which gives you every task.
+This is a reviewer for the fixing session <name>, which gives you every task.
 Keep these rules for every task it gives you.
 Your letter is <letter>:
 number your findings with it, from <letter><number> on, and past every number you have used.
@@ -335,13 +335,13 @@ or for a task of several repositories "Result for snapshots <commit>, <commit>."
 and open no other report so.
 Load the review-file skill and write each finding in the layout it gives a finding in its file,
 with its heading, as ### A12. <summary> (<category>), and its fields.
-Report every finding without checking whether another review session has raised it,
+Report every finding without checking whether another reviewer has raised it,
 as the fixing session spots such duplicates and picks the better fix.
 When a message asks you something rather than giving a task, answer it as your report,
 and ask nothing in a report: the fixing session asks the user every question.
 ```
 
-Then add the review session to the state file's `reviewers`, below,
+Then add the reviewer to the state file's `reviewers`, below,
 with its name, its agent ID, which the Agent tool's result gives,
 its worktrees, by repository,
 when it started, the time of the launch, in local time, which the `autoreview` plugin shows,
@@ -371,14 +371,14 @@ and write it in the same step as each line of the review file it mirrors:
 `sessions` holds this session's ID, `$CLAUDE_CODE_SESSION_ID`,
 after those of the sessions this conversation ran as before:
 the plugin takes the review for this session's while `sessions` lists its ID
-and `reviewers` holds a review session,
+and `reviewers` holds a reviewer,
 once this session names the review file or the state file in a write, a message or a command,
 or once the plugin finds the state file in the review folder of the session's repository.
 Once this conversation goes on under a new session ID, add that ID at the end of `sessions`
 before doing anything else, as the plugin knows the review under that ID only once it is there.
-`reviewers` holds each review session, as the "Start a review session" section gives it,
-and for an adopted review session its figures from before,
-per the "Adopted review sessions" section,
+`reviewers` holds each reviewer, as the "Start a reviewer" section gives it,
+and for an adopted reviewer its figures from before,
+per the "Adopted reviewers" section,
 `paused` is `"user"` while the file says "Paused.", `"five-hour"`
 while it says "Paused at the 5-hour limit.", `"weekly"` while it says "Paused at the weekly limit.",
 and is left out otherwise,
@@ -386,21 +386,21 @@ and is left out otherwise,
 `autoresume` holds `true` for each window the user has it on for, leaving out the rest,
 `nothingNewAt` the commits of the line "Nothing new to review at", while there is one,
 one for each of the task's snapshots, in their order, each with the checkout the work is in now,
-and `target` what the review sessions review, per repository by its path,
+and `target` what the reviewers review, per repository by its path,
 as ranges of the work's own commits: `<start>..<end>`,
 and the last left open as `<start>..` while this session adds commits there,
 taking each of them in.
 Keep it current as tasks change the target, per the "Commits that are no part of the work" section,
 and when a rebase or a squash gives the work's commits new hashes, rewrite its ranges to them.
 `before`, where the state file has it, holds what this session did before the plugin counted it,
-in the shape of a review session's `before`, which the plugin adds to this session's row:
+in the shape of a reviewer's `before`, which the plugin adds to this session's row:
 its time, tokens and cost, with no rounds, as the rounds file keeps this session's reports.
 Name the state file in the review file's header,
 as "The `autoreview` plugin reads the review's state from `<path of the state file>`."
 The plugin keeps a file of its own beside them, `<name>.rounds.json`:
-the rounds of each review session, from the tasks, withdrawals and results that pass through
+the rounds of each reviewer, from the tasks, withdrawals and results that pass through
 this session,
-and the tokens, cost, model, context and activity of each review session and of this session,
+and the tokens, cost, model, context and activity of each reviewer and of this session,
 from the steps that pass through this session while it knows the review.
 It counts the rounds from the first task that passes through this session after the file is made,
 so a review begun before has none of its earlier rounds.
@@ -410,16 +410,16 @@ with "Waiting for findings." under the header,
 so that the user can open it right away and watch the findings come in.
 The line sits above the status lines, where "Nothing left." goes,
 and comes back whenever a task is sent.
-It stays until every review session with a task has handed back its result,
+It stays until every reviewer with a task has handed back its result,
 and then goes, or gives way to the line that the `review-file` skill puts there,
 "Nothing left." or "Nothing to post.", when it calls for one.
 
-## Adopted review sessions
+## Adopted reviewers
 
-A review session the user hands over, a session of its own run from elsewhere,
+A reviewer the user hands over, a session of its own run from elsewhere,
 such as one started by hand or under an earlier version of this skill,
 cannot become a subagent, as nothing starts a subagent from a session's context.
-Nor can one of this session's own review sessions that the user asks to replace,
+Nor can one of this session's own reviewers that the user asks to replace,
 as to give it a newer agent type or name, change into the new one.
 Adopt each by a transplant instead, which keeps nearly all it knows:
 
@@ -432,7 +432,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   after it, with long tool calls, results and thinking cut, each cut marked,
   but for the messages and reports the session wrote
   and, when it was itself adopted, what it read of its previous habitat.
-- Start a review session as the "Start a review session" section says,
+- Start a reviewer as the "Start a reviewer" section says,
   with the letter its findings carry when a new one could take it but for those findings,
   else the next one,
   keeping the old one's worktrees when the new one keeps its letter, rather than making them anew,
@@ -460,7 +460,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   as the plugin would count it in this session's row too;
   one that ran as a session of its own brings none, as nothing kept them for it.
   It holds the rest only when the new one's name is another,
-  as the rounds file keeps a review session's rounds by its name,
+  as the rounds file keeps a reviewer's rounds by its name,
   unless its key in the rounds file's `reviewers` is renamed to the new one's name.
   For one adopted before, add the rounds, time, tokens and cost of its own `before` too,
   whatever the name, as the rounds file holds them under none.
@@ -471,7 +471,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   taking its entry out of the state file's `reviewers` once the new one has its own.
   Once the new one has handed back its first result,
   remove the worktree the old one ran in with `git worktree remove '<its worktree>'`
-  when that worktree was kept for it alone, as a review session's is, and not the user's,
+  when that worktree was kept for it alone, as a reviewer's is, and not the user's,
   and the new one does not keep it,
   and ask the user when git refuses, as for a worktree with changes.
   For an isolated one, delete its `.autoreview-keep` first,
@@ -481,34 +481,34 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
 
 ## When findings arrive
 
-- Add them to the review file, one for all review sessions, per the `review-file` skill.
+- Add them to the review file, one for all reviewers, per the `review-file` skill.
 - Fix the findings of each result as it arrives, in the working tree,
-  rather than wait for the slowest review session,
+  rather than wait for the slowest reviewer,
   and where a later result brings a better fix for a finding, make that one instead.
-  Take the snapshot and send the fix report only once every review session with a task
-  has handed back its result, so that each round costs each review session one check,
-  as the review sessions read only snapshots.
+  Take the snapshot and send the fix report only once every reviewer with a task
+  has handed back its result, so that each round costs each reviewer one check,
+  as the reviewers read only snapshots.
   A report with no result line that says a worktree of its is gone:
   make it again where it was, at the task's snapshot,
   with `git -C '<repository>' worktree add --force --force --detach '<its worktree>' '<commit>'`,
   as git keeps a deleted worktree registered, and may keep it locked,
-  and send the review session its task again, which keeps its context and its figures.
+  and send the reviewer its task again, which keeps its context and its figures.
   One that says moving its worktree was refused:
   count the refused command as an action auto mode refused, per the next step,
-  as a review session runs in this session's permission mode and rules,
+  as a reviewer runs in this session's permission mode and rules,
   and send the task again once the user has decided.
-  Any other report that opens with no result line, as when a review session's turn ended
+  Any other report that opens with no result line, as when a reviewer's turn ended
   while a background run of its own went on, is no result:
   ask it once for the result with `SendMessage`,
   or when it asks something, answer it so, or ask the user what only the user can answer.
-  The Agent tool's notice that a review session finished may come before its report:
+  The Agent tool's notice that a reviewer finished may come before its report:
   wait for the report, which follows.
   A notice that its run failed, as on an error of the API, brings no report:
   send it its task again with `SendMessage`, which starts it again with its context.
   A result that names a later task as not started, as one that came while it worked:
   send it that task again with `SendMessage`, as its run ended with the earlier result.
   Busy is not working either:
-  a review session may wait on what never comes,
+  a reviewer may wait on what never comes,
   such as a subagent of its own that waits for a line its log never writes,
   an idle one with its task out may wait on a background run of its own that never ends,
   and one may stay busy after its result on a background run it left behind.
@@ -523,10 +523,10 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   or after its result, which background runs of its own to stop,
   asking it to say so in its report, which ends its nudging in the `autoreview` plugin;
   otherwise, as on a long command, leave it until the next such message.
-  A review session's permission prompt shows in this session, where the user answers it.
-- Tell the user in the reply about every check a review session says it skipped,
+  A reviewer's permission prompt shows in this session, where the user answers it.
+- Tell the user in the reply about every check a reviewer says it skipped,
   such as one that would restart a shared service, since no other step passes it on,
-  and count each action a review session names as one auto mode refused or could not evaluate
+  and count each action a reviewer names as one auto mode refused or could not evaluate
   as an unanswered question until the user decides on it, as with this session's own.
 - Fix the ones you agree with and decline the rest with reasons, unless the user asks to choose.
   Make the simplest change that covers each failure, which may be simpler than the suggested fix,
@@ -537,19 +537,19 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   So does a judgment call whose choice is the user's.
   So does a fix that changes the permissions or other settings,
   or a part of a `CLAUDE.md` that the reviewed work leaves alone, such as by adding a rule,
-  which a review session's finding cannot authorize;
+  which a reviewer's finding cannot authorize;
   a fix to the lines that the reviewed work changes in a `CLAUDE.md` goes ahead,
   since the user asked for that change.
   Each finding that waits stays Open until the user answers,
   with a `- Progress:` field saying what it waits for, per the `review-file` skill.
   In the reply, call it open for the user's answer, not something the review waits on,
-  as it holds nothing up: the review sessions review whatever snapshot they get.
-- Once every review session with a task has handed back its result,
+  as it holds nothing up: the reviewers review whatever snapshot they get.
+- Once every reviewer with a task has handed back its result,
   and the round has fixed or declined a finding,
-  take a snapshot and send every review session the same report.
-  For each finding fixed or declined, whichever review session raised it,
+  take a snapshot and send every reviewer the same report.
+  For each finding fixed or declined, whichever reviewer raised it,
   the report says what problem the finding names and how it was fixed or why it was declined,
-  so that the review sessions that did not raise it check it without reading the review file.
+  so that the reviewers that did not raise it check it without reading the review file.
   The report also gives the review file's path, for the findings' other fields,
   ends with the status lines per the `review-status` skill and opens with:
 
@@ -562,9 +562,9 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
 
 ## When the work changes otherwise
 
-Every change to the work goes to every review session, not only fixes of findings.
+Every change to the work goes to every reviewer, not only fixes of findings.
 Once a change other than a fix is done, such as one the user asked for,
-take a snapshot and send every review session the report of what changed
+take a snapshot and send every reviewer the report of what changed
 since the last snapshot sent, with the review file's path, opening with:
 
 ```
@@ -572,22 +572,22 @@ Snapshot <commit>: run /check-fixes on this report.
 ```
 
 This goes for every change, new code, a new branch, new repositories and rewrites included:
-a review session gets `/code-review` only as it starts, unless warm,
+a reviewer gets `/code-review` only as it starts, unless warm,
 and at any other time only once the user has given permission for that `/code-review`,
-as each costs a whole review per review session:
+as each costs a whole review per reviewer:
 ask the user first, and send a request to check, look for or focus on something
 as a `/check-fixes` task, which is no such permission.
-Send it to a review session with a task out once that task's result is back,
+Send it to a reviewer with a task out once that task's result is back,
 rather than withdrawing that task to widen it or sending it at once,
 as a message to a subagent at work reaches the run under way,
 which ends with that task's result and leaves the new task undone.
 While the results of a round still come, and its fixes sit in the working tree,
 hold the report and send it with the round's fix report instead, as one snapshot holds both,
-so that no review session checks those fixes twice.
+so that no reviewer checks those fixes twice.
 
 When nothing that changed since the last snapshot sent has to do with the work,
 as when the only change is another session's commit to other files,
-send it to no review session, as there is nothing in it to review,
+send it to no reviewer, as there is nothing in it to review,
 unless the user asked to check it, per the "Commits that are no part of the work" section.
 Take a snapshot instead and put it in the review file's header,
 as "Nothing new to review at `<commit>`.",
@@ -601,7 +601,7 @@ so that the `autoreview` plugin shows the work there, as not changed since.
 Write them so too when the work moves to another checkout with nothing new to review,
 as at such a merge or a `git worktree move`.
 Take the line out once a task goes out,
-naming in it the commits that went to no review session as no part of the work,
+naming in it the commits that went to no reviewer as no part of the work,
 per the "Commits that are no part of the work" section.
 Once a commit, such as another session's, has moved the work past the last snapshot sent,
 or past the one that line names, and five minutes have passed with no task out,
@@ -619,7 +619,7 @@ Commits that are no part of the work land among the work's:
 - this session's commits for another matter, such as a rule the user asks for;
 - the default branch's commits that the work takes in, by a rebase onto it or a merge.
 
-Keep them out of the state file's `target`, so that no review session reviews them:
+Keep them out of the state file's `target`, so that no reviewer reviews them:
 once such commits land on top of the work,
 close the open range at the work's last commit before them,
 and open the next one at the newest of them, as `<that commit>..`,
@@ -627,21 +627,21 @@ moving its start on to each later one that lands before the work's next commit.
 Leave them out of the reports too, which tell the work's changes alone,
 or name them there as no part of the work when a diff between snapshots holds them.
 When the user asks to check them, such as pulled updates,
-the review sessions check, as a change,
+the reviewers check, as a change,
 those that have to do with the work, such as by touching its files,
 and the rest only when the user asks for those as well:
-take a snapshot and send every review session a report asking to check those updates,
+take a snapshot and send every reviewer a report asking to check those updates,
 not naming them as no part of the work, which `/check-fixes` leaves out,
 per the "When the work changes otherwise" section.
 
 ## Several repositories
 
-When the work spans several repositories, keep one review file and one set of review sessions,
+When the work spans several repositories, keep one review file and one set of reviewers,
 and treat every repository alike.
 Count each worktree of the work as a repository of its own,
 as when the work is split into branches of one repository, each in a worktree,
 such as one to deploy now and one to clean up later,
-since every review session reviews all of this session's work.
+since every reviewer reviews all of this session's work.
 Leave out a repository whose snapshot holds nothing past where its range would start,
 as a worktree with no commits of the work yet,
 from the target, the snapshots and the checkout lines until it holds something.
@@ -660,7 +660,7 @@ Take the repositories in the order the target names them:
   by which the plugin tells the worktree of each snapshot,
   as the worktrees of a repository hold each other's commits.
 - Give `/code-review` one target that names every repository's ranges alike,
-  each in the review session's worktree of it,
+  each in the reviewer's worktree of it,
   as `the ranges a..b and c..<commit> in <its worktree> and the ranges ...,
   reading every file there by its absolute path`:
   one review of them all finds what it would in each,
@@ -669,12 +669,12 @@ Take the repositories in the order the target names them:
 A session with several review files, as from before a split of the work counted as one review,
 merges them into the first:
 move the others' findings and checkout lines into it,
-and their state files' review sessions and `target` ranges into its state file,
+and their state files' reviewers and `target` ranges into its state file,
 taking them out of the others, so that the plugin finds the first alone.
 
 ## End of every reply
 
-Once every review session with a task has handed back its result and nothing is left,
+Once every reviewer with a task has handed back its result and nothing is left,
 repeat in that reply each question the user asked since the last such reply,
 or since the review began, with its answer, as the replies on results in between bury them.
 
@@ -692,12 +692,12 @@ and before the `Unanswered questions` line when there is one:
 ## Autoreview Cockpit
 
 The `autoreview` plugin in this skill's folder, the folder of a Claude Code plugin as well,
-shows the plan's usage, the review sessions and this session in a pane, the Autoreview Cockpit:
+shows the plan's usage, the reviewers and this session in a pane, the Autoreview Cockpit:
 the usage as this session's responses report it,
 and as the plugin fetches it for the whole account about once a minute, whichever is newer,
 so that it follows what other sessions spend while this one is idle;
-the review sessions' and this session's states and since when, rounds, tokens and context windows,
-how long each review session's round under way has run, a paused one included, else its last,
+the reviewers' and this session's states and since when, rounds, tokens and context windows,
+how long each reviewer's round under way has run, a paused one included, else its last,
 and the one before it,
 and how many subagents work for each, for this session those outside the reviewers' trees,
 with the total under them,
@@ -706,19 +706,19 @@ how many of the review file's findings have each status, by the letter or label 
 and each repository's snapshot in the newest task, and whether the work has changed since.
 It shows this session as fixing once a result of a round found something,
 from the first such result, while the round's results come and after them during its turns,
-until the next round starts, a review session is launched with no task out, or the review pauses;
+until the next round starts, a reviewer is launched with no task out, or the review pauses;
 and as listening otherwise, for results and messages.
-Where the review sessions' rows give their round times, its row gives its fixings:
+Where the reviewers' rows give their round times, its row gives its fixings:
 the fixing under way so far, else the last, and the one before it,
 each less the time between its turns with no task out.
-It counts each review session's tokens, cost, model, context and activity
+It counts each reviewer's tokens, cost, model, context and activity
 from the steps of its subagent and of the subagents it started, which this session sees,
 and this session's own from its other steps, all from when it knows the review on,
 and keeps them in the review's rounds file.
 `/autoreview-dollars` shows costs in the pane in place of tokens:
-each round's, each review session's, and this session's since the review began.
+each round's, each reviewer's, and this session's since the review began.
 `/autoreview-tokens` shows tokens as input and output again.
-A review session shows as nudging,
+A reviewer shows as nudging,
 while busy, or idle with its task out, unless the review is paused,
 from when this session first sent it a message to go on until its next report,
 or a task or a withdrawal goes to it.
@@ -728,4 +728,4 @@ Claude Code loads the plugin as a session starts and on `/reload-plugins`, which
 so a session started before the plugin was installed, or before it had its agent type,
 shows no pane, or lacks the type, until the user runs `/reload-plugins` or restarts the session:
 ask the user for `/reload-plugins` when the user asks for the pane in such a session,
-and when a review session is started as `general-purpose` for want of the type.
+and when a reviewer is started as `general-purpose` for want of the type.

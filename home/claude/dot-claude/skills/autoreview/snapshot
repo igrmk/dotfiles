@@ -11,7 +11,7 @@
 set -eu
 
 # The folders a snapshot leaves out, whatever git ignores, keeping what HEAD holds there:
-# the review files and the review sessions' worktrees
+# the review files and the reviewers' worktrees
 excluded='.claude/reviews .claude/worktrees'
 
 # HEAD's tree, or the empty tree before the first commit

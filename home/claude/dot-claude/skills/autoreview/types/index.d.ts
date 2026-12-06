@@ -1,4 +1,4 @@
-// A review session of this session, a background subagent of its,
+// A reviewer of this session, a background subagent of its,
 // as the autoreview skill names it: `rw-<letter>`
 export type Reviewer = {
   // Its letter, such as `A`, as its findings carry it, or its whole name when it is named otherwise
@@ -79,9 +79,9 @@ export type Context = { tokens: number; percent?: number }
 // the model and the effort it last ran with,
 // when the review began, in milliseconds since the epoch,
 // how long its turns took since then, in milliseconds,
-// the tokens that no review session's tree used since then, its own and its other subagents',
+// the tokens that no reviewer's tree used since then, its own and its other subagents',
 // with their cost, how full its context window is,
-// and how many of its subagents work now, outside the review sessions' trees
+// and how many of its subagents work now, outside the reviewers' trees
 export type Developer = {
   model?: string
   effort?: string
@@ -152,7 +152,7 @@ export type Board = {
   snapshots: Snapshot[]
   // How many of the review file's findings have each status,
   // by its name in lowercase, such as fixed,
-  // and by the letter they carry, or the label of findings from outside the review sessions, as XIG,
+  // and by the letter they carry, or the label of findings from outside the reviewers, as XIG,
   // and under unknown, those with no status line right under their heading
   // or with a status that the review-file skill lacks
   statuses?: Record<string, Record<string, number>>
@@ -182,18 +182,18 @@ declare module 'claude-code' {
       // so that it stays closed until `/autoreview-cockpit`
       closed: Shaped<boolean>
       // The path of this session's review file, whose state file lists this session's ID
-      // and review sessions,
+      // and reviewers,
       // as a write, a message, a launch or a command of its own named it or its state file,
       // as the store recalled it after a restart, or as found in the repository's review folder;
-      // empty until then, and again once the state file lacks this session or every review session,
+      // empty until then, and again once the state file lacks this session or every reviewer,
       // or the review file or the state file is gone
       review: Shaped<string>
       // Whether the Cockpit shows tokens as input and output, or costs in their place
       unit: Shaped<'tokens' | 'dollars'>
-      // For each review session told of as quiet, by name: when its tree last did anything then,
+      // For each reviewer told of as quiet, by name: when its tree last did anything then,
       // which marks its quiet stretch, and how long quiet it is to be before the next notice
       quietTold: Shaped<Record<string, { activeAt: number; due: number }>>
-      // When this session first nudged each review session, by name,
+      // When this session first nudged each reviewer, by name,
       // in milliseconds since the epoch, with a message that opens "Go on.",
       // until its turn ends with a report, or a task or a withdrawal goes to it,
       // so that its row shows it nudging since then,
