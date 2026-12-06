@@ -5,17 +5,18 @@ import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } fro
 
 const PANE = 'autoreview'
 const TITLE = 'Autoreview Cockpit'
-// The width the pane opens at, as a dock may be as narrow as 24 columns, which would wrap its rows:
-// 2 columns past its longest row, 73 columns, a row of the sessions table,
-// with its label column's header of 4,
-// as a row of the rounds table is 72 columns at most
-// and a row of the snapshots table is cut to fit
-const COLUMNS = 75
+// The width the pane asks for, as a dock may be as narrow as 24 columns, which would wrap its rows,
+// though a dock gets at most 45% of the terminal's columns, and a width the user gave it wins:
+// its longest row, 73 columns, a row of the rounds table, with its label column's header of 5,
+// as a row of the agents table is 68 columns at most, with its label column's header of 5,
+// and a row of the snapshots table is cut to the width the pane got,
+// but for a row of the findings table, of 75 columns with every status, and 84 with unknown too
+const COLUMNS = 73
 
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'autoreview', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-42',
+  shape: 'board-46',
 })
 const closed = atom({ plugin: 'autoreview', key: 'closed' } as const, false, { shape: 'closed-1' })
 const usage = atom({ plugin: 'autoreview', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
@@ -80,8 +81,12 @@ const RESULT_HEADING = /^#{2,3} (([A-Z]+)(\d+))[.:] /gm
 // which its Agent call gives as its description
 const NAME = /^rw-[a-z]$/
 
-// The review file's findings, by the letter of their numbers, which is their review session's
-const HEADING = /^### ([A-Z])\d+\./gm
+// A finding of the review file with its status,
+// which the review-file skill puts right under its heading, and none when that line is not there,
+// by its letter, or by its label when it comes from outside the review sessions, as XIG for XIG1
+const STATUS = /^### ([A-Z]+)\d+\.[^\n]*(?:\n- Status: ([^\n]+))?/gm
+// The statuses in the order of the review file's status lines, per the review-file skill
+const STATUSES = ['open', 'disputed', 'fixed', 'dropped', 'accepted', 'declined', 'posted']
 
 // A path to a review file or its state file, `<review>.review` or `<review>.state.json`,
 // as a write, a message, a launch or a command names it: the review's path without the extension
@@ -1711,7 +1716,7 @@ export const register: Register = on => {
 
     // What this session's review tells, read again whenever its state file or review file changes:
     // the review file's path, the review sessions, as the state file gives them,
-    // the count of the review file's findings by letter,
+    // the count of the review file's findings by status and letter or label,
     // whether the review is paused, and at which window's limit,
     // the shares of the weekly and 5-hour usage at which it pauses,
     // for which windows such a pause lifts by itself,
@@ -1726,7 +1731,7 @@ export const register: Register = on => {
         model?: string
         before?: Before
       }[]
-      findings: Record<string, number>
+      statuses: Record<string, Record<string, number>>
       isPaused: boolean
       // The window at whose limit the review is paused, as `five_hour`, while it is
       pausedWindow?: string
@@ -1743,6 +1748,9 @@ export const register: Register = on => {
     // and the pane's error once it stayed so, as the fixing session may have left it broken
     let badState: { stamp: string; since: number } | undefined
     let stateError: { text: string; since: number } | undefined
+    // Since when the review file has not read, and the pane's error once it stayed so
+    let badRead: number | undefined
+    let readError: { text: string; since: number } | undefined
     // This session's review, as this session last named it,
     // while its state file lists this session's ID and review sessions,
     // as the end of a review or a merge into another file takes the review sessions out
@@ -1786,16 +1794,38 @@ export const register: Register = on => {
         await update($, review, () => '')
         return undefined
       }
-      const text = await $.fs.read(path).catch(() => '')
-      const findings: Record<string, number> = {}
-      for (const [, letter = ''] of text.matchAll(HEADING)) findings[letter] = (findings[letter] ?? 0) + 1
+      // A review file that does not read keeps the counts read before, else none,
+      // while the rest comes from the state file just read,
+      // with no stamp kept, so that the next poll reads it again.
+      // Once it stays so for as long as the slowest poll's wait, the pane says so,
+      // as for a state file that does not parse, until a read works.
+      const text = await $.fs.read(path).catch(() => undefined)
+      if (text === undefined) {
+        const now = await $.clock.now()
+        badRead ??= now
+        if (now - badRead >= IDLE_POLL_MS) readError ??= { text: `${path} does not read`, since: badRead }
+      } else {
+        badRead = undefined
+        readError = undefined
+      }
+      const statuses: Record<string, Record<string, number>> =
+        text === undefined && parsed?.file.path === path ? parsed.file.statuses : {}
+      // A finding with no status line right under its heading,
+      // or with a status that the review-file skill lacks, counts as unknown,
+      // so that each row's count holds every finding of its letter or label,
+      // and a row keeps within the pane.
+      for (const [, letter = '', status] of text?.matchAll(STATUS) ?? []) {
+        const name = status?.trim().toLowerCase() ?? ''
+        const counts = (statuses[STATUSES.includes(name) ? name : 'unknown'] ??= {})
+        counts[letter] = (counts[letter] ?? 0) + 1
+      }
       const file: Parsed = {
         path,
         reviewSessions: (state.reviewers ?? []).map(({ started, ...one }) => {
           const startedAt = Date.parse((started ?? '').replace(' ', 'T'))
           return { ...one, ...(Number.isFinite(startedAt) && { startedAt }) }
         }),
-        findings,
+        statuses,
         isPaused: state.paused !== undefined,
         ...(state.paused === 'five-hour' && { pausedWindow: 'five_hour' }),
         ...(state.paused === 'weekly' && { pausedWindow: 'seven_day' }),
@@ -1805,7 +1835,7 @@ export const register: Register = on => {
         nothingNewAt: state.nothingNewAt ?? [],
         ...(state.before !== undefined && { before: state.before }),
       }
-      parsed = { stamp, file }
+      parsed = { stamp: text === undefined ? '' : stamp, file }
       return file
     }
     // Whether a snapshot taken now in a directory would hold another tree than a snapshot,
@@ -2312,7 +2342,6 @@ export const register: Register = on => {
                 status === 'idle' &&
                 !task &&
                 withdrawnAt !== undefined && { pausedAt: withdrawnAt }),
-              findings: file.findings[label.slice(-1).toUpperCase()] ?? 0,
               ...about,
               // As its entry in the state file gives it,
               // else its first task, as the rounds file holds it
@@ -2320,8 +2349,8 @@ export const register: Register = on => {
               ...(modelId !== undefined && { model: modelName(modelId) }),
               ...(effort !== undefined && { effort }),
               tokens: totals,
-              // Itself and the agents under it while it runs
-              agents: agent === undefined || status === 'idle' || status === 'failed' ? 0 : 1 + (working[agent] ?? 0),
+              // Its subagents that work now, whatever its state, unknown with no agent ID
+              ...(agent !== undefined && { subagents: working[agent] ?? 0 }),
               ...(round !== undefined && { roundTokens: round }),
               ...(own?.context !== undefined && { context: contextOf(own.context, own.model) }),
             }
@@ -2388,9 +2417,8 @@ export const register: Register = on => {
           ...(Number.isFinite(reviewStart) && { startedAt: reviewStart }),
           totalMs: (dev?.ms ?? 0) + (file.before?.ms ?? 0),
           tokens: devSpent,
-          // The agents that work as it now,
-          // itself and its subagents outside the review sessions' trees
-          agents: 1 + devWorking,
+          // Its subagents that work now, outside the review sessions' trees
+          subagents: devWorking,
           ...(all.reports !== undefined && { rounds: all.reports }),
           ...devRound,
           ...(all.lastFixMs !== undefined && { lastFixMs: all.lastFixMs }),
@@ -2465,17 +2493,19 @@ export const register: Register = on => {
           }),
         )
         // Writing the rows drops an error that an earlier poll noted,
-        // but a state file's that stays.
-        const { isPaused, weekLimit, fiveHourLimit, autoresume } = file
+        // but a state file's or a review file's that stays.
+        const { isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume, statuses } = file
         const rowsNow = {
           reviewers,
           developer,
           snapshots,
+          statuses,
           isPaused,
+          ...(pausedWindow !== undefined && { pausedWindow }),
           weekLimit,
           fiveHourLimit,
           autoresume,
-          ...(stateError !== undefined && { error: stateError }),
+          ...((stateError ?? readError) !== undefined && { error: stateError ?? readError }),
         }
         if (JSON.stringify(rowsNow) !== JSON.stringify(last)) await update($, board, () => rowsNow)
 
@@ -2708,31 +2738,40 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
-    const { reviewers, developer, snapshots, error, isPaused, weekLimit, fiveHourLimit, autoresume } =
+    const { reviewers, developer, snapshots, statuses, error, isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume } =
       await read($, board)
     const nudges = await read($, nudged)
     const nudgedAt = (one: Reviewer | undefined) => nudgedAtOf(one, nudges, isPaused)
     // The plan's usage, a row per window that has a reading or a limit:
-    // the share used, 0% once the window has reset since the reading, until a new one;
+    // the share used, rounded down,
+    // so that it reads as the pause share only once the plugin finds it so,
+    // 0% once the window has reset since the reading, until a new one;
     // when it next resets, empty once it has reset; the share at which the review pauses;
     // and whether that pause lifts by itself as the window starts anew, which autoresume says.
     // A window with a limit but no reading shows only that share
     // and whether its pause lifts by itself.
+    // A row is bold and yellow while the review is paused
+    // and its usage has reached that share, as the plugin tells it,
+    // or the state file names its window as the one whose start lifts the pause,
+    // and gray otherwise.
     const readings = (await read($, usage)).windows
     const limitOf: Record<string, number | undefined> = { five_hour: fiveHourLimit, seven_day: weekLimit }
     const resumesOf: Record<string, boolean | undefined> = {
       five_hour: autoresume?.fiveHour,
       seven_day: autoresume?.week,
     }
+    const reachedRows: boolean[] = []
     const usageRows = Object.keys(WINDOWS).flatMap(kind => {
       const one = readings.find(reading => reading.kind === kind)
       const limit = limitOf[kind]
       if (one === undefined && limit === undefined) return []
       const hasReset = one?.resetsAt !== undefined && one.resetsAt <= now
+      const isReached = limit !== undefined && one !== undefined && !hasReset && one.percentUsed >= limit
+      reachedRows.push(isPaused === true && (isReached || kind === pausedWindow))
       return [
         [
           WINDOWS[kind] ?? kind,
-          one === undefined ? '' : `${hasReset ? 0 : Math.round(one.percentUsed)}%`,
+          one === undefined ? '' : `${hasReset ? 0 : Math.floor(one.percentUsed)}%`,
           one?.resetsAt === undefined || hasReset ? '' : shortDateTime(one.resetsAt, now),
           limit === undefined ? '' : `${limit}%`,
           limit === undefined ? '' : resumesOf[kind] === true ? 'on' : 'off',
@@ -2742,7 +2781,7 @@ export const register: Register = on => {
     // The window, a share such as 100%, a time such as 11-19 03:03, a share such as 98%,
     // and on or off
     const usageLines = linesOf(
-      [['window', 'used', 'resets', 'pause at', 'autoresume'], ...usageRows],
+      [['WINDOW', 'used', 'resets', 'pause at', 'autoresume'], ...usageRows],
       [{ width: 5 }, { isNumber: true, width: 4 }, { width: 11 }, { isNumber: true, width: 4 }, { width: 10 }],
     )
     const hasUsage = usageRows.length > 0
@@ -2769,11 +2808,11 @@ export const register: Register = on => {
         ]
     // A line under a table's header, as wide as its widest row
     const ruleOf = (lines: string[]) => '─'.repeat(Math.max(0, ...lines.map(line => Array.from(line).length)))
-    // The sessions as two tables.
-    // The first gives each session as a whole, the developer, the fixing session, first,
+    // The agents as two tables.
+    // The first gives each agent as a whole, the developer, the fixing session, first,
     // with its review sessions drawn under it as a tree:
     // its model and effort, when it started,
-    // how many agents work as it now, itself and its subagents, the findings that carry its letter,
+    // how many of its subagents work now,
     // how long all its rounds took, each from when its clock started to its result,
     // so counting any time it spent stuck or idle with its task out,
     // the round under way so far included, and a round a withdrawal cut short,
@@ -2782,13 +2821,13 @@ export const register: Register = on => {
     // and how full its context window is,
     // and for the developer, the time its turns took since the review began,
     // and the tokens that no review session's tree used since then, or their cost.
-    // A review session's label in the sessions table,
+    // A review session's label in the agents table,
     // as a branch of a tree under DEV, which started it, when DEV has a row
     const labelOf = (one: Reviewer, i: number) =>
       developer === undefined ? one.label : `${i === reviewers.length - 1 ? '└' : '├'}╴${one.label}`
-    const sessionLines = linesOf(
+    const agentLines = linesOf(
       [
-        ['name', 'model', 'effort', 'started', 'ags', 'found', 'time', ...tokenHeads, 'ctx'],
+        ['AGENT', 'model', 'effort', 'started', 'sub', 'time', ...tokenHeads, 'ctx'],
         ...(developer === undefined
           ? []
           : [
@@ -2797,8 +2836,7 @@ export const register: Register = on => {
                 developer.model ?? '',
                 developer.effort ?? '',
                 developer.startedAt !== undefined ? shortDateTime(developer.startedAt, now) : '',
-                developer.agents !== undefined ? String(developer.agents) : '',
-                '',
+                developer.subagents !== undefined ? String(developer.subagents) : '',
                 developer.totalMs !== undefined ? elapsed(developer.totalMs) : '',
                 ...tokenCells(developer.tokens),
                 contextText(developer.context),
@@ -2809,45 +2847,43 @@ export const register: Register = on => {
           one.model ?? '',
           one.effort ?? '',
           one.startedAt !== undefined ? shortDateTime(one.startedAt, now) : '',
-          one.agents !== undefined ? String(one.agents) : '',
-          String(one.findings),
+          one.subagents !== undefined ? String(one.subagents) : '',
           one.totalMs !== undefined ? elapsed(one.totalMs) : '',
           ...tokenCells(one.tokens),
           contextText(one.context),
         ]),
-        // The totals of the whole review, under the sessions:
-        // the agents, the findings, the time and the tokens, input and output,
+        // The totals of the whole review, under the agents' rows, with no line between,
+        // as the totals are at full brightness and the rows gray:
+        // the subagents, the time and the tokens, input and output,
         // under `total` written across the four empty cells before them, as one cell
         [
           '',
           '',
           '',
           '',
-          String(reviewers.reduce((sum, one) => sum + (one.agents ?? 0), developer?.agents ?? 0)),
-          String(reviewers.reduce((sum, one) => sum + one.findings, 0)),
+          String(reviewers.reduce((sum, one) => sum + (one.subagents ?? 0), developer?.subagents ?? 0)),
           elapsed(reviewers.reduce((sum, one) => sum + (one.totalMs ?? 0), developer?.totalMs ?? 0)),
           ...tokenCells(total),
           '',
         ],
       ],
-      // The label, a model such as Sonnet 5.5, an effort such as medium,
-      // a start such as 11-19 03:03, a count of agents to 999, the findings to 99999,
+      // The label, a model such as Sonnet 5.10, as modelName takes a minor version of two digits,
+      // an effort such as medium, a start such as 11-19 03:03, a count of subagents to 999,
       // a duration such as 12m, token counts such as 1.2M,
       // and a share of the context window such as 34%, or its tokens
       [
         { width: 2 },
-        { width: 10 },
+        { width: 11 },
         { width: 6 },
         { width: 11 },
         { isNumber: true, width: 3 },
-        { isNumber: true, width: 5 },
         { isNumber: true, width: 4 },
         ...tokenColumns,
         { isNumber: true, width: 4 },
       ],
     )
-    // The second gives each its round under way, a paused one included, else its last:
-    // its number, the state it is in, when that state began,
+    // The second gives each, under ROUND, its round under way, a paused one included,
+    // else its last: its number, under #, the state it is in, when that state began,
     // how long the round ran so far, as a paused round may go on after a resume,
     // how long the round before it took, as prev,
     // how many new findings its last result gave, as found,
@@ -2864,7 +2900,7 @@ export const register: Register = on => {
     const atCell = (ms: number | undefined) => (ms === undefined ? '' : shortDateTime(ms, now))
     const roundLines = linesOf(
       [
-        ['name', '#', 'state', 'at', 'dur', 'prev', 'found', ...tokenHeads],
+        ['ROUND', '#', 'state', 'at', 'dur', 'prev', 'found', ...tokenHeads],
         ...(developer === undefined
           ? []
           : [
@@ -2948,7 +2984,7 @@ export const register: Register = on => {
     // the branch to the room left, and the repo too when the branch is down to 6 characters.
     // The room for the repo and the branch,
     // left by the gaps and the `snapshot` and `behind` columns
-    const room = COLUMNS - 2 - (2 + 2 + 8 + 2 + 6)
+    const room = e.props.bodyColumns - (2 + 2 + 8 + 2 + 6)
     const longest = Math.max(...snapshots.map(one => (one.repo ?? '').length))
     const repoWidth = Math.max(4, Math.min(longest, room - 6))
     const branchWidth = Math.max(6, room - repoWidth)
@@ -2959,7 +2995,7 @@ export const register: Register = on => {
     }
     const snapshotLines = linesOf(
       [
-        ['repo', 'branch', 'snapshot', 'behind'],
+        ['REPO', 'branch', 'snapshot', 'behind'],
         ...snapshots.map(one => [
           cut(one.repo ?? '', repoWidth),
           cut(one.isGone ? 'gone' : (one.branch ?? ''), branchWidth),
@@ -2977,6 +3013,44 @@ export const register: Register = on => {
       ],
       [{ width: 4 }, { width: 6 }, { width: 8 }, { width: 6 }],
     )
+    // The review file's findings by status: a row per letter that its findings carry,
+    // then per outside label, as the agents table has a row per review session,
+    // and a column per status that has findings, in the order of the file's status lines,
+    // then unknown, and all of them under found, with the totals under them.
+    const statusCounts = statuses ?? {}
+    const letters = [...new Set(Object.values(statusCounts).flatMap(counts => Object.keys(counts)))].sort(
+      (a, b) => Number(a.length > 1) - Number(b.length > 1) || a.localeCompare(b),
+    )
+    const statusNames = [...STATUSES, 'unknown'].filter(name => statusCounts[name] !== undefined)
+    const countOf = (letter: string, name: string) => statusCounts[name]?.[letter] ?? 0
+    const allOf = (letter: string) => statusNames.reduce((sum, name) => sum + countOf(letter, name), 0)
+    const totalOf = (name: string) => letters.reduce((sum, letter) => sum + countOf(letter, name), 0)
+    // A letter or a label such as XIG, under FINDINGS, a count as wide as its status's name,
+    // and counts to 99999 under found
+    const findingLines = linesOf(
+      [
+        ['FINDINGS', ...statusNames, 'found'],
+        ...letters.map(letter => [
+          letter,
+          ...statusNames.map(name => String(countOf(letter, name))),
+          String(allOf(letter)),
+        ]),
+        [
+          '',
+          ...statusNames.map(name => String(totalOf(name))),
+          String(letters.reduce((sum, letter) => sum + allOf(letter), 0)),
+        ],
+      ],
+      [
+        { width: 8 },
+        ...statusNames.map(name => ({ isNumber: true, width: Math.max(3, name.length) })),
+        { isNumber: true, width: 5 },
+      ],
+    )
+    const hasFindings = letters.length > 0
+    // A row is bold while any of its findings is Open or Disputed, and gray otherwise.
+    const isWaiting = (letter: string | undefined) =>
+      letter !== undefined && countOf(letter, 'open') + countOf(letter, 'disputed') > 0
     // A round's row is bold while busy or on its task,
     // yellow when nudging, red when failed, and gray otherwise.
     const styleOf = (one: Reviewer | undefined) => {
@@ -3002,29 +3076,28 @@ export const register: Register = on => {
       } as const
     }
     const hasRows = reviewers.length > 0
-    // At least one session's row, besides the header and the totals
-    const hasSessions = sessionLines.length > 2
+    // At least one agent's row, besides the header and the totals
+    const hasAgents = agentLines.length > 2
 
+    // The tables have no titles, to save rows: each one's first header, in capitals, names it.
     return (
       <Box flexDirection="column">
-        <Text bold>AUTOREVIEW COCKPIT</Text>
+        <Text bold>AUTOREVIEW COCKPIT{isPaused ? ' (PAUSED)' : ''}</Text>
         <Text> </Text>
         {hasUsage && <Text>{usageLines[0]}</Text>}
         {hasUsage && <Text dimColor>{ruleOf(usageLines)}</Text>}
-        {hasUsage && usageLines.slice(1).map(line => <Text dimColor>{line}</Text>)}
+        {hasUsage &&
+          usageLines.slice(1).map((line, i) => (
+            <Text bold={reachedRows[i]} dimColor={!reachedRows[i]} color={reachedRows[i] ? 'warning' : undefined}>
+              {line}
+            </Text>
+          ))}
         {hasUsage && <Text> </Text>}
-        {hasUsage && <Text> </Text>}
-        <Text>DEV AND REVIEWERS{isPaused ? ' (PAUSED)' : ''}</Text>
-        <Text> </Text>
-        {!hasSessions && <Text dimColor>none</Text>}
-        {hasSessions && <Text>{sessionLines[0]}</Text>}
-        {hasSessions && <Text dimColor>{ruleOf(sessionLines)}</Text>}
-        {hasSessions && sessionLines.slice(1, -1).map(line => <Text dimColor>{line}</Text>)}
-        {hasSessions && <Text dimColor>{ruleOf(sessionLines)}</Text>}
-        {hasSessions && <Text>{sessionLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>}
-        {hasRows && <Text> </Text>}
-        {hasRows && <Text> </Text>}
-        {hasRows && <Text>ROUNDS</Text>}
+        {!hasAgents && <Text dimColor>no agents</Text>}
+        {hasAgents && <Text>{agentLines[0]}</Text>}
+        {hasAgents && <Text dimColor>{ruleOf(agentLines)}</Text>}
+        {hasAgents && agentLines.slice(1, -1).map(line => <Text dimColor>{line}</Text>)}
+        {hasAgents && <Text>{agentLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>}
         {hasRows && <Text> </Text>}
         {hasRows && <Text>{roundLines[0]}</Text>}
         {hasRows && <Text dimColor>{ruleOf(roundLines)}</Text>}
@@ -3042,9 +3115,16 @@ export const register: Register = on => {
               </Text>
             )
           })}
-        {snapshots.length > 0 && <Text> </Text>}
-        {snapshots.length > 0 && <Text> </Text>}
-        {snapshots.length > 0 && <Text>REVIEW SNAPSHOTS</Text>}
+        {hasFindings && <Text> </Text>}
+        {hasFindings && <Text>{findingLines[0]}</Text>}
+        {hasFindings && <Text dimColor>{ruleOf(findingLines)}</Text>}
+        {hasFindings &&
+          findingLines.slice(1, -1).map((line, i) => (
+            <Text bold={isWaiting(letters[i])} dimColor={!isWaiting(letters[i])}>
+              {line}
+            </Text>
+          ))}
+        {hasFindings && <Text>{findingLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>}
         {snapshots.length > 0 && <Text> </Text>}
         {snapshots.length > 0 && <Text>{snapshotLines[0]}</Text>}
         {snapshots.length > 0 && <Text dimColor>{ruleOf(snapshotLines)}</Text>}

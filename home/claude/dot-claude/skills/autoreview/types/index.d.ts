@@ -40,8 +40,6 @@ export type Reviewer = {
   // How many tasks it was given, first reviews and checks alike,
   // less those withdrawn that it handed back no result for
   rounds: number
-  // How many of the review file's findings carry its letter
-  findings: number
   // How many new findings its last result gave, those that carry its letter
   // numbered past the highest its earlier results gave that letter
   lastFound?: number
@@ -60,8 +58,8 @@ export type Reviewer = {
   // with their cost
   tokens?: Tokens
   roundTokens?: Tokens
-  // How many agents work as it now, itself and its subagents, while it runs
-  agents?: number
+  // How many of its subagents work now
+  subagents?: number
   // How full its context window is, as its last response reported it
   context?: Context
   // When a pause of the review took its task, in milliseconds since the epoch,
@@ -83,7 +81,7 @@ export type Context = { tokens: number; percent?: number }
 // how long its turns took since then, in milliseconds,
 // the tokens that no review session's tree used since then, its own and its other subagents',
 // with their cost, how full its context window is,
-// and how many agents work as it now, itself and its subagents outside the review sessions' trees
+// and how many of its subagents work now, outside the review sessions' trees
 export type Developer = {
   model?: string
   effort?: string
@@ -91,7 +89,7 @@ export type Developer = {
   totalMs?: number
   tokens?: Tokens
   context?: Context
-  agents?: number
+  subagents?: number
   // Its rounds: the reports it sent, one per round, as a /check-fixes task at a new snapshot,
   // or again at the round's snapshot to a session that answered a task of the round,
   // less those withdrawn;
@@ -152,8 +150,17 @@ export type Board = {
   reviewers: Reviewer[]
   developer?: Developer
   snapshots: Snapshot[]
+  // How many of the review file's findings have each status,
+  // by its name in lowercase, such as fixed,
+  // and by the letter they carry, or the label of findings from outside the review sessions, as XIG,
+  // and under unknown, those with no status line right under their heading
+  // or with a status that the review-file skill lacks
+  statuses?: Record<string, Record<string, number>>
   // Whether the state file says the review is paused
   isPaused?: boolean
+  // The window whose start lifts the review's pause at its limit, as `five_hour`,
+  // while the state file says the review is paused so
+  pausedWindow?: string
   // The shares of the plan's weekly and 5-hour usage at which the review pauses, in percent,
   // as the state file gives them
   weekLimit?: number

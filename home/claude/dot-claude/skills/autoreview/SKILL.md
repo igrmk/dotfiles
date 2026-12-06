@@ -696,9 +696,10 @@ so that it follows what other sessions spend while this one is idle;
 the review sessions' and this session's states and since when, rounds, tokens and context windows,
 how long each review session's round under way has run, a paused one included, else its last,
 and the one before it,
-and how many agents work as each,
-itself and its subagents, with the total under them,
+and how many subagents work for each, for this session those outside the reviewers' trees,
+with the total under them,
 this session's rounds, as the reports it sent,
+how many of the review file's findings have each status, by the letter or label they carry,
 and each repository's snapshot in the newest task, and whether the work has changed since.
 It shows this session as fixing once a result of a round found something,
 from the first such result, while the round's results come and after them during its turns,
