@@ -246,12 +246,10 @@ then start it with the Agent tool:
   ```
   Snapshot <commit>: run /code-review <level> --max-findings all <target> <letter>
   <absolute path of the worktree the snapshot was taken in>: <commit>
-  The review file is <its path>.
   ```
 
 The task's second line names the snapshot's worktree, as every task does,
-per the "Snapshot" section,
-and its last one the review file for the rules' numbering, whether or not it exists yet.
+per the "Snapshot" section.
 Its `<target>` is the state file's `target`, each open range ending at the snapshot,
 as `the ranges a..b and c..<commit> in <its worktree of the repository>,
 reading every file there by its absolute path`.
@@ -270,6 +268,8 @@ It runs in this session's permission mode and with its allow and deny rules,
 and its permission prompts show in this session, where the user answers them.
 Give it the rules again in every later task, below the task's opening line,
 as a subagent's context compacts by itself and may lose them.
+In the rules, `<number>` is one past the highest number of its letter's findings in the review file
+and, for an adopted review session, of the findings the old session raised, else 1.
 
 The rules:
 
@@ -277,7 +277,7 @@ The rules:
 This is a review session for the fixing session <name>, which gives you every task.
 Keep these rules for every task it gives you.
 Your letter is <letter>:
-number your findings with it, after the highest number your letter has in the review file.
+number your findings with it, from <letter><number> on, and past every number you have used.
 
 Do one task at a time, as moving your worktree would change the files a review under way reads:
 when a task comes while an earlier one, or a background review it started, still runs,
@@ -335,6 +335,8 @@ or for a task of several repositories "Result for snapshots <commit>, <commit>."
 and open no other report so.
 Load the review-file skill and write each finding in the layout it gives a finding in its file,
 with its heading, as ### A12. <summary> (<category>), and its fields.
+Report every finding without checking whether another review session has raised it,
+as the fixing session spots such duplicates and picks the better fix.
 When a message asks you something rather than giving a task, answer it as your report,
 and ask nothing in a report: the fixing session asks the user every question.
 ```
@@ -544,10 +546,12 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   as it holds nothing up: the review sessions review whatever snapshot they get.
 - Once every review session with a task has handed back its result,
   and the round has fixed or declined a finding,
-  take a snapshot, and send every review session the report of what was fixed and what was declined,
-  with the reasons, and the review file's path,
-  so that one that did not report the findings checks them there,
-  ending with the status lines per the `review-status` skill and opening with:
+  take a snapshot and send every review session the same report.
+  For each finding fixed or declined, whichever review session raised it,
+  the report says what problem the finding names and how it was fixed or why it was declined,
+  so that the review sessions that did not raise it check it without reading the review file.
+  The report also gives the review file's path, for the findings' other fields,
+  ends with the status lines per the `review-status` skill and opens with:
 
   ```
   Snapshot <commit>: run /check-fixes on this fix report.
