@@ -10,7 +10,7 @@ const TITLE = 'Autoreview Cockpit'
 // its longest row, 73 columns, a row of the rounds table, with its label column's header of 5,
 // as a row of the agents table is 68 columns at most, with its label column's header of 5,
 // and a row of the snapshots table is cut to the width the pane got,
-// but for a row of the findings table, of 75 columns with every status, and 84 with unknown too
+// but for a row of the findings table with every status and an unknown one, of 75 columns
 const COLUMNS = 73
 
 // Change a tag when its value's fields change:
@@ -86,7 +86,7 @@ const NAME = /^rw-[a-z]$/
 // by its letter, or by its label when it comes from outside the review sessions, as XIG for XIG1
 const STATUS = /^### ([A-Z]+)\d+\.[^\n]*(?:\n- Status: ([^\n]+))?/gm
 // The statuses in the order of the review file's status lines, per the review-file skill
-const STATUSES = ['open', 'disputed', 'fixed', 'dropped', 'accepted', 'declined', 'posted']
+const STATUSES = ['open', 'disputed', 'fixed', 'accepted', 'declined', 'posted']
 
 // A path to a review file or its state file, `<review>.review` or `<review>.state.json`,
 // as a write, a message, a launch or a command names it: the review's path without the extension

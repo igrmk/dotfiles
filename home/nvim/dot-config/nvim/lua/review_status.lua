@@ -7,12 +7,11 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace('review_status')
 
--- Red for what needs the user, green for what is done, blue for what is declined
+-- Red for what is open, green for what is done, blue for what is declined
 local groups = {
     Open     = 'ReviewStatusOpen',
     Disputed = 'ReviewStatusOpen',
     Fixed    = 'ReviewStatusDone',
-    Dropped  = 'ReviewStatusDone',
     Accepted = 'ReviewStatusDone',
     Posted   = 'ReviewStatusDone',
     Declined = 'ReviewStatusDeclined',

@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 // The Cockpit as a review shows it, with three reviewers, this session's row,
-// findings of every status but Dropped, and a pause at the 5-hour limit
+// findings of every status, and a pause at the 5-hour limit
 const now = Date.parse('2026-12-06T12:00:00Z')
 const tokens = { input: 1000, output: 200, cost: 1.5 }
 const reviewer = (label: string, status: string) => ({

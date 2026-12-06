@@ -32,15 +32,14 @@ the file keeps every finding in place, per the "The file" section.
   Keep findings as `###` headings, adding each at the end of the file as it comes,
   and never move one, so that nothing jumps while the user watches the file.
   Give each a `- Status:` field right after its heading:
-  `Open`, `Disputed`, `Fixed`, `Dropped` for a fix that a later change removed or superseded,
-  `Accepted` for a finding whose own Fix asks to change nothing, `Declined`,
-  or `Posted` for a comment posted on a colleague's MR, per the `review-human` skill.
+  `Open`, `Disputed`, `Fixed`, `Accepted` for a finding whose own Fix asks to change nothing,
+  `Declined`, or `Posted` for a comment posted on a colleague's MR, per the `review-human` skill.
   A judgment call accepted as is counts as Declined all the same, per the `format-findings` skill,
   so that `/check-fixes` weighs its reason.
   As the status changes, change that field, the outcome fields that go with it,
   and the status lines at the top.
   The outcome fields are the `- Fix:` of a fixed finding, naming the change made,
-  `- Dropped:`, `- Accepted:`, `- Declined:`, `- Disputed:` and `- Progress:`.
+  `- Accepted:`, `- Declined:`, `- Disputed:` and `- Progress:`.
 - Right under the header, give a plain line per status that has findings, with their numbers,
   such as `Open: A3`, in the order of the statuses above, each line's numbers in the file's order,
   with an empty line between two statuses, since a long one wraps into the next.
@@ -48,14 +47,17 @@ the file keeps every finding in place, per the "The file" section.
   or "Nothing to post." when none is Open or Disputed but some are Posted.
 - A declined finding gets a `- Declined:` field with the reason, right after `- Path:`.
   A disputed one keeps that field, with a `- Disputed:` field answering the reason right after it.
-  A dropped one gets a `- Dropped:` field right after `- Path:`,
-  naming the change that removed or superseded its fix,
-  and an accepted one an `- Accepted:` field there, saying why nothing needs to change.
+  An accepted one gets an `- Accepted:` field right after `- Path:`,
+  saying why nothing needs to change.
+  A fixed one whose fix a later change replaces, or whose code it removes, stays Fixed,
+  as its fix was made, and its `- Fix:` field goes on to name that change, once someone notices it.
+  One whose defect the change brings back, as a revert does, is Open again,
+  its `- Fix:` field naming that change.
 - When a change moves the code that an open, disputed or posted finding points at,
   update the line numbers,
   in its Path and other fields and in a heading's anchor per the `review-human` skill alike,
   so that gF still lands on them.
-  A fixed, dropped, accepted or declined finding keeps its numbers
+  A fixed, accepted or declined finding keeps its numbers
   as its record of the code it was about.
 - A finding fixed in part, with the rest declined, is Fixed,
   with a `- Declined:` field for that rest.
