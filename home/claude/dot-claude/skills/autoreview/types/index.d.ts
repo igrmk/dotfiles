@@ -58,7 +58,7 @@ export type Reviewer = {
   totalMs?: number
   // The tokens it and its subagents used while the review was known,
   // and in its round under way, else in its last one, from when its clock started to its result,
-  // with their cost
+  // with their cost, as for Tokens
   tokens?: Tokens
   roundTokens?: Tokens
   // How many of its subagents work now
@@ -71,7 +71,13 @@ export type Reviewer = {
 }
 
 // Tokens a session used: input, cache writes included, which leaves out cache reads, and output,
-// with their cost in US dollars, where known
+// with the cost in US dollars, as Claude Code estimates it, where known, of all its requests,
+// which takes in what the token counts leave out,
+// as cache reads, fees and requests that are no step, as a web tool's or auto mode's classifier's,
+// or for the developer, the session's cost that no reviewer's tree took,
+// every mod's `$.model` calls among it,
+// or, where the agent list gives no agent's cost, the session's cost as it rose up to each of
+// the agent's responses, other loops' requests among it
 export type Tokens = { input: number; output: number; cost?: number }
 
 // How full a session's context window is: the input tokens its last response was answered over,
@@ -83,7 +89,7 @@ export type Context = { tokens: number; percent?: number }
 // when the review began, in milliseconds since the epoch,
 // how long its turns took since then, in milliseconds,
 // the tokens that no reviewer's tree used since then, its own and its other subagents',
-// with their cost, how full its context window is,
+// with their cost, as for Tokens, how full its context window is,
 // and how many of its subagents work now, outside the reviewers' trees
 export type Developer = {
   model?: string
@@ -154,6 +160,12 @@ export type Board = {
   reviewers: Reviewer[]
   developer?: Developer
   snapshots: Snapshot[]
+  // Whether this session's cost took in a model of no known price at another model's rates,
+  // the note `/cost` prints
+  hasUnknownPrice?: boolean
+  // Whether Claude Code does not give this session's cost, as where its host keeps no cost ledger,
+  // so that the board holds no costs
+  hasNoCost?: boolean
   // How many of the review file's findings have each status,
   // by its name in lowercase, such as fixed,
   // and by the letter they carry, or the label of findings from outside the reviewers, as XIG
@@ -210,7 +222,8 @@ declare module 'claude-code' {
       // empty until then, and again once the state file lacks this session or every reviewer,
       // or the review file or the state file is gone
       review: Shaped<string>
-      // Whether the Cockpit shows tokens as input and output, or costs in their place
+      // Whether the Cockpit shows tokens as input and output,
+      // with each agent's estimated cost beside them, or the estimated costs in their place
       unit: Shaped<'tokens' | 'dollars'>
       // For each reviewer told of as quiet, by name: when its tree last did anything then,
       // which marks its quiet stretch, and how long quiet it is to be before the next notice

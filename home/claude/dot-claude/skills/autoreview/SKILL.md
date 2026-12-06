@@ -401,7 +401,7 @@ The plugin keeps a file of its own beside them, the rounds file, `<name>.rounds.
 the rounds of each reviewer, from the tasks, withdrawals and results that pass through
 this session,
 and the tokens, cost, model, context and activity of each reviewer and of this session,
-from the steps that pass through this session while it knows the review.
+as the "Autoreview Cockpit" section counts them.
 It counts the rounds from the first task that passes through this session after the file is made,
 so a review begun before has none of its earlier rounds.
 Name both files in the review file's header, after its resume item, as the plugin's own,
@@ -720,13 +720,26 @@ and as listening otherwise, for results and messages.
 Where the reviewers' rows give their round times, its row gives its fixings:
 the fixing under way so far, else the last, and the one before it,
 each less the time between its turns with no task out.
-It counts each reviewer's tokens, cost, model, context and activity
+It counts each reviewer's tokens, model, context and activity
 from the steps of its subagent and of the subagents it started, which this session sees,
-and this session's own from its other steps, all from when it knows the review on,
+and this session's own from its other steps,
+each reviewer's cost as the sum of those the agent list gives its subagent
+and the subagents it started,
+and this session's as the rest of the session's,
+or, where the list gives none, the session's cost as it rose up to each of their responses,
+all from when it knows the review on,
 and keeps them in the review's rounds file.
 `/autoreview-dollars` shows costs in the pane in place of tokens:
 each round's, each reviewer's, and this session's since the review began.
-`/autoreview-tokens` shows tokens as input and output again.
+`/autoreview-tokens` shows tokens as input and output again,
+with each agent's cost beside its tokens.
+Each cost is a part of Claude Code's estimate, which `/cost` totals for the session,
+headed `~cost` in the pane, and not the bill, which it can run over or under,
+and usage within a subscription's plan costs no dollars.
+Where Claude Code does not give the costs, as on a host that keeps no cost ledger,
+the pane leaves them empty and says so under the agents table.
+The pane notes under the agents table when this session priced a model of no known price
+at another model's rates, as `/cost` does.
 A reviewer shows as nudging,
 while busy, or idle with its task out, unless the review is paused,
 from when this session first sent it a message to go on until its next report,

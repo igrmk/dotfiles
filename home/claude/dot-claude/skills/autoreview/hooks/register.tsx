@@ -7,10 +7,11 @@ const PANE = 'autoreview'
 const TITLE = 'Autoreview Cockpit'
 // The width the pane asks for, as a dock may be as narrow as 24 columns,
 // though a dock gets at most 45% of the terminal's columns, and a width the user gave it wins:
-// its longest row, 82 characters, a row of the rounds table, with its label column's header of 5,
-// as a row of the agents table is at most 68 characters with a model name of 11,
+// that of its longest row, a row of the rounds table, with its label column's header of 5,
+// 82 characters in tokens, and 77 in dollars, filled to 82 by its label column,
+// as a row of the agents table is at most 75 characters with a model name of 11,
 // such as Sonnet 5.10, and its label column's header of 5,
-// though a model name past 25 characters, or 30 in dollars, makes it the longest,
+// though a model name past 18 characters, or 30 in dollars, makes it the longest,
 // as modelName keeps an ID of another form, as a gateway's, but for a leading `claude-`,
 // and a row of the snapshots table is cut to COLUMNS characters, or a narrower pane's down to 30.
 // The terminal may draw a row in more columns than its characters, or in fewer,
@@ -27,7 +28,7 @@ const FINDINGS_TITLE = 'Autoreview Findings'
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'autoreview', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-50',
+  shape: 'board-52',
 })
 const closed = atom({ plugin: 'autoreview', key: 'closed' } as const, false, { shape: 'closed-1' })
 const findingsClosed = atom({ plugin: 'autoreview', key: 'findingsClosed' } as const, false, {
@@ -164,7 +165,14 @@ const TASKS: Record<Kind, string> = { reviewing: 'full review', verifying: 'veri
 // A task as sent: its snapshots, one per repository, when it was sent,
 // and the path of each snapshot's worktree that it names, by the snapshot's commit
 type Sent = { snapshots: string[]; at: number; pathOf: Record<string, string> }
-// Tokens, input with cache writes and output, and their cost in US dollars
+// Tokens, input with cache writes and output,
+// and the cost in US dollars, as Claude Code estimates it, of every request of an agent,
+// which takes in what the token counts leave out,
+// as cache reads, fees and requests that are no step, as a web tool's or auto mode's classifier's,
+// or for the developer, the session's cost that no reviewer's tree took,
+// every mod's `$.model` calls among it,
+// or, where the agent list gives no agent's cost, the session's cost as it rose up to each of
+// the agent's responses, other loops' requests among it
 type Total = { input: number; output: number; cost: number }
 const NONE: Total = { input: 0, output: 0, cost: 0 }
 // A task out: its snapshots, its kind, when it came,
@@ -345,7 +353,7 @@ function shortDateTime(ms: number, now: number): string {
 // and each column at least as wide as its caller expects its widest value to be,
 // so that a change of a cell within that, as of a state from idle to verifying, moves no column.
 // Given a width, a narrower table gives the spare columns to its first column,
-// so that no gap between its other columns passes two spaces,
+// so that its other columns keep their widths,
 // and a wider one narrows its gaps of two spaces to one, from the right, while it is wider,
 // and stays wider once none is left.
 type Column = { isNumber?: boolean; isLine?: boolean; width: number }
@@ -517,14 +525,21 @@ const WRITE_MS = 2000
 
 // What the rounds file tells of an agent of this session that ran while the review was known,
 // a reviewer, a subagent or a subagent's own:
-// the tokens and the cost of its responses and of its children the agent list dropped,
+// the tokens of its responses and the cost of all its requests, as the agent list gives it,
+// or, where the list gives no agent's cost,
+// the session's cost as it rose up to each of its responses,
+// and those of its children the agent list dropped,
 // the agent that spawned it, '' for the main loop,
 // once known, the model and the input tokens, cache reads included, of its last response,
 // and when it last made a request, got a response, or started or ended a tool or a turn
 type AgentFacts = Total & { parent?: string; model?: string; context?: number; activeAt?: number }
 
 // What the rounds file tells of this session's main loop since the review began:
-// the tokens and the cost of its responses, how long its turns took, in milliseconds,
+// the tokens of its responses and the session's cost that no listed agent took,
+// every mod's `$.model` calls among it,
+// or, where the list gives no agent's cost,
+// the session's cost as it rose up to each of its responses,
+// how long its turns took, in milliseconds,
 // and the model and the effort it last ran with
 type DevFacts = Total & { ms: number; model?: string; effort?: string }
 
@@ -1072,15 +1087,25 @@ function spentIn(all: Rounds, agent: string | undefined): Total {
   return tree === undefined ? { ...NONE } : { input: tree.input, output: tree.output, cost: tree.cost }
 }
 
-// Return the sum of two counts of tokens, the second maybe missing.
+// Return the sum of two counts of tokens, the second maybe missing,
+// with a cost while either has one.
 function plus(tokens: Tokens, more: Tokens | undefined): Tokens {
   return more === undefined
     ? tokens
     : {
         input: tokens.input + more.input,
         output: tokens.output + more.output,
-        cost: (tokens.cost ?? 0) + (more.cost ?? 0),
+        ...((tokens.cost !== undefined || more.cost !== undefined) && {
+          cost: (tokens.cost ?? 0) + (more.cost ?? 0),
+        }),
       }
+}
+
+// Return a row's tokens with no cost, for a host that keeps no cost ledger,
+// whose costs the plugin cannot count, so that the Cockpit leaves their cells empty.
+function unpriced<T extends { tokens?: Tokens; roundTokens?: Tokens }>(one: T): T {
+  const strip = (tokens: Tokens | undefined) => tokens && { input: tokens.input, output: tokens.output }
+  return { ...one, tokens: strip(one.tokens), roundTokens: strip(one.roundTokens) }
 }
 
 // Return the sum of totals.
@@ -1653,12 +1678,19 @@ export const register: Register = on => {
         description: "Show the Autoreview Findings: the review file's findings by status, severity and category",
       })
       .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
-    // The commands that show the Cockpit's tokens as input and output, or costs in their place
+    // The commands that show the Cockpit's tokens as input and output,
+    // with each agent's estimated cost beside them, or the estimated costs in their place
     await $.command
-      .register({ name: 'autoreview-tokens', description: 'Show tokens in the Autoreview Cockpit as input and output' })
+      .register({
+        name: 'autoreview-tokens',
+        description: "Show tokens in the Autoreview Cockpit as input and output, with each agent's estimated cost",
+      })
       .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
     await $.command
-      .register({ name: 'autoreview-dollars', description: 'Show costs in the Autoreview Cockpit in place of tokens' })
+      .register({
+        name: 'autoreview-dollars',
+        description: 'Show estimated costs in the Autoreview Cockpit in place of tokens',
+      })
       .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
 
     // A pane keeps the width it was opened with until it is opened again, which sets it anew,
@@ -2482,7 +2514,7 @@ export const register: Register = on => {
 
         // How full a reviewer's context window is,
         // in percent of this session's window when it runs the same model, as the engine reads it
-        const { context: ownContext } = await $.session.usage()
+        const { context: ownContext, cost: ownCost } = await $.session.usage()
         const contextOf = (tokens: number, modelId: string | undefined): Context => ({
           tokens,
           ...(modelId !== undefined &&
@@ -2672,10 +2704,14 @@ export const register: Register = on => {
         // but a state file's or a review file's that stays.
         const { isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume } = file
         const { statuses, severities, categories, uncounted } = file
+        // The session's usage gives no cost where the host keeps no cost ledger.
+        const isPriced = ownCost !== undefined
         const rowsNow = {
-          reviewers,
-          developer,
+          reviewers: isPriced ? reviewers : reviewers.map(unpriced),
+          developer: isPriced ? developer : unpriced(developer),
           snapshots,
+          ...(ownCost?.hasUnknownPrice === true && { hasUnknownPrice: true }),
+          ...(!isPriced && { hasNoCost: true }),
           ...(statuses !== undefined && { statuses, severities, categories, uncounted }),
           isPaused,
           ...(pausedWindow !== undefined && { pausedWindow }),
@@ -2862,11 +2898,11 @@ export const register: Register = on => {
   })
   on('command.run', { command: 'autoreview-tokens' }, async $ => {
     await update($, unit, () => 'tokens')
-    return { text: 'The Autoreview Cockpit shows tokens as input and output.' }
+    return { text: "The Autoreview Cockpit shows tokens as input and output, with each agent's estimated cost." }
   })
   on('command.run', { command: 'autoreview-dollars' }, async $ => {
     await update($, unit, () => 'dollars')
-    return { text: 'The Autoreview Cockpit shows costs in place of tokens.' }
+    return { text: 'The Autoreview Cockpit shows estimated costs in place of tokens.' }
   })
 
   // Keep this session's review and its rounds from what its own loop does as it goes:
@@ -2921,7 +2957,7 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
     const {
-      reviewers, developer, snapshots, error,
+      reviewers, developer, snapshots, error, hasUnknownPrice, hasNoCost,
       isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume,
     } = await read($, board)
     const nudges = await read($, nudged)
@@ -2972,24 +3008,34 @@ export const register: Register = on => {
     // The tokens of the whole review: the developer's since it began, and the reviewers'
     const total = [developer?.tokens, ...reviewers.map(one => one.tokens)].reduce<Tokens>(
       (sum, one) => plus(sum, one),
-      { input: 0, output: 0, cost: 0 },
+      { input: 0, output: 0 },
     )
     // Tokens as input and output, or costs in their place,
-    // as `/autoreview-tokens` and `/autoreview-dollars` set
+    // as `/autoreview-tokens` and `/autoreview-dollars` set.
+    // A cost is a part of Claude Code's estimate, which `/cost` totals for the session,
+    // and not the bill, which it can run over or under,
+    // and usage within a subscription's plan costs no dollars, so its column is headed `~cost`.
     const inDollars = (await read($, unit)) === 'dollars'
-    const tokenHeads = inDollars ? ['cost'] : ['in', 'out']
+    const costCell = (tokens: Tokens | undefined) => (tokens?.cost === undefined ? '' : costText(tokens.cost))
+    const costColumn = { isNumber: true, width: 5 }
+    const tokenHeads = inDollars ? ['~cost'] : ['in', 'out']
     const tokenCells = (tokens: Tokens | undefined) =>
       inDollars
-        ? [tokens?.cost === undefined ? '' : costText(tokens.cost)]
+        ? [costCell(tokens)]
         : tokens === undefined
           ? ['', '']
           : [tokensText(tokens.input), tokensText(tokens.output)]
     const tokenColumns = inDollars
-      ? [{ isNumber: true, width: 5 }]
+      ? [costColumn]
       : [
           { isNumber: true, width: 4 },
           { isNumber: true, width: 4 },
         ]
+    // The agents table's tokens with each agent's cost beside them, or the cost alone
+    const agentHeads = inDollars ? tokenHeads : [...tokenHeads, '~cost']
+    const agentCells = (tokens: Tokens | undefined) =>
+      inDollars ? tokenCells(tokens) : [...tokenCells(tokens), costCell(tokens)]
+    const agentColumns = inDollars ? tokenColumns : [...tokenColumns, costColumn]
     // The agents as two tables.
     // The first gives each agent as a whole, the developer, the fixing session, first,
     // with its reviewers drawn under it as a tree:
@@ -2999,17 +3045,17 @@ export const register: Register = on => {
     // so counting any time it spent stuck or idle with its task out,
     // the round under way so far included, and a round a withdrawal cut short,
     // the tokens it and its subagents used while the review was known,
-    // input and output, or their cost,
+    // input and output and their cost, as Total's comment gives it, or the cost alone,
     // and how full its context window is,
     // and for the developer, the time its turns took since the review began,
-    // and the tokens that no reviewer's tree used since then, or their cost.
+    // and the tokens and the cost that no reviewer's tree took since then, or the cost alone.
     // A reviewer's label in the agents table,
     // as a branch of a tree under DEV, which started it, when DEV has a row
     const labelOf = (one: Reviewer, i: number) =>
       developer === undefined ? one.label : `${i === reviewers.length - 1 ? '└' : '├'}╴${one.label}`
     const agentLines = linesOf(
       [
-        ['AGENT', 'model', 'effort', 'started', 'sub', 'time', ...tokenHeads, 'ctx'],
+        ['AGENT', 'model', 'effort', 'started', 'sub', 'time', ...agentHeads, 'ctx'],
         ...(developer === undefined
           ? []
           : [
@@ -3020,7 +3066,7 @@ export const register: Register = on => {
                 developer.startedAt !== undefined ? shortDateTime(developer.startedAt, now) : '',
                 developer.subagents !== undefined ? String(developer.subagents) : '',
                 developer.totalMs !== undefined ? elapsed(developer.totalMs) : '',
-                ...tokenCells(developer.tokens),
+                ...agentCells(developer.tokens),
                 contextText(developer.context),
               ],
             ]),
@@ -3031,12 +3077,12 @@ export const register: Register = on => {
           one.startedAt !== undefined ? shortDateTime(one.startedAt, now) : '',
           one.subagents !== undefined ? String(one.subagents) : '',
           one.totalMs !== undefined ? elapsed(one.totalMs) : '',
-          ...tokenCells(one.tokens),
+          ...agentCells(one.tokens),
           contextText(one.context),
         ]),
         // The totals of the whole review, under the agents' rows, with no line between,
         // as the totals are at full brightness and the rows gray:
-        // the subagents, the time and the tokens, input and output,
+        // the subagents, the time, the tokens and the cost, or the cost alone,
         // under `total` written across the four empty cells before them, as one cell
         [
           '',
@@ -3045,13 +3091,13 @@ export const register: Register = on => {
           '',
           String(reviewers.reduce((sum, one) => sum + (one.subagents ?? 0), developer?.subagents ?? 0)),
           elapsed(reviewers.reduce((sum, one) => sum + (one.totalMs ?? 0), developer?.totalMs ?? 0)),
-          ...tokenCells(total),
+          ...agentCells(total),
           '',
         ],
       ],
       // The label, a model such as Sonnet 5.10, as modelName takes a minor version of two digits,
       // an effort such as medium, a start such as 11-19 03:03, a count of subagents to 999,
-      // a duration such as 12m, token counts such as 1.2M,
+      // a duration such as 12m, token counts such as 1.2M, a cost such as $1.2k,
       // and a share of the context window such as 34%, or its tokens
       [
         { width: 2 },
@@ -3060,7 +3106,7 @@ export const register: Register = on => {
         { width: 11 },
         { isNumber: true, width: 3 },
         { isNumber: true, width: 4 },
-        ...tokenColumns,
+        ...agentColumns,
         { isNumber: true, width: 4 },
       ],
     )
@@ -3271,6 +3317,10 @@ export const register: Register = on => {
             <Text>{agentLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>
           </Box>
         )}
+        {hasAgents && hasUnknownPrice && (
+          <Text color="warning">This session priced a model of no known price at another model's rates.</Text>
+        )}
+        {hasAgents && hasNoCost && <Text color="warning">Claude Code does not give this session's costs.</Text>}
         {hasRows && <Text> </Text>}
         {hasRows && (
           <Box flexDirection="column" overflowX="scroll">

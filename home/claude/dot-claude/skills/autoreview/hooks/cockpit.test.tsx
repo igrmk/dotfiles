@@ -76,7 +76,7 @@ async function drawn(
   on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
   on('state.get', (_, e) => {
     const key = JSON.stringify(e)
-    if (key.includes('"board"')) return { value: { value: { shape: 'board-50', value: board }, version: 1 } }
+    if (key.includes('"board"')) return { value: { value: { shape: 'board-52', value: board }, version: 1 } }
     if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: USAGE }, version: 1 } }
     if (key.includes('"unit"')) return { value: { value: { shape: 'unit-1', value: unit }, version: 1 } }
     return { value: { value: undefined, version: 0 } }
@@ -198,9 +198,46 @@ for (const board of [BOARD, SETTLED]) {
   })
 }
 
-test('the rounds table fills 82 columns in dollars too', async (...args) => {
+test('the agents table gives each agent\'s cost beside its tokens', async (...args) => {
+  const lines = await drawn(args, BOARD, COCKPIT, 82)
+  expect(lines.find(line => line.startsWith('AGENT'))).toMatch(/ time +in +out +~cost +ctx$/)
+  expect(lines.find(line => line.startsWith('DEV'))).toMatch(/ 1\.0k +200 +\$1\.50 +50%$/)
+  expect(lines.find(line => line.startsWith('├╴A'))).toMatch(/ 1\.0k +200 +\$1\.50 +34%$/)
+  expect(lines.find(line => line.startsWith('total'))).toMatch(/ 4\.0k +800 +\$6\.00$/)
+  expect(lines).not.toContain("This session priced a model of no known price at another model's rates.")
+})
+
+// The same with no costs, as where the host keeps no cost ledger
+const free = { input: 1000, output: 200 }
+const UNPRICED = {
+  ...BOARD,
+  reviewers: BOARD.reviewers.map(one => ({ ...one, tokens: free, roundTokens: free })),
+  developer: { ...BOARD.developer, tokens: free },
+  hasNoCost: true,
+}
+for (const unit of ['tokens', 'dollars'] as const) {
+  test(`in ${unit}, the Cockpit leaves the costs empty where the host keeps no cost ledger`, async (...args) => {
+    const lines = await drawn(args, UNPRICED, COCKPIT, 82, undefined, unit)
+    const from = lines.findIndex(line => line.startsWith('AGENT'))
+    const to = lines.findIndex(line => line.startsWith('total'))
+    expect(lines.slice(from, to + 1).some(line => line.includes('$'))).toBe(false)
+    expect(lines[to + 1]).toBe("Claude Code does not give this session's costs.")
+  })
+}
+
+test('the Cockpit notes a model of no known price under the agents table', async (...args) => {
+  const lines = await drawn(args, { ...BOARD, hasUnknownPrice: true }, COCKPIT, 82)
+  const at = lines.indexOf("This session priced a model of no known price at another model's rates.")
+  expect(lines[at - 1]).toMatch(/^total /)
+})
+
+test('in dollars, the agents table gives costs alone and the rounds table fills 82 columns', async (...args) => {
   const lines = await drawn(args, BOARD, COCKPIT, 82, undefined, 'dollars')
-  expect(lines.find(line => line.startsWith('ROUND'))).toMatch(/ cost +crit +maj +min$/)
+  expect(lines.find(line => line.startsWith('AGENT'))).toMatch(/ time +~cost +ctx$/)
+  expect(lines.find(line => line.startsWith('DEV'))).toMatch(/ \$1\.50 +50%$/)
+  expect(lines.find(line => line.startsWith('├╴A'))).toMatch(/ \$1\.50 +34%$/)
+  expect(lines.find(line => line.startsWith('total'))).toMatch(/ \$6\.00$/)
+  expect(lines.find(line => line.startsWith('ROUND'))).toMatch(/ ~cost +crit +maj +min$/)
   expect(lines.find(line => line.startsWith('ROUND'))?.length).toBe(82)
   expect(lines.find(line => /^A +37 /.test(line))?.length).toBe(82)
 })
