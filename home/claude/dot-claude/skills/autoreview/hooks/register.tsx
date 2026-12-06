@@ -743,7 +743,7 @@ async function writeNow($: EngineInterface): Promise<void> {
       })
       return
     }
-    await $.fs.write(`${path}.new`, JSON.stringify(rounds))
+    await $.fs.write(`${path}.new`, JSON.stringify(rounds, null, 2))
     await $.process.run(['mv', `${path}.new`, path], { timeoutMs: 20000 })
     roundsStamp = await stampOf($, path)
   } catch (error) {
