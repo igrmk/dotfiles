@@ -1,13 +1,15 @@
 import { expect, test } from 'claude-code/testing'
 
 // The Cockpit as a review shows it, with three reviewers, this session's row,
-// findings of every status, and a pause at the 5-hour limit
+// findings of every status, of every severity and of every category,
+// and a pause at the 5-hour limit
 const now = Date.parse('2026-12-06T12:00:00Z')
 const tokens = { input: 1000, output: 200, cost: 1.5 }
 const reviewer = (label: string, status: string) => ({
   label, name: `rw-${label.toLowerCase()}`, status, task: 'verifying', since: now - 6e4,
   roundAt: now - 6e4, roundSince: now - 6e4, startedAt: now - 9e7, model: 'Opus 5.5', effort: 'max',
   rounds: 37, lastRoundAt: now - 1e6, roundMs: 1e5, prevRoundMs: 2e5, totalMs: 9e6,
+  lastSeverities: { critical: 1, minor: 12 },
   tokens, roundTokens: tokens, subagents: 1, context: { percent: 34 },
 })
 const BOARD = {
@@ -25,6 +27,11 @@ const BOARD = {
     open: { A: 1 }, disputed: { B: 2 }, fixed: { A: 186, B: 152, C: 193, XIG: 3 }, accepted: { A: 1 },
     declined: { A: 6, B: 6, C: 6 }, posted: { C: 1 },
   },
+  severities: { critical: { A: 1 }, major: { B: 20, C: 30 }, minor: { A: 100, XIG: 3 } },
+  categories: {
+    correctness: { A: 80 }, robustness: { B: 3 }, efficiency: { C: 2 }, simplification: { A: 4 },
+    consistency: { C: 20 }, style: { B: 10 }, 'test-coverage': { A: 1 }, docs: { A: 90, XIG: 3 },
+  },
   isPaused: true, pausedWindow: 'five_hour', weekLimit: 99, fiveHourLimit: 95,
   autoresume: { week: true, fiveHour: true },
 }
@@ -36,14 +43,26 @@ const USAGE = {
   ],
 }
 
-for (const columns of [73, 60]) {
-  test(`the Cockpit draws every table within ${columns} columns`, async ($, on) => {
+// The same with only the statuses of a review that has fixed, accepted or declined its findings
+const SETTLED = {
+  ...BOARD,
+  statuses: { fixed: BOARD.statuses.fixed, accepted: BOARD.statuses.accepted, declined: BOARD.statuses.declined },
+}
+
+const CASES = [
+  { columns: 82, board: BOARD, name: 'the Cockpit draws every table of every status within 82 columns' },
+  { columns: 60, board: BOARD, name: 'the Cockpit cuts the snapshots table to a pane of 60 columns' },
+  { columns: 82, board: SETTLED, name: 'the Cockpit draws every table of settled findings within 82 columns' },
+] as const
+
+for (const { columns, board, name } of CASES) {
+  test(name, async ($, on) => {
     on('ui.open', () => ({ value: { isPlaced: true } }))
     on('clock.now', () => ({ value: now }))
     on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
     on('state.get', (_, e) => {
       const key = JSON.stringify(e)
-      if (key.includes('"board"')) return { value: { value: { shape: 'board-46', value: BOARD }, version: 1 } }
+      if (key.includes('"board"')) return { value: { value: { shape: 'board-49', value: board }, version: 1 } }
       if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: USAGE }, version: 1 } }
       return { value: { value: undefined, version: 0 } }
     })
@@ -56,14 +75,29 @@ for (const columns of [73, 60]) {
     })
     const lines = (await ui.findAll({ type: 'Text' })).map(one => one.text)
     expect(lines[0]).toBe('AUTOREVIEW COCKPIT (PAUSED)')
-    for (const header of ['WINDOW', 'AGENT', 'ROUND', 'FINDINGS', 'REPO']) {
+    for (const header of ['WINDOW', 'AGENT', 'ROUND', 'FINDINGS', 'CATEGORY', 'REPO']) {
       expect(lines.some(line => line.startsWith(header))).toBe(true)
     }
-    for (const label of ['A', 'B', 'C', 'DEV', 'XIG']) {
-      expect(lines.filter(line => line.startsWith(`${label} `)).length).toBeGreaterThan(0)
+    // Each agent's row in the agents and rounds tables, and each letter's or label's under FINDINGS
+    for (const label of ['A', 'B', 'C', 'DEV']) {
+      expect(lines.some(line => new RegExp(`^(?:[├└]╴)?${label} `).test(line))).toBe(true)
+      expect(lines.some(line => new RegExp(`^${label} +\\d+  `).test(line))).toBe(true)
+    }
+    for (const label of ['A', 'B', 'C', 'XIG']) {
+      expect(lines.some(line => line.startsWith(`${label} `))).toBe(true)
     }
     expect(lines.some(line => line.startsWith('dotfiles'))).toBe(true)
-    if (columns === 73) expect(Math.max(...lines.map(line => line.length))).toBeLessThanOrEqual(columns)
+    expect(lines.find(line => line.startsWith('ROUND'))).toBe(
+      'ROUND    #  state        at               dur     prev    in   out  crit  maj  min',
+    )
+    expect(lines.find(line => /^A +37 /.test(line))).toMatch(/ 1\.0k +200 +1 +0 +12$/)
+    expect(lines.find(line => line.startsWith('CATEGORY'))).toBe('CATEGORY  corr  rbst  efct  simp  cons  styl  test  docs')
+    expect(lines.find(line => line.startsWith('FINDINGS'))).toBe(
+      board === SETTLED
+        ? 'FINDINGS ┊ fixd  acpt  decl ┊ crit   maj   min ┊  all'
+        : 'FINDINGS ┊ open  disp  fixd  acpt  decl  post ┊ crit   maj   min ┊  all',
+    )
+    if (columns === 82) expect(Math.max(...lines.map(line => line.length))).toBeLessThanOrEqual(columns)
     else expect(lines.find(line => line.startsWith('dotfiles'))!.length).toBeLessThanOrEqual(columns)
     await ui.unmount()
   })

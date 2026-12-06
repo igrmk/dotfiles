@@ -37,6 +37,8 @@ the file keeps every finding in place, per the "The file" section.
   `Declined`, or `Posted` for a comment posted on a colleague's MR, per the `review-human` skill.
   A judgment call accepted as is counts as Declined all the same, per the `format-findings` skill,
   so that `/check-fixes` weighs its reason.
+  When none of them fits a finding, give it the closest,
+  and report as another finding that this list lacks a status for it.
   As the status changes, change that field, the outcome fields that go with it,
   and the status lines.
   The outcome fields are the `- Fix:` of a fixed finding, naming the change made,
@@ -109,7 +111,8 @@ keeps one file for the findings of all of them, with no letter in its name.
 
 - Add each finding as it arrives, keeping the reviewer's wording,
   and give it the layout of the "The file" section where it lacks it:
-  plain labels, its locations as the `path:line` of the "Paths" section,
+  plain labels, a severity in its heading per the `format-findings` skill, assessed by you,
+  its locations as the `path:line` of the "Paths" section,
   and wrapped per the "The file" section.
   Replace it when the reviewer renders it again, such as with its Path's line moved,
   or as partly fixed, with a `- Progress:` field,
@@ -118,10 +121,15 @@ keeps one file for the findings of all of them, with no letter in its name.
   or disputes its decline, which makes it Disputed,
   and merging the new rendering's `- Progress:` field into the one it has.
 - Change only its status, the outcome fields that go with it and its line numbers,
-  per the "The file" section.
+  per the "The file" section,
+  and a category outside the `format-findings` skill's list to the one of the list it belongs to,
+  else the closest.
+  Where no status or category fits a finding,
+  tell the user in the reply that its list lacks one for it, in place of another finding,
+  as this session numbers no findings of its own.
 - Add each finding the user reports from outside the reviewers,
-  such as a colleague's MR comment, as it comes,
-  with who raised it and the label they gave it, if any, in its Details.
+  such as a colleague's MR comment, as it comes, with a severity you assess,
+  and with who raised it and the label they gave it, if any, in its Details.
   Label each such reporter's findings with X and two uppercase letters from A to Z, as XIG1, XIG2,
   so that no outside label takes a letter that a reviewer would number its findings with.
   The two letters are the reporter's initials,

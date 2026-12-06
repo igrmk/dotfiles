@@ -40,9 +40,12 @@ export type Reviewer = {
   // How many tasks it was given, first reviews and checks alike,
   // less those withdrawn that it handed back no result for
   rounds: number
-  // How many new findings its last result gave, those that carry its letter
-  // numbered past the highest its earlier results gave that letter
-  lastFound?: number
+  // How many new findings its last result gave of each severity, as `{ critical: 1, minor: 3 }`,
+  // those that carry its letter numbered past the highest its earlier results gave that letter,
+  // and as `unrated` those with no severity of the list at the heading's end,
+  // in (category, severity) or (category, severity, judgment call),
+  // for which the rounds table shows no counts
+  lastSeverities?: Record<string, number>
   // When its last round finished, by its result, in milliseconds since the epoch
   lastRoundAt?: number
   // How long its round under way ran so far, a withdrawn one no task went on with yet included,
@@ -153,10 +156,14 @@ export type Board = {
   snapshots: Snapshot[]
   // How many of the review file's findings have each status,
   // by its name in lowercase, such as fixed,
-  // and by the letter they carry, or the label of findings from outside the reviewers, as XIG,
-  // and under unknown, those with no status line right under their heading
-  // or with a status that the review-file skill lacks
+  // and by the letter they carry, or the label of findings from outside the reviewers, as XIG
   statuses?: Record<string, Record<string, number>>
+  // How many of the review file's findings have each severity that their headings give,
+  // critical, major or minor, by the letter or the label they carry, as for statuses
+  severities?: Record<string, Record<string, number>>
+  // How many of the review file's findings have each category of the format-findings skill's list
+  // that their headings give, by the letter or the label they carry, as for statuses
+  categories?: Record<string, Record<string, number>>
   // Whether the state file says the review is paused
   isPaused?: boolean
   // The window whose start lifts the review's pause at its limit, as `five_hour`,

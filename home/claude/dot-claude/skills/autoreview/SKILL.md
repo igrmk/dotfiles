@@ -334,7 +334,7 @@ opening with the line "Result for snapshot <commit>.",
 or for a task of several repositories "Result for snapshots <commit>, <commit>.",
 and open no other report so.
 Load the review-file skill and write each finding in the layout it gives a finding in its file,
-with its heading, as ### A12. <summary> (<category>), and its fields.
+with its heading, as ### A12. <summary> (<category>, <severity>), and its fields.
 Report every finding without checking whether another reviewer has raised it,
 as the fixing session spots such duplicates and picks the better fix.
 When a message asks you something rather than giving a task, answer it as your report,
@@ -452,9 +452,12 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   which the `autoreview` plugin adds to the new one's row:
   `{"rounds": <rounds>, "ms": <their time in milliseconds>,
   "input": <tokens>, "output": <tokens>, "cost": <dollars>,
-  "lastMs": <its last round's time in milliseconds>, "lastFound": <that round's findings>}`,
+  "lastMs": <its last round's time in milliseconds>,
+  "lastSeverities": <that round's new findings of each severity, as {"major": 2, "minor": 3},
+  with those whose headings gave none of `critical`, `major` and `minor`
+  in `(category, severity)` or `(category, severity, judgment call)` at their end, as "unrated">}`,
   `lastMs` shown as its last round until the new one starts a round of its own,
-  and as the round before until it starts a second, and `lastFound` until it ends one.
+  and as the round before until it starts a second, and `lastSeverities` until it ends one.
   `before` always holds the tokens and cost of one that ran as this session's subagent,
   which the new one's agent does not count,
   from the rounds file's `agents` entry under its agent ID,
@@ -705,6 +708,7 @@ and how many subagents work for each, for this session those outside the reviewe
 with the total under them,
 this session's rounds, as the reports it sent,
 how many of the review file's findings have each status, by the letter or label they carry,
+and each severity, and in a table of their own, each category,
 and each repository's snapshot in the newest task, and whether the work has changed since.
 It shows this session as fixing once a result of a round found something,
 from the first such result, while the round's results come and after them during its turns,

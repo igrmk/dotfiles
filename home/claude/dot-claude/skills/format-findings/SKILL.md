@@ -2,7 +2,8 @@
 name: format-findings
 description: >-
   Render code review findings as a numbered list that keeps its numbers for the whole conversation:
-  a heading with number, summary and category, then Path, Details, Failure and Fix fields each.
+  a heading with number, summary, category and severity,
+  then Path, Details, Failure and Fix fields each.
   Use when reporting a review's findings, and again on every change to the list.
 argument-hint: "[letter]"
 ---
@@ -27,7 +28,7 @@ The `review-human` skill sets its own heading and layout for a finding written a
 
 - Enumerate findings and never renumber.
   A dropped finding leaves a gap; a new one takes the next unused number.
-- Open each finding with a heading: its number, a one-line summary, and its category.
+- Open each finding with a heading: its number, a one-line summary, its category and its severity.
   Never use markdown ordered-list syntax: the renderer renumbers items and erases gaps.
 - When invoked with a letter, prefix every number with it in uppercase, e.g. `## B5.`.
 
@@ -36,7 +37,7 @@ The `review-human` skill sets its own heading and layout for a finding written a
 Every rendered finding carries every field:
 
 ```
-## 5. Query runs once per row (efficiency)
+## 5. Query runs once per row (efficiency, major)
 - **Path:** `pkg/store/query.go:42`
 - **Details:** statement of the defect, then what it rests on.
 - **Failure:** concrete inputs or state, then the wrong output or crash.
@@ -46,9 +47,15 @@ Every rendered finding carries every field:
 - Put each field in a bullet with a bold label,
   indenting its continuation lines by two spaces.
 - `Path:` is repo-relative `file:line` and points at the line the finding anchors to.
-- Category is a short slug: correctness, efficiency, simplification, comment-accuracy,
-  docs-accuracy, test-coverage, robustness, style.
-  Mark a judgment call after it, e.g. `(style, judgment call)`.
+- Category is one of these slugs: correctness, robustness, efficiency, simplification,
+  consistency, style, test-coverage and docs, where docs take in code comments and commit messages.
+  When none of them fits a finding, give it the closest,
+  and report as another finding that this list lacks a category for it.
+- Severity follows the category:
+  critical when it breaks what the user relies on, or loses or exposes data,
+  major when it gives a wrong result in some cases, misleads the user, or costs much,
+  and minor when it costs little, as a wrong or unclear comment, style or a small simplification.
+  Mark a judgment call after it, e.g. `(style, minor, judgment call)`.
 - The failure scenario is concrete: inputs, state, then the outcome.
   A measured figure goes there, with where it was measured.
 - `Fix:` names the one change that resolves it.

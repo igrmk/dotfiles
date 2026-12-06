@@ -7,16 +7,17 @@ const PANE = 'autoreview'
 const TITLE = 'Autoreview Cockpit'
 // The width the pane asks for, as a dock may be as narrow as 24 columns, which would wrap its rows,
 // though a dock gets at most 45% of the terminal's columns, and a width the user gave it wins:
-// its longest row, 73 columns, a row of the rounds table, with its label column's header of 5,
+// its longest row, 82 characters, a row of the rounds table, with its label column's header of 5,
 // as a row of the agents table is 68 columns at most, with its label column's header of 5,
-// and a row of the snapshots table is cut to the width the pane got,
-// but for a row of the findings table with every status and an unknown one, of 75 columns
-const COLUMNS = 73
+// a row of the findings table is 71 columns at most, with every status and severity,
+// a row of the categories table 56 columns at most, with every category,
+// and a row of the snapshots table is cut to the width the pane got
+const COLUMNS = 82
 
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'autoreview', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-46',
+  shape: 'board-49',
 })
 const closed = atom({ plugin: 'autoreview', key: 'closed' } as const, false, { shape: 'closed-1' })
 const usage = atom({ plugin: 'autoreview', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
@@ -76,17 +77,35 @@ const EXACT_RESULT_LINE = new RegExp(`^\\W*Results? for snapshots? ${MARKED_COMM
 // A finding's heading in a result, such as `### A12.`, or `## A12.` per the format-findings skill,
 // with a colon after the number in place of the period, as `## A12:`,
 // or with an outside finding's label, as `### XIG1.`, per the review-file skill
-const RESULT_HEADING = /^#{2,3} (([A-Z]+)(\d+))[.:] /gm
+const RESULT_HEADING = /^#{2,3} (([A-Z]+)(\d+))[.:] ([^\n]*)/gm
 // A reviewer's name, `rw-<letter>`, per the autoreview skill,
 // which its Agent call gives as its description
 const NAME = /^rw-[a-z]$/
 
-// A finding of the review file with its status,
-// which the review-file skill puts right under its heading, and none when that line is not there,
+// A finding of the review file with the rest of its heading and its status,
+// which the review-file skill puts right under its heading,
 // by its letter, or by its label when it comes from outside the reviewers, as XIG for XIG1
-const STATUS = /^### ([A-Z]+)\d+\.[^\n]*(?:\n- Status: ([^\n]+))?/gm
+const STATUS = /^### ([A-Z]+)\d+\.([^\n]*)\n- Status: ([^\n]+)/gm
+// A finding's severity, after its category at the end of its heading, as `(correctness, major)`,
+// or before a judgment call, as `(style, minor, judgment call)`, per the format-findings skill
+const SEVERITY = /, (critical|major|minor)(?:, [^()]*)?\)\s*$/
+// The severities, worst first, by the names the findings table gives their columns
+const SEVERITIES: Record<string, string> = { critical: 'crit', major: 'maj', minor: 'min' }
+// A finding's category, first at the end of its heading, as `(correctness, major)`,
+// per the format-findings skill
+const CATEGORY = /\(([a-z-]+)(?:, [^()]*)?\)\s*$/
+// The categories in the order of the format-findings skill's list,
+// by the names the categories table gives their columns
+const CATEGORIES: Record<string, string> = {
+  correctness: 'corr', robustness: 'rbst', efficiency: 'efct', simplification: 'simp',
+  consistency: 'cons', style: 'styl', 'test-coverage': 'test', docs: 'docs',
+}
 // The statuses in the order of the review file's status lines, per the review-file skill
 const STATUSES = ['open', 'disputed', 'fixed', 'accepted', 'declined', 'posted']
+// The names the findings table gives the statuses' columns, as wide as a count to 9999
+const STATUS_COLUMNS: Record<string, string> = {
+  open: 'open', disputed: 'disp', fixed: 'fixd', accepted: 'acpt', declined: 'decl', posted: 'post',
+}
 
 // A path to a review file or its state file, `<review>.review` or `<review>.state.json`,
 // as a write, a message, a launch or a command names it: the review's path without the extension
@@ -302,20 +321,22 @@ function shortDateTime(ms: number, now: number): string {
     : full.slice('yyyy-'.length)
 }
 
-// Return a table's rows as lines, two spaces between its columns,
+// Return a table's rows as lines, two spaces between its columns, or one beside a column of lines,
 // each cell padded to its column's width, from the left in a column of numbers,
 // and each column at least as wide as its widest value may be,
 // so that a change of a cell, as of a state from idle to verifying, moves no column.
-function linesOf(rows: string[][], columns: { isNumber?: boolean; width: number }[]): string[] {
+type Column = { isNumber?: boolean; isLine?: boolean; width: number }
+function linesOf(rows: string[][], columns: Column[]): string[] {
   const width = (cell: string) => Array.from(cell).length
   const widths = columns.map((one, i) => Math.max(one.width, ...rows.map(row => width(row[i] ?? ''))))
   return rows.map(row =>
     row
       .map((cell, i) => {
         const pad = ' '.repeat((widths[i] ?? 0) - width(cell))
-        return columns[i]?.isNumber ? pad + cell : cell + pad
+        const gap = i === 0 ? '' : columns[i]?.isLine || columns[i - 1]?.isLine ? ' ' : '  '
+        return gap + (columns[i]?.isNumber ? pad + cell : cell + pad)
       })
-      .join('  ')
+      .join('')
       .trimEnd(),
   )
 }
@@ -479,7 +500,18 @@ type StateFile = {
 // and a reviewer's rounds and its last round's time and findings.
 // An adopted reviewer's holds its rounds and their times only under a new name,
 // and this session's holds no rounds, as the rounds file keeps its reports.
-type Before = Total & { rounds: number; ms: number; lastMs?: number; lastFound?: number }
+type Before = Total & { rounds: number; ms: number; lastMs?: number; lastSeverities?: Record<string, number> }
+
+// Return the counts of new findings by severity that a file gives, with unrated ones as `unrated`,
+// or undefined when the value is no object or holds an entry that is no such count,
+// so that the rounds row shows no counts rather than 0 for what it cannot read.
+function severitiesIn(value: unknown): Record<string, number> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const counts = Object.entries(value)
+  const isCount = ([name, count]: [string, unknown]) =>
+    (Object.hasOwn(SEVERITIES, name) || name === 'unrated') && Number.isInteger(count) && Number(count) >= 0
+  return counts.every(isCount) ? (Object.fromEntries(counts) as Record<string, number>) : undefined
+}
 
 // Return the figures a state file gives as `before`, or undefined when it gives none.
 function beforeIn(value: unknown): Before | undefined {
@@ -493,8 +525,7 @@ function beforeIn(value: unknown): Before | undefined {
     output: count(figures.output),
     cost: count(figures.cost),
     ...(typeof figures.lastMs === 'number' && Number.isFinite(figures.lastMs) && { lastMs: figures.lastMs }),
-    ...(typeof figures.lastFound === 'number' &&
-      Number.isFinite(figures.lastFound) && { lastFound: figures.lastFound }),
+    ...(severitiesIn(figures.lastSeverities) !== undefined && { lastSeverities: severitiesIn(figures.lastSeverities) }),
   }
 }
 
@@ -593,7 +624,10 @@ type Rounds = {
       lastRoundMs?: number
       prevRoundMs?: number
       totalMs?: number
-      lastFound?: number
+      // How many new findings its last result gave of each severity,
+      // and as unrated those with no severity of the list at the heading's end,
+      // in (category, severity) or (category, severity, judgment call)
+      lastSeverities?: Record<string, number>
       // How many findings its last result gave, new or not, as one left partly fixed or disputed
       lastLeft?: number
       // The snapshots its last result answered
@@ -1284,14 +1318,23 @@ async function noteResult(
     i = most > 0 ? counts.lastIndexOf(most) : -1
   }
   const own = NAME.test(name) ? name.slice(-1).toUpperCase() : undefined
-  let found = 0
+  const found: Record<string, number> = {}
   const highest = { ...all.highest }
-  const ids = new Map([...body.matchAll(RESULT_HEADING)].map(([, id, letter, number]) => [id, { letter, number }]))
-  for (const { letter = '', number: digits } of ids.values()) {
+  const ids = new Map(
+    [...body.matchAll(RESULT_HEADING)].map(([, id, letter, number, heading = '']) => [
+      id,
+      { letter, number, severity: SEVERITY.exec(heading)?.[1] },
+    ]),
+  )
+  for (const { letter = '', number: digits, severity } of ids.values()) {
     // An outside finding's label belongs to no reviewer
     if (letter.length > 1) continue
     const number = Number(digits)
-    if (letter === own && number > (all.highest[letter] ?? 0)) found += 1
+    // A new finding with no severity of the list at the heading's end,
+    // in (category, severity) or (category, severity, judgment call), counts as unrated
+    if (letter === own && number > (all.highest[letter] ?? 0)) {
+      found[severity ?? 'unrated'] = (found[severity ?? 'unrated'] ?? 0) + 1
+    }
     highest[letter] = Math.max(highest[letter] ?? 0, number)
   }
   all.highest = highest
@@ -1332,7 +1375,7 @@ async function noteResult(
   }
   one.totalMs = (one.totalMs ?? 0) + one.lastRoundMs
   one.freedAt = at
-  one.lastFound = found
+  one.lastSeverities = found
   one.lastLeft = ids.size
   // The round's first result that gives a finding, even one that answers an earlier round's task,
   // starts its fixing, unless the review is paused, which ended the round's fixing
@@ -1732,6 +1775,8 @@ export const register: Register = on => {
         before?: Before
       }[]
       statuses: Record<string, Record<string, number>>
+      severities: Record<string, Record<string, number>>
+      categories: Record<string, Record<string, number>>
       isPaused: boolean
       // The window at whose limit the review is paused, as `five_hour`, while it is
       pausedWindow?: string
@@ -1808,16 +1853,27 @@ export const register: Register = on => {
         badRead = undefined
         readError = undefined
       }
-      const statuses: Record<string, Record<string, number>> =
-        text === undefined && parsed?.file.path === path ? parsed.file.statuses : {}
-      // A finding with no status line right under its heading,
-      // or with a status that the review-file skill lacks, counts as unknown,
-      // so that each row's count holds every finding of its letter or label,
-      // and a row keeps within the pane.
-      for (const [, letter = '', status] of text?.matchAll(STATUS) ?? []) {
-        const name = status?.trim().toLowerCase() ?? ''
-        const counts = (statuses[STATUSES.includes(name) ? name : 'unknown'] ??= {})
+      const kept = text === undefined && parsed?.file.path === path ? parsed.file : undefined
+      const statuses: Record<string, Record<string, number>> = kept?.statuses ?? {}
+      const severities: Record<string, Record<string, number>> = kept?.severities ?? {}
+      const categories: Record<string, Record<string, number>> = kept?.categories ?? {}
+      // A finding counts under its status, its severity and its category alone,
+      // as the review-file skill has the fixing session give every finding them.
+      for (const [, letter = '', heading = '', status = ''] of text?.matchAll(STATUS) ?? []) {
+        const name = status.trim().toLowerCase()
+        if (!STATUSES.includes(name)) continue
+        const counts = (statuses[name] ??= {})
         counts[letter] = (counts[letter] ?? 0) + 1
+        const severity = SEVERITY.exec(heading)?.[1]
+        if (severity !== undefined) {
+          const ofSeverity = (severities[severity] ??= {})
+          ofSeverity[letter] = (ofSeverity[letter] ?? 0) + 1
+        }
+        const category = CATEGORY.exec(heading)?.[1]
+        if (category !== undefined && category in CATEGORIES) {
+          const ofCategory = (categories[category] ??= {})
+          ofCategory[letter] = (ofCategory[letter] ?? 0) + 1
+        }
       }
       const file: Parsed = {
         path,
@@ -1826,6 +1882,8 @@ export const register: Register = on => {
           return { ...one, ...(Number.isFinite(startedAt) && { startedAt }) }
         }),
         statuses,
+        severities,
+        categories,
         isPaused: state.paused !== undefined,
         ...(state.paused === 'five-hour' && { pausedWindow: 'five_hour' }),
         ...(state.paused === 'weekly' && { pausedWindow: 'seven_day' }),
@@ -1960,7 +2018,7 @@ export const register: Register = on => {
         ...(roundMs !== undefined && { roundMs }),
         ...(prevRoundMs !== undefined && { prevRoundMs }),
         ...(totalMs > 0 && { totalMs }),
-        ...(one?.lastFound !== undefined && { lastFound: one.lastFound }),
+        ...(one?.lastSeverities !== undefined && { lastSeverities: one.lastSeverities }),
         ...(one?.withdrawnAt !== undefined && { withdrawnAt: one.withdrawnAt }),
         totals,
         ...(round !== undefined && { round }),
@@ -2296,8 +2354,8 @@ export const register: Register = on => {
                       own.prevRoundMs === undefined &&
                       one.before.lastMs !== undefined && { prevRoundMs: one.before.lastMs }),
                     // Its last round's findings until it ends one of its own
-                    ...(own.lastFound === undefined &&
-                      one.before.lastFound !== undefined && { lastFound: one.before.lastFound }),
+                    ...(own.lastSeverities === undefined &&
+                      one.before.lastSeverities !== undefined && { lastSeverities: one.before.lastSeverities }),
                   }
             // Busy, or idle with its task out, as when its turn ended with no result
             const seen = seenSince.get(one.name)
@@ -2505,12 +2563,14 @@ export const register: Register = on => {
         )
         // Writing the rows drops an error that an earlier poll noted,
         // but a state file's or a review file's that stays.
-        const { isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume, statuses } = file
+        const { isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume, statuses, severities, categories } = file
         const rowsNow = {
           reviewers,
           developer,
           snapshots,
           statuses,
+          severities,
+          categories,
           isPaused,
           ...(pausedWindow !== undefined && { pausedWindow }),
           weekLimit,
@@ -2749,8 +2809,10 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
-    const { reviewers, developer, snapshots, statuses, error, isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume } =
-      await read($, board)
+    const {
+      reviewers, developer, snapshots, statuses, severities, categories, error,
+      isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume,
+    } = await read($, board)
     const nudges = await read($, nudged)
     const nudgedAt = (one: Reviewer | undefined) => nudgedAtOf(one, nudges, isPaused)
     // The plan's usage, a row per window that has a reading or a limit:
@@ -2897,8 +2959,9 @@ export const register: Register = on => {
     // else its last: its number, under #, the state it is in, when that state began,
     // how long the round ran so far, as a paused round may go on after a resume,
     // how long the round before it took, as prev,
-    // how many new findings its last result gave, as found,
-    // and the tokens of its round.
+    // the tokens of its round,
+    // and how many new findings its last result gave of each severity, as crit, maj and min,
+    // last, as a round's result comes at its end.
     // DEV's row, first, gives its reports as its rounds, what it does in the round under way,
     // fixing or listening, and since when,
     // and its fixings as a reviewer's rounds:
@@ -2911,7 +2974,7 @@ export const register: Register = on => {
     const atCell = (ms: number | undefined) => (ms === undefined ? '' : shortDateTime(ms, now))
     const roundLines = linesOf(
       [
-        ['ROUND', '#', 'state', 'at', 'dur', 'prev', 'found', ...tokenHeads],
+        ['ROUND', '#', 'state', 'at', 'dur', 'prev', ...tokenHeads, 'crit', 'maj', 'min'],
         ...(developer === undefined
           ? []
           : [
@@ -2928,8 +2991,8 @@ export const register: Register = on => {
                   : developer.fixMs !== undefined
                     ? [timeCell(developer.fixMs), timeCell(developer.lastFixMs)]
                     : [timeCell(developer.lastFixMs), timeCell(developer.prevFixMs)]),
-                '',
                 ...tokenCells(undefined),
+                ...Object.keys(SEVERITIES).map(() => ''),
               ],
             ]),
         ...reviewers.map(one => {
@@ -2962,14 +3025,21 @@ export const register: Register = on => {
             // so that it moves each second
             timeCell(one.roundSince !== undefined ? Math.max(0, now - one.roundSince) : one.roundMs),
             timeCell(one.prevRoundMs),
-            one.lastFound !== undefined ? String(one.lastFound) : '',
             ...tokenCells(one.roundTokens),
+            // None while its last result gave a new finding counted as unrated,
+            // as its counts are not known then
+            ...Object.keys(SEVERITIES).map(name =>
+              one.lastSeverities === undefined || (one.lastSeverities.unrated ?? 0) > 0
+                ? ''
+                : String(one.lastSeverities[name] ?? 0),
+            ),
           ]
         }),
       ],
       // The label, the round's number to 999, a state such as full review,
-      // a time such as 12-05 22:51, two durations such as 99d 23h, the new findings to 99999,
-      // and token counts such as 1.2M, or a cost such as $45.6
+      // a time such as 12-05 22:51, two durations such as 99d 23h,
+      // token counts such as 1.2M, or a cost such as $45.6,
+      // and the new findings of each severity to 999
       [
         { width: 2 },
         { isNumber: true, width: 3 },
@@ -2977,8 +3047,10 @@ export const register: Register = on => {
         { width: 11 },
         { isNumber: true, width: 7 },
         { isNumber: true, width: 7 },
-        { isNumber: true, width: 5 },
         ...tokenColumns,
+        { isNumber: true, width: 4 },
+        { isNumber: true, width: 3 },
+        { isNumber: true, width: 3 },
       ],
     )
     // The third gives each repository of the review, as the newest task names it,
@@ -3028,38 +3100,78 @@ export const register: Register = on => {
     // The review file's findings by status: a row per letter that its findings carry,
     // then per outside label, as the agents table has a row per reviewer,
     // and a column per status that has findings, in the order of the file's status lines,
-    // then unknown, and all of them under found, with the totals under them.
+    // then a column per severity that has findings, worst first,
+    // and all of the row's findings under all, with the totals under them,
+    // and a dotted line after the statuses' columns and after the severities'.
     const statusCounts = statuses ?? {}
     const letters = [...new Set(Object.values(statusCounts).flatMap(counts => Object.keys(counts)))].sort(
       (a, b) => Number(a.length > 1) - Number(b.length > 1) || a.localeCompare(b),
     )
-    const statusNames = [...STATUSES, 'unknown'].filter(name => statusCounts[name] !== undefined)
+    const statusNames = STATUSES.filter(name => statusCounts[name] !== undefined)
     const countOf = (letter: string, name: string) => statusCounts[name]?.[letter] ?? 0
     const allOf = (letter: string) => statusNames.reduce((sum, name) => sum + countOf(letter, name), 0)
     const totalOf = (name: string) => letters.reduce((sum, letter) => sum + countOf(letter, name), 0)
-    // A letter or a label such as XIG, under FINDINGS, a count as wide as its status's name,
-    // and counts to 99999 under found
+    const severityCounts = severities ?? {}
+    const severityNames = Object.keys(SEVERITIES).filter(name => severityCounts[name] !== undefined)
+    const severityOf = (letter: string, name: string) => severityCounts[name]?.[letter] ?? 0
+    const severityTotalOf = (name: string) => letters.reduce((sum, letter) => sum + severityOf(letter, name), 0)
+    // A group of cells with the dotted line after it, and none for an empty group
+    const grouped = <T,>(cells: T[], line: T) => (cells.length === 0 ? [] : [...cells, line])
+    // A letter or a label such as XIG, under FINDINGS, and counts to 9999
     const findingLines = linesOf(
       [
-        ['FINDINGS', ...statusNames, 'found'],
+        [
+          'FINDINGS',
+          '┊',
+          ...grouped(statusNames.map(name => STATUS_COLUMNS[name] ?? name), '┊'),
+          ...grouped(severityNames.map(name => SEVERITIES[name] ?? name), '┊'),
+          'all',
+        ],
         ...letters.map(letter => [
           letter,
-          ...statusNames.map(name => String(countOf(letter, name))),
+          '┊',
+          ...grouped(statusNames.map(name => String(countOf(letter, name))), '┊'),
+          ...grouped(severityNames.map(name => String(severityOf(letter, name))), '┊'),
           String(allOf(letter)),
         ]),
         [
           '',
-          ...statusNames.map(name => String(totalOf(name))),
+          '┊',
+          ...grouped(statusNames.map(name => String(totalOf(name))), '┊'),
+          ...grouped(severityNames.map(name => String(severityTotalOf(name))), '┊'),
           String(letters.reduce((sum, letter) => sum + allOf(letter), 0)),
         ],
       ],
       [
         { width: 8 },
-        ...statusNames.map(name => ({ isNumber: true, width: Math.max(3, name.length) })),
-        { isNumber: true, width: 5 },
+        { isLine: true, width: 1 },
+        ...grouped<Column>(statusNames.map(() => ({ isNumber: true, width: 4 })), { isLine: true, width: 1 }),
+        ...grouped<Column>(severityNames.map(() => ({ isNumber: true, width: 4 })), { isLine: true, width: 1 }),
+        { isNumber: true, width: 4 },
       ],
     )
+    // The review file's findings by category, a row per letter or label as in the findings table,
+    // and a column per category that has findings,
+    // in the order of the format-findings skill's list, with the totals under them
+    const categoryCounts = categories ?? {}
+    const categoryNames = Object.keys(CATEGORIES).filter(name => categoryCounts[name] !== undefined)
+    const categoryOf = (letter: string, name: string) => categoryCounts[name]?.[letter] ?? 0
+    const categoryLines = linesOf(
+      [
+        ['CATEGORY', ...categoryNames.map(name => CATEGORIES[name] ?? name)],
+        ...letters.map(letter => [letter, ...categoryNames.map(name => String(categoryOf(letter, name)))]),
+        [
+          '',
+          ...categoryNames.map(name => String(letters.reduce((sum, letter) => sum + categoryOf(letter, name), 0))),
+        ],
+      ],
+      [{ width: 8 }, ...categoryNames.map(() => ({ isNumber: true, width: 4 }))],
+    )
+    // A line of the findings table, its dotted lines dimmed, as its rule is
+    const linedOf = (line: string | undefined) =>
+      (line ?? '').split('┊').flatMap((part, i) => (i === 0 ? [part] : [<Text dimColor>┊</Text>, part]))
     const hasFindings = letters.length > 0
+    const hasCategories = hasFindings && categoryNames.length > 0
     // A row is bold while any of its findings is Open or Disputed, and gray otherwise.
     const isWaiting = (letter: string | undefined) =>
       letter !== undefined && countOf(letter, 'open') + countOf(letter, 'disputed') > 0
@@ -3128,15 +3240,25 @@ export const register: Register = on => {
             )
           })}
         {hasFindings && <Text> </Text>}
-        {hasFindings && <Text>{findingLines[0]}</Text>}
+        {hasFindings && <Text>{linedOf(findingLines[0])}</Text>}
         {hasFindings && <Text dimColor>{ruleOf(findingLines)}</Text>}
         {hasFindings &&
           findingLines.slice(1, -1).map((line, i) => (
             <Text bold={isWaiting(letters[i])} dimColor={!isWaiting(letters[i])}>
+              {linedOf(line)}
+            </Text>
+          ))}
+        {hasFindings && <Text>{linedOf(findingLines.at(-1)?.replace(/^ {5}/, 'total'))}</Text>}
+        {hasCategories && <Text> </Text>}
+        {hasCategories && <Text>{categoryLines[0]}</Text>}
+        {hasCategories && <Text dimColor>{ruleOf(categoryLines)}</Text>}
+        {hasCategories &&
+          categoryLines.slice(1, -1).map((line, i) => (
+            <Text bold={isWaiting(letters[i])} dimColor={!isWaiting(letters[i])}>
               {line}
             </Text>
           ))}
-        {hasFindings && <Text>{findingLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>}
+        {hasCategories && <Text>{categoryLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>}
         {snapshots.length > 0 && <Text> </Text>}
         {snapshots.length > 0 && <Text>{snapshotLines[0]}</Text>}
         {snapshots.length > 0 && <Text dimColor>{ruleOf(snapshotLines)}</Text>}
