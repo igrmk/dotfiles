@@ -61,6 +61,17 @@ the file keeps every finding in place, per the "The file" section.
   so that gF still lands on them.
   A fixed, accepted or declined finding keeps its numbers
   as its record of the code it was about.
+- When a rebase or a squash gives the work's commits new hashes,
+  move to them only the hashes that a finding's `- Fix:` or `- Progress:` field gives
+  for the commits holding its fix, a part of it or a later change to it,
+  and that its `- Declined:` field may give for another finding's fix that does what it asks,
+  checking that the field still holds for each,
+  as a squash may fold a later change into one,
+  and keep every other hash, as each names a commit as it was when its field was written,
+  and when adding a finding that says only "the snapshot", name that commit there,
+  as the file holds findings of many snapshots.
+- A commit that no ref holds may be gone, as git's gc prunes such commits,
+  so give each record what it measured and what that gave, so that it stands on its text alone.
 - A finding fixed in part, with the rest declined, is Fixed,
   with a `- Declined:` field for that rest.
   One whose rest is still to do, or waits, such as on the user's answer, stays Open,
@@ -112,7 +123,7 @@ keeps one file for the findings of all of them, with no letter in its name.
 - Add each finding as it arrives, keeping the reviewer's wording,
   and give it the layout of the "The file" section where it lacks it:
   plain labels, a severity in its heading per the `format-findings` skill, assessed by you,
-  its locations as the `path:line` of the "Paths" section,
+  its locations per the "Paths" section,
   and wrapped per the "The file" section.
   Replace it when the reviewer renders it again, such as with its Path's line moved,
   or as partly fixed, with a `- Progress:` field,
@@ -152,6 +163,12 @@ keeps one file for the findings of all of them, with no letter in its name.
   where it goes in backticks, since GitLab renders a `__` in a bare path as bold.
 - A location in another repo is `<absolute path>:<line>`.
   Add that repo's checkout command to the header, before the reviewed repo's.
+- A place in the file itself is named by what holds it, never by its line,
+  which each edit above it moves:
+  a finding's number and field, as `C205's Failure`,
+  or a line outside the findings by its section, as the "Status" section's `Fixed:` line,
+  in a Path too, over the `format-findings` skill's `file:line`
+  and its rule against pointing at another finding by number.
 
 ## Header
 
