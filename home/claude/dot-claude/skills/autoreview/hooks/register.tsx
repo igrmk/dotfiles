@@ -2566,7 +2566,7 @@ export const register: Register = on => {
                 return head === undefined ? [] : [`from snapshot ${from} to ${head.slice(0, 8)}${repo ? ` in ${repo}` : ''}`]
               })
               const text =
-                `The work has moved ${moved.join(', and ')} with no task out, as when another session commits: ` +
+                `The work has moved ${moved.join(', and ')} with no task out: ` +
                 'send the reviewers a round, or mark the change as nothing new to review, ' +
                 'unless it is a change of your own not done yet, per the autoreview skill.'
               const key = behindKey
