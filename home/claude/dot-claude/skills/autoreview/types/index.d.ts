@@ -158,12 +158,23 @@ export type Board = {
   // by its name in lowercase, such as fixed,
   // and by the letter they carry, or the label of findings from outside the reviewers, as XIG
   statuses?: Record<string, Record<string, number>>
-  // How many of the review file's findings have each severity that their headings give,
-  // critical, major or minor, by the letter or the label they carry, as for statuses
+  // How many of the findings that statuses counts have each severity, critical, major or minor,
+  // in (category, severity) or (category, severity, judgment call) at the heading's end,
+  // by the letter or the label they carry, as for statuses
   severities?: Record<string, Record<string, number>>
-  // How many of the review file's findings have each category of the format-findings skill's list
-  // that their headings give, by the letter or the label they carry, as for statuses
+  // How many of the findings that statuses counts have each category
+  // of the format-findings skill's list, first in the parentheses at the heading's end,
+  // by the letter or the label they carry, as for statuses
   categories?: Record<string, Record<string, number>>
+  // The findings that a count leaves out for what they lack, each lack once with the first three
+  // findings that have it and how many more do,
+  // as `A1, A2, A3 and 642 more have no status line under the heading`:
+  // a status line under the heading with a status of the review-file skill's,
+  // a severity of the format-findings skill's list
+  // in (category, severity) or (category, severity, judgment call) at the heading's end,
+  // or a category of its list first in the parentheses at the heading's end.
+  // The board holds neither these nor the counts while the review file has not read.
+  uncounted?: string[]
   // Whether the state file says the review is paused
   isPaused?: boolean
   // The window whose start lifts the review's pause at its limit, as `five_hour`,
@@ -186,9 +197,12 @@ declare module 'claude-code' {
     autoreview: {
       board: Shaped<Board>
       usage: Shaped<Usage>
-      // Whether the user closed the pane by hand,
+      // Whether the user closed the Cockpit by hand,
       // so that it stays closed until `/autoreview-cockpit`
       closed: Shaped<boolean>
+      // Whether the user closed the findings pane by hand,
+      // so that it stays closed until `/autoreview-findings`
+      findingsClosed: Shaped<boolean>
       // The path of this session's review file, whose state file lists this session's ID
       // and reviewers,
       // as a write, a message, a launch or a command of its own named it or its state file,

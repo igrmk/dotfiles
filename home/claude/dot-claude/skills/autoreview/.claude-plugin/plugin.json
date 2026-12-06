@@ -1,6 +1,6 @@
 {
   "name": "autoreview",
   "version": "0.1.0",
-  "description": "Show the plan's usage, the autoreview reviewers of this session and this session as their developer in a pane, the Autoreview Cockpit, with their states, rounds, tokens and context windows, the review file's findings by status, severity and category and each repository's snapshot in the newest task, and tell the session of a reviewer quiet on its task, of the usage reaching the review's weekly or 5-hour limit, and of a pause at such a limit ending, as its window starts anew or its limit rises above its usage or is taken out, and give reviewers an agent type that stays in the background and whose prompt cache lasts an hour",
+  "description": "Show the plan's usage, the autoreview reviewers of this session and this session as their developer in a pane, the Autoreview Cockpit, with their states, rounds, tokens and context windows and each repository's snapshot in the newest task, and the review file's findings by status, severity and category in a second pane, the Autoreview Findings, and tell the session of a reviewer quiet on its task, of the usage reaching the review's weekly or 5-hour limit, and of a pause at such a limit ending, as its window starts anew or its limit rises above its usage or is taken out, and give reviewers an agent type that stays in the background and whose prompt cache lasts an hour",
   "types": "./types/index.d.ts"
 }

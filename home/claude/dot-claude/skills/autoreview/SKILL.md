@@ -707,9 +707,12 @@ and the one before it,
 and how many subagents work for each, for this session those outside the reviewers' trees,
 with the total under them,
 this session's rounds, as the reports it sent,
+and each repository's snapshot in the newest task, and whether the work has changed since.
+A second pane, Autoreview Findings, a tab beside the Cockpit, shows
 how many of the review file's findings have each status, by the letter or label they carry,
 and each severity, and in a table of their own, each category,
-and each repository's snapshot in the newest task, and whether the work has changed since.
+and names, for each thing that findings lack, as a status line under the heading,
+the first three that lack it, and how many more do, as a count leaves them out.
 It shows this session as fixing once a result of a round found something,
 from the first such result, while the round's results come and after them during its turns,
 until the next round starts, a reviewer is launched with no task out, or the review pauses;
@@ -728,7 +731,8 @@ A reviewer shows as nudging,
 while busy, or idle with its task out, unless the review is paused,
 from when this session first sent it a message to go on until its next report,
 or a task or a withdrawal goes to it.
-The pane opens by itself in a wide enough terminal, and `/autoreview-cockpit` opens it at any width.
+The panes open by themselves in a wide enough terminal,
+and `/autoreview-cockpit` and `/autoreview-findings` open them at any width.
 
 Claude Code loads the plugin as a session starts and on `/reload-plugins`, which only the user runs,
 so a session started before the plugin was installed, or before it had its agent type,
