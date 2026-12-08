@@ -201,12 +201,15 @@ casks=(
 	xournal-plus-plus
 )
 
+# Carry on past a package that fails, such as one Homebrew dropped, and list them at the end
+failed=()
+
 install_formula() {
 	local name=$1
 	if brew list --formula "$name" &>/dev/null; then
 		echo "$name already installed"
 	else
-		brew install "$name"
+		brew install "$name" || failed+=("$name")
 	fi
 }
 
@@ -215,7 +218,7 @@ install_cask() {
 	if brew list --cask "$name" &>/dev/null; then
 		echo "$name already installed"
 	else
-		brew install --cask "$name"
+		brew install --cask "$name" || failed+=("$name")
 	fi
 }
 
@@ -230,3 +233,8 @@ done
 for c in "${casks[@]}"; do
 	install_cask "$c"
 done
+
+if ((${#failed[@]})); then
+	echo "Failed to install: ${failed[*]}" >&2
+	exit 1
+fi

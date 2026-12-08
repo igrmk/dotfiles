@@ -13,13 +13,16 @@ classic_snaps=(
 	nvim
 )
 
+# Carry on past a snap that fails, such as one the Snap Store dropped, and list them at the end
+failed=()
+
 install_snap() {
 	local name=$1
 	shift
 	if snap list "$name" &>/dev/null; then
 		echo "$name already installed"
 	else
-		sudo snap install "$@" "$name"
+		sudo snap install "$@" "$name" || failed+=("$name")
 	fi
 }
 
@@ -30,3 +33,8 @@ done
 for s in "${classic_snaps[@]}"; do
 	install_snap "$s" --classic
 done
+
+if ((${#failed[@]})); then
+	echo "Failed to install: ${failed[*]}" >&2
+	exit 1
+fi

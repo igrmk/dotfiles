@@ -14,6 +14,9 @@ third_party_packages=(
 	1password            https://downloads.1password.com/linux/debian/amd64/stable/1password-latest.deb
 )
 
+# Carry on past a package that fails, such as one whose download is gone, and list them at the end
+failed=()
+
 install_third_party_deb() {
 	local name=$1 url=$2
 	if dpkg -s "$name" &>/dev/null; then
@@ -22,8 +25,9 @@ install_third_party_deb() {
 	fi
 	local deb
 	deb=$(mktemp --suffix=.deb)
-	curl -fsSL "$url" -o "$deb"
-	sudo apt-get install -y "$deb"
+	if ! curl -fsSL "$url" -o "$deb" || ! sudo apt-get install -y "$deb"; then
+		failed+=("$name")
+	fi
 	rm -f "$deb"
 }
 
@@ -32,6 +36,11 @@ sudo apt-get install -y "${packages[@]}"
 for ((i = 0; i < ${#third_party_packages[@]}; i += 2)); do
 	install_third_party_deb "${third_party_packages[i]}" "${third_party_packages[i + 1]}"
 done
+
+if ((${#failed[@]})); then
+	echo "Failed to install: ${failed[*]}" >&2
+	exit 1
+fi
 
 echo Ensured:
 printf '\t%s\n' "${packages[@]}"

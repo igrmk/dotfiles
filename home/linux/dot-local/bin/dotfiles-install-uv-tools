@@ -18,6 +18,14 @@ unpinned=(
 	toml-cli
 )
 
+# Carry on past a tool that fails to install, and list them at the end
+failed=()
+
 for t in "${pinned[@]}" "${unpinned[@]}"; do
-	uv tool install --upgrade "$t"
+	uv tool install --upgrade "$t" || failed+=("$t")
 done
+
+if ((${#failed[@]})); then
+	echo "Failed to install: ${failed[*]}" >&2
+	exit 1
+fi

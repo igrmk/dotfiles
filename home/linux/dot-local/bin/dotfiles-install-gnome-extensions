@@ -8,7 +8,16 @@ extensions=(
 	caffeine@patapon.info
 )
 
+# Carry on past an extension that fails to install or enable, and list them at the end
+failed=()
+
 for e in "${extensions[@]}"; do
-	uvx --from gnome-extensions-cli gext install "$e"
-	gnome-extensions enable "$e"
+	if ! uvx --from gnome-extensions-cli gext install "$e" || ! gnome-extensions enable "$e"; then
+		failed+=("$e")
+	fi
 done
+
+if ((${#failed[@]})); then
+	echo "Failed to install or enable: ${failed[*]}" >&2
+	exit 1
+fi
