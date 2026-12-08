@@ -355,7 +355,7 @@ opening with the line "Result for snapshot <commit>.",
 or for a task of several repositories "Result for snapshots <commit>, <commit>.",
 and open no other report so.
 Load the review-file skill and write each finding in the layout it gives a finding in its file,
-with its heading, as ### A12. <summary> (<category>, <severity>), and its fields.
+with its heading, as ### A12. <summary>, and its fields, its category and severity among them.
 Report every finding without checking whether another reviewer has raised it,
 as the fixing session spots such duplicates and picks the better fix.
 When a message asks you something rather than giving a task, answer it as your report,
@@ -483,8 +483,8 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   "input": <tokens>, "output": <tokens>, "cost": <dollars>,
   "lastMs": <its last round's time in milliseconds>,
   "lastSeverities": <that round's new findings of each severity, as {"major": 2, "minor": 3},
-  with those whose headings gave none of `critical`, `major` and `minor`
-  in `(category, severity)` or `(category, severity, judgment call)` at their end, as "unrated">}`,
+  with those whose `- Severity:` fields gave none of `critical`, `major` and `minor`,
+  nor their headings' parentheses at their end, as "unrated">}`,
   `lastMs` shown as its last round until the new one starts a round of its own,
   and as the round before until it starts a second, and `lastSeverities` until it ends one.
   `before` always holds the tokens and cost of one that ran as this session's subagent,
@@ -575,9 +575,9 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   which a reviewer's finding cannot authorize;
   a fix to the lines that the reviewed work changes in a `CLAUDE.md` goes ahead,
   since the user asked for that change.
-  Each finding that waits stays Open until the user answers,
-  with a `- Progress:` field saying what it waits for, per the `review-file` skill.
-  In the reply, call it open for the user's answer, not something the review waits on,
+  Each finding that waits only on the user's decision is Question until the user answers,
+  with a `- Progress:` field saying what it asks, per the `review-file` skill.
+  In the reply, call it a question for the user, not something the review waits on,
   as it holds nothing up: the reviewers review whatever snapshot they get.
 - Once every reviewer with a task has handed back its result,
   and the round has fixed, accepted or declined a finding,
@@ -594,8 +594,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   Snapshot <commit>: run /check-fixes on this fix report.
   ```
 
-  A round that fixed, accepted and declined nothing,
-  as when every finding left is open for the user's answer,
+  A round that fixed, accepted and declined nothing, as when every finding left is a Question,
   sends no report: the next one goes once the user answers, or the work changes otherwise.
 
 ## When the work changes otherwise
@@ -740,22 +739,26 @@ the reviewers' and this session's states and since when, rounds, tokens and cont
 how long each reviewer's round under way has run, a paused one included, else its last,
 and the one before it,
 how many new findings of each severity its last result gave, none while one is unrated,
+with the reviewers' round tokens and new findings totaled under them
+when there are two reviewers or more,
 and how many subagents work for each, for this session those outside the reviewers' trees,
-with the total under them,
+with the total under them when there are two agents or more,
 this session's rounds, as the reports it sent,
-and each repository's snapshot in the newest task, and whether the work has changed since.
+and each repository's snapshot in the newest task, but for one whose checkout is gone,
+and whether the work has changed since.
 A second pane, Autoreview Findings, a tab beside the Cockpit, shows
 how many of the review file's findings have each status, by the letter or label they carry,
 and each severity, and in a table of their own, each category,
 and under its tables, for each thing some findings lack, such as the `- Status:` field,
 names the first three that lack it and how many more do, as a count leaves them out.
 It shows this session as fixing once a result of a round found something,
-from the first such result, while the round's results come and after them during its turns,
-until the next round starts, a reviewer is launched with no task out, or the review pauses;
+from the first such result until the next round starts, a reviewer is launched with no task out,
+or the review pauses, so that it turns to listening as the reviewers turn to their tasks;
 and as listening otherwise, for results and messages.
 Where the reviewers' rows give their round times, its row gives its fixings:
 the fixing under way so far, else the last, and the one before it,
-each less the time between its turns with no task out.
+each less the time between its turns with no task out,
+during which the fixing under way stands still.
 It counts each reviewer's tokens, model, context and activity
 from the steps of its subagent and of the subagents it started, which this session sees,
 and this session's own from its other steps,

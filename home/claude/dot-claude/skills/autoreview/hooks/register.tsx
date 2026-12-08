@@ -28,7 +28,7 @@ const FINDINGS_TITLE = 'Autoreview Findings'
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'autoreview', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-52',
+  shape: 'board-54',
 })
 const closed = atom({ plugin: 'autoreview', key: 'closed' } as const, false, { shape: 'closed-1' })
 const findingsClosed = atom({ plugin: 'autoreview', key: 'findingsClosed' } as const, false, {
@@ -108,16 +108,77 @@ const NAME = /^rw-[a-z]$/
 // read ahead, so that a heading right under it starts a match of its own,
 // and empty for a heading on the file's last line
 const FINDING = /^### (([A-Z]+)\d+)\.([^\n]*)(?=\n?([^\n]*))/gm
+// A finding's severity, in its `- Severity:` field, as `- Severity: major`,
+// or before a judgment call, as `- Severity: minor, judgment call`, per the review-file skill
+const SEVERITY_FIELD = /^- Severity: (critical|major|minor)(?:,[^\n]*)?\s*$/m
 // A finding's severity, after its category at the end of its heading, as `(correctness, major)`,
-// or before a judgment call, as `(style, minor, judgment call)`, per the format-findings skill
+// or before a judgment call, as `(style, minor, judgment call)`,
+// as the format-findings skill gives it in a reply, and as older review files did
 const SEVERITY = /, (critical|major|minor)(?:, [^()]*)?\)\s*$/
 // The severities, worst first,
 // by the names the rounds table and the findings table give their columns, of 3 or 4 characters,
 // so that both tables fit COLUMNS
 const SEVERITIES: Record<string, string> = { critical: 'crit', major: 'maj', minor: 'min' }
+// A finding's category, in its `- Category:` field, as `- Category: correctness`,
+// per the review-file skill
+const CATEGORY_FIELD = /^- Category: ([a-z-]+)\s*$/m
 // A finding's category, first at the end of its heading, as `(correctness, major)`,
-// per the format-findings skill
+// as the format-findings skill gives it in a reply, and as older review files did
 const CATEGORY = /\(([a-z-]+)(?:, [^()]*)?\)\s*$/
+// A finding's category and severity, from its fields, else from its heading's end,
+// its block running from its heading to the next finding's
+function ratingOf(heading: string, block: string): { category?: string; severity?: string } {
+  const fields = fieldsOf(block)
+  return {
+    category: CATEGORY_FIELD.exec(fields)?.[1] ?? CATEGORY.exec(heading)?.[1],
+    severity: SEVERITY_FIELD.exec(fields)?.[1] ?? SEVERITY.exec(heading)?.[1],
+  }
+}
+// A finding's fields as the review-file skill puts them, right under its heading:
+// the run of `- Name:` lines after the heading's line and any blank lines,
+// so that a field quoted in its Details counts as none of its own
+function fieldsOf(block: string): string {
+  const lines = block.split('\n').slice(1)
+  const from = lines.findIndex(line => line.trim() !== '')
+  const to = lines.findIndex((line, i) => i >= from && !/^- [A-Z][A-Za-z]*:/.test(line))
+  return from < 0 ? '' : lines.slice(from, to < 0 ? lines.length : to).join('\n')
+}
+// A text with each line of its fenced code, fences included, blanked to spaces,
+// keeping its length and its line breaks, so that a heading quoted in a fence starts no finding.
+// As in CommonMark, a fence of backticks opens only at a line with no backtick after its mark,
+// unlike a line that starts with inline code, and a fence ends only at a line of its own character,
+// at least as long, with nothing else on it, so that a fence quoted in a longer one ends nothing,
+// or, for an indented fence, as in a finding's field, where the list item that holds it ends,
+// at a line indented less, so that a fence left open there hides no later finding,
+// though a closing line closes it at any indent, as its writer means.
+// A fence at a line's start that never closes is blanked nowhere,
+// so that the findings after it still count.
+function unfenced(text: string): string {
+  const lines = text.split('\n')
+  const blank = new Set<number>()
+  let opened: { at: number; mark: string; indent: number } | undefined
+  for (const [i, line] of lines.entries()) {
+    const indent = line.length - line.trimStart().length
+    const [, mark = '', after = ''] = /^\s*(`{3,}|~{3,})(.*)$/.exec(line) ?? []
+    const closes =
+      opened !== undefined &&
+      mark[0] === opened.mark[0] &&
+      mark.length >= opened.mark.length &&
+      after.trim() === ''
+    if (opened !== undefined && !closes && opened.indent > 0 && line.trim() !== '' && indent < opened.indent) {
+      for (let k = opened.at; k < i; k++) blank.add(k)
+      opened = undefined
+    }
+    if (mark === '') continue
+    if (opened === undefined) {
+      if (!(mark[0] === '`' && after.includes('`'))) opened = { at: i, mark, indent }
+    } else if (closes) {
+      for (let k = opened.at; k <= i; k++) blank.add(k)
+      opened = undefined
+    }
+  }
+  return lines.map((line, i) => (blank.has(i) ? ' '.repeat(line.length) : line)).join('\n')
+}
 // The categories in the order of the format-findings skill's list,
 // by the names the categories table gives their columns, words of 4 to 11 characters,
 // so that the table fits COLUMNS, as all eight in full take 94 columns even at gaps of one space
@@ -127,10 +188,22 @@ const CATEGORIES: Record<string, string> = {
 }
 // The statuses in the order of the review file's status lines, per the review-file skill,
 // by the names the findings table gives their columns, of 4 to 6 characters,
-// so that the table keeps its gaps of two spaces at COLUMNS,
-// as with all six in full it fits only by narrowing its gaps to one space
+// so that the table keeps its gaps of two spaces at COLUMNS but for posted,
+// as with all seven in full it fits only by narrowing its gaps to one space
 const STATUSES: Record<string, string> = {
-  open: 'open', disputed: 'disput', fixed: 'fixed', accepted: 'accept', declined: 'declin', posted: 'posted',
+  open: 'open', question: 'quest', disputed: 'disput', fixed: 'fixed', accepted: 'accept', declined: 'declin',
+  posted: 'posted',
+}
+// The sentence that the review-human skill puts in a review file's header
+// when its findings are comments for an MR,
+// which marks a review of a colleague's MR, the only kind whose findings get posted
+const HUMAN_REVIEW = 'Each open finding is one comment to paste on its anchor line.'
+// A review file's header, the text before its first heading of a finding,
+// so that the sentence quoted in a finding marks nothing,
+// its whitespace runs made single spaces, so that the sentence wrapped over lines reads whole
+function headerOf(text: string): string {
+  const at = unfenced(text).search(/^### [A-Z]*\d+\. /m)
+  return (at < 0 ? text : text.slice(0, at)).replace(/\s+/g, ' ')
 }
 
 // A path to a review file or its state file, `<review>.review` or `<review>.state.json`,
@@ -395,6 +468,20 @@ function ruleOf(lines: string[]): string {
   return '─'.repeat(Math.max(0, ...lines.map(line => Array.from(line).length)))
 }
 
+// Split a table's total row into three parts: its label, in place of its first cell's padding,
+// its leader, the blank from there to its first figure or dotted line, and the rest of the row.
+// The leader has its first dot two columns after the label, then a dot every three columns,
+// its last one at least three columns before where it ends,
+// so that a pane draws the dots dim and the eye follows the row across its empty cells.
+// A row with no room for the label, its first cell under five wide, is its rest alone.
+function totalRowOf(line: string | undefined): [string, string, string] {
+  const match = /^ {5}( *)(.*)$/su.exec(line ?? '')
+  if (match === null) return ['', '', line ?? '']
+  const [, blank = '', rest = ''] = match
+  const leader = Array.from(blank, (_, i) => (i >= 2 && (i - 2) % 3 === 0 && i <= blank.length - 3 ? '·' : ' '))
+  return ['total', leader.join(''), rest]
+}
+
 // Return the Cockpit's title, which says whether the review is paused, as its heading does,
 // since its tab stands in for the heading.
 async function titleOf($: EngineInterface): Promise<string> {
@@ -417,16 +504,46 @@ async function retitleCockpit($: EngineInterface): Promise<void> {
   if (cockpit !== undefined && cockpit.title !== title) await $.ui.open({ id: PANE, title, columns: COLUMNS })
 }
 
-// Open the findings pane and the Cockpit, the Cockpit last,
+// Open the Cockpit and the findings pane,
+// the Cockpit first, as tabs follow the order panes are placed in,
 // each unless it is up or the user closed it by hand,
 // and retitle the Cockpit once the review pauses or resumes.
+// The pane placed last shows, so the findings pane shows when both are placed together.
 async function keepPanesUp($: EngineInterface): Promise<void> {
   const up = await $.ui.panes()
+  if (up.some(pane => pane.id === PANE)) await retitleCockpit($)
+  else if (!(await read($, closed))) await $.ui.open({ id: PANE, title: await titleOf($), columns: COLUMNS })
   if (!(await read($, findingsClosed)) && !up.some(pane => pane.id === FINDINGS_PANE)) {
     await $.ui.open({ id: FINDINGS_PANE, title: FINDINGS_TITLE, columns: COLUMNS })
   }
-  if (up.some(pane => pane.id === PANE)) await retitleCockpit($)
-  else if (!(await read($, closed))) await $.ui.open({ id: PANE, title: await titleOf($), columns: COLUMNS })
+}
+
+// Put the Cockpit's tab before the findings pane's, once the Cockpit has opened,
+// by closing the findings pane and opening it again when it was placed first,
+// as a pane that is open already only takes a new title from an open.
+// Only the user's commands call it, as a pane they open is placed at any width,
+// where one this plugin opens by itself waits for a wide enough terminal.
+// A close of this plugin's own leaves the user's choice to have the pane closed as it is.
+async function putCockpitFirst($: EngineInterface): Promise<void> {
+  const placed = (await $.ui.panes()).filter(pane => pane.isPlaced)
+  const cockpit = placed.findIndex(pane => pane.id === PANE)
+  const findings = placed.findIndex(pane => pane.id === FINDINGS_PANE)
+  if (cockpit < 0 || findings < 0 || findings > cockpit) return
+  await $.ui.close({ id: FINDINGS_PANE })
+  await $.ui.open({ id: FINDINGS_PANE, title: FINDINGS_TITLE, columns: COLUMNS })
+}
+
+// Show the pane a command of the user's asked for, when another tab hides it,
+// by opening it again with the keys, which raises it unless the engine refuses,
+// as over text in the composer, and answer the command:
+// when it raised the pane, that Esc gives the keys back to the prompt, else that it stays behind.
+async function showPane($: EngineInterface, id: string, title: string, name: string): Promise<string> {
+  const paneOf = async () => (await $.ui.panes()).find(each => each.id === id)
+  const pane = await paneOf()
+  if (pane === undefined || !pane.isPlaced || pane.isShown) return `${name} opened.`
+  await $.ui.open({ id, title, columns: COLUMNS, focus: true })
+  if ((await paneOf())?.isShown === true) return `${name} opened. Esc gives the keys back to the prompt.`
+  return `${name} opened behind another tab.`
 }
 
 // The endpoint that `/usage` reads the plan's usage of the whole account from,
@@ -720,8 +837,8 @@ type Rounds = {
       prevRoundMs?: number
       totalMs?: number
       // How many new findings its last result gave of each severity,
-      // and as unrated those with no severity of the list at the heading's end,
-      // in (category, severity) or (category, severity, judgment call)
+      // and as unrated those with no severity of the list,
+      // in their `- Severity:` fields or at their headings' end
       lastSeverities?: Record<string, number>
       // How many findings its last result gave, new or not, as one left partly fixed or disputed
       lastLeft?: number
@@ -1519,18 +1636,25 @@ async function noteResult(
   const own = NAME.test(name) ? name.slice(-1).toUpperCase() : undefined
   const found: Record<string, number> = {}
   const highest = { ...all.highest }
+  const plain = unfenced(body)
+  const headings = [...plain.matchAll(RESULT_HEADING)]
   const ids = new Map(
-    [...body.matchAll(RESULT_HEADING)].map(([, id, letter, number, heading = '']) => [
+    headings.map(([, id, letter, number, heading = ''], i) => [
       id,
-      { letter, number, severity: SEVERITY.exec(heading)?.[1] },
+      {
+        letter,
+        number,
+        severity: ratingOf(heading, plain.slice(headings[i]?.index, headings[i + 1]?.index ?? plain.length))
+          .severity,
+      },
     ]),
   )
   for (const { letter = '', number: digits, severity } of ids.values()) {
     // An outside finding's label belongs to no reviewer
     if (letter.length > 1) continue
     const number = Number(digits)
-    // A new finding with no severity of the list at the heading's end,
-    // in (category, severity) or (category, severity, judgment call), counts as unrated
+    // A new finding with no severity of the list,
+    // in its `- Severity:` field or at its heading's end, counts as unrated
     if (letter === own && number > (all.highest[letter] ?? 0)) {
       found[severity ?? 'unrated'] = (found[severity ?? 'unrated'] ?? 0) + 1
     }
@@ -1617,7 +1741,8 @@ export const register: Register = on => {
       const at = await $.clock.now()
       turnStartedAt = at
       await noteTurnStart($, at).catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
-      // DEV's row moves between listening and fixing now, not at the next poll
+      // With no task out, DEV's row starts its fixing's clock now, while it fixes,
+      // not at the next poll
       void pollNow()
     }
     if (await noteActive($, e.agentId)) keepRounds($)
@@ -1695,7 +1820,8 @@ export const register: Register = on => {
     }
     if (e.agentId === undefined && endedAt !== undefined) {
       await noteTurnEnd($, endedAt, startedAt).catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
-      // DEV's row moves between fixing and listening now, as at its turn's start
+      // With no task out, DEV's row stops its fixing's clock now, while it fixes,
+      // or a listening row's `at` moves to the turn's end, not at the next poll
       void pollNow()
     }
     const agent = e.agentId
@@ -1815,11 +1941,11 @@ export const register: Register = on => {
     // A pane keeps the width it was opened with until it is opened again, which sets it anew,
     // and a reload leaves it open, so open each again in place, as after a change to COLUMNS.
     const up = await $.ui.panes()
-    if (up.some(pane => pane.id === FINDINGS_PANE)) {
-      await $.ui.open({ id: FINDINGS_PANE, title: FINDINGS_TITLE, columns: COLUMNS })
-    }
     if (up.some(pane => pane.id === PANE)) {
       await $.ui.open({ id: PANE, title: await titleOf($), columns: COLUMNS })
+    }
+    if (up.some(pane => pane.id === FINDINGS_PANE)) {
+      await $.ui.open({ id: FINDINGS_PANE, title: FINDINGS_TITLE, columns: COLUMNS })
     }
 
     const home = (await $.env.get('HOME')) ?? ''
@@ -2012,6 +2138,8 @@ export const register: Register = on => {
       severities?: Record<string, Record<string, number>>
       categories?: Record<string, Record<string, number>>
       uncounted?: string[]
+      // Whether the file is a review of a colleague's MR, by HUMAN_REVIEW in it
+      isHumanReview?: boolean
       isPaused: boolean
       // The window at whose limit the review is paused, as `five_hour`, while it is
       pausedWindow?: string
@@ -2095,28 +2223,44 @@ export const register: Register = on => {
       const severities: Record<string, Record<string, number>> = kept?.severities ?? {}
       const categories: Record<string, Record<string, number>> = kept?.categories ?? {}
       // The findings of each lack, as "no `- Status:` field under its heading",
-      // in the order the file first gives each
+      // in the order the file first gives each, after the headings in a code fence
       const lacking = new Map<string, string[]>()
       // A finding counts under its status, its severity and its category alone,
       // as the review-file skill has the fixing session give every finding them.
       // One with any of them missing from its place,
-      // as FINDING's, SEVERITY's and CATEGORY's comments give it, or outside the skills' lists,
+      // as FINDING's, SEVERITY_FIELD's and CATEGORY_FIELD's comments give it,
+      // or the parentheses at its heading's end, as an older review file has them,
+      // or outside the skills' lists,
       // has its lack named, as below,
       // and counts nowhere for want of a status, else in no column of what it lacks,
       // so that the counts stay those of what the file says, with nothing counted as unknown.
       // A finding written as a comment to paste on an MR, per the review-human skill,
       // is headed by its number and its `path:line` anchor alone, whatever its status,
-      // and lacks no severity or category, as it carries none
-      for (const [, id = '', letter = '', heading = '', under = ''] of text?.matchAll(FINDING) ?? []) {
+      // and lacks no severity or category, as it carries none.
+      // A heading quoted in fenced code starts no finding,
+      // but is named as a lack, so that one a fence left open swallows shows,
+      // as an MR comment's `suggestion` block at a line's start can.
+      const plain = unfenced(text ?? '')
+      const findings = [...plain.matchAll(FINDING)]
+      // The IDs counted or already named
+      const known = new Set(findings.map(one => one[1]))
+      for (const [, id = ''] of text?.matchAll(FINDING) ?? []) {
+        // A quote of a counted finding's heading leaves out nothing, and a heading is named once
+        if (known.has(id)) continue
+        known.add(id)
+        const lack = 'its heading in a code fence'
+        lacking.set(lack, [...(lacking.get(lack) ?? []), id])
+      }
+      for (const [i, [, id = '', letter = '', heading = '', under = '']] of findings.entries()) {
         const name = /^- Status: (.+)$/.exec(under)?.[1]?.trim().toLowerCase()
-        const severity = SEVERITY.exec(heading)?.[1]
-        const category = CATEGORY.exec(heading)?.[1]
+        const block = plain.slice(findings[i]?.index, findings[i + 1]?.index ?? plain.length)
+        const { severity, category } = ratingOf(heading, block)
         const isComment = /^\s*`?[^\s`]+:\d+`?\s*$/.test(heading)
         const lacks = [
           name === undefined ? 'no `- Status:` field under its heading' : !Object.hasOwn(STATUSES, name) ? `status ${name}` : '',
-          severity === undefined && !isComment ? "no severity of the list in (category, severity) at the heading's end" : '',
+          severity === undefined && !isComment ? 'no `- Severity:` field of the list' : '',
           (category === undefined || !Object.hasOwn(CATEGORIES, category)) && !isComment
-            ? "no category of the list in (category, severity) at the heading's end"
+            ? 'no `- Category:` field of the list'
             : '',
         ].filter(Boolean)
         for (const lack of lacks) lacking.set(lack, [...(lacking.get(lack) ?? []), id])
@@ -2148,6 +2292,9 @@ export const register: Register = on => {
           return { ...one, ...(Number.isFinite(startedAt) && { startedAt }) }
         }),
         ...(statuses !== undefined && { statuses, severities, categories, uncounted }),
+        ...((text === undefined ? kept?.isHumanReview : headerOf(text).includes(HUMAN_REVIEW)) === true && {
+          isHumanReview: true,
+        }),
         isPaused: state.paused !== undefined,
         ...(state.paused === 'five-hour' && { pausedWindow: 'five_hour' }),
         ...(state.paused === 'weekly' && { pausedWindow: 'seven_day' }),
@@ -2755,24 +2902,23 @@ export const register: Register = on => {
         const listenedAt = Math.max(lastResultAt, turnEndedAt ?? 0)
         // What this session does in the round under way, which its first task began.
         // It is fixing once a result of the round gave a finding, new or not,
-        // while a task is out and after that during its turns,
-        // since the round's first result that gave one.
+        // since the round's first result that gave one, until the next round starts,
+        // a reviewer is launched with no task out, or the review pauses,
+        // so that it turns to listening as the reviewers turn to their tasks:
+        // while a task is out or during its turns, with its fixing's clock running,
+        // else with how long the fixing ran up to the end of its last turn, as between its turns.
         // Else it is listening, as the DEV row has no idle or paused state:
         // while a task is out, from the later of the round's first task and the oldest task out,
-        // else from the later of the last result and the end of this session's last turn,
-        // with how long a fixing under way ran up to that end, as between its turns mid-fixing.
+        // else from the later of the last result and the end of this session's last turn.
+        const fixSince = all.fixAt ?? all.firstResultAt
         const devRound: Pick<Developer, 'state' | 'since' | 'fixSince' | 'fixMs'> =
-          all.firstResultAt !== undefined && (isTaskOut || isInTurn)
-            ? { state: 'fixing', since: all.fixAt ?? all.firstResultAt, fixSince: all.firstResultAt }
+          all.firstResultAt !== undefined
+            ? isTaskOut || isInTurn
+              ? { state: 'fixing', since: fixSince, fixSince: all.firstResultAt }
+              : { state: 'fixing', since: fixSince, fixMs: Math.max(0, (all.waitFrom ?? now) - all.firstResultAt) }
             : isTaskOut
               ? { state: 'listening', since: Math.max(sentAt, oldestOutAt) }
-              : {
-                  state: 'listening',
-                  ...(listenedAt > 0 && { since: listenedAt }),
-                  ...(all.firstResultAt !== undefined && {
-                    fixMs: Math.max(0, (all.waitFrom ?? now) - all.firstResultAt),
-                  }),
-                }
+              : { state: 'listening', ...(listenedAt > 0 && { since: listenedAt }) }
         const developer: Developer = {
           ...(dev?.model !== undefined && { model: modelName(dev.model) }),
           ...(dev?.effort !== undefined && { effort: dev.effort }),
@@ -2824,17 +2970,14 @@ export const register: Register = on => {
           const nothing = file.nothingNewAt.length === each.length ? file.nothingNewAt[i] : undefined
           return { commit, nothingNew: nothing?.commit, path: nothing?.path ?? pathOf(commit) }
         })
-        const repoOfGone = (path: string) => {
-          const at = path.indexOf('/.claude/worktrees/')
-          const main = at < 0 ? path : path.slice(0, at)
-          return main.slice(main.lastIndexOf('/') + 1)
-        }
         const exists = (path: string | undefined) =>
           path === undefined ? Promise.resolve(false) : $.fs.stat(path).then(() => true, () => false)
-        const snapshots = await Promise.all(
-          rows.map(async ({ commit, nothingNew, path }): Promise<Snapshot> => {
+        const shown = await Promise.all(
+          rows.map(async ({ commit, nothingNew, path }): Promise<Snapshot | undefined> => {
             // Its checkout, while that exists
             const where = (await exists(path)) ? path : undefined
+            // A gone checkout gives no row, as nothing there tells whether the work moved on
+            if (where === undefined && path !== undefined) return undefined
             // New changes are those past the snapshot sent
             // and past the snapshot of a change with nothing new to review,
             // when the file gives one.
@@ -2847,20 +2990,17 @@ export const register: Register = on => {
             const isChecking = cache !== undefined && cache.tree === undefined && cache.hasFailed !== true
             return {
               ...(where !== undefined && (await worktreeAt(where))),
-              // A checkout that is gone shows the name of its repository's folder as its repo,
-              // the folder above `.claude/worktrees` for a worktree there,
-              // else the name of its own folder.
-              ...(where === undefined && path !== undefined && { repo: repoOfGone(path), isGone: true }),
               commit,
               ...(hasNewChanges !== undefined && { hasNewChanges }),
               ...(hasNewChanges === undefined && where !== undefined && isChecking && { isChecking }),
             }
           }),
         )
+        const snapshots = shown.filter((one): one is Snapshot => one !== undefined)
         // Writing the rows drops an error that an earlier poll noted,
         // but a state file's or a review file's that stays.
         const { isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume } = file
-        const { statuses, severities, categories, uncounted } = file
+        const { statuses, severities, categories, uncounted, isHumanReview } = file
         // The session's usage gives no cost where the host keeps no cost ledger.
         const isPriced = ownCost !== undefined
         const rowsNow = {
@@ -2870,6 +3010,7 @@ export const register: Register = on => {
           ...(ownCost?.hasUnknownPrice === true && { hasUnknownPrice: true }),
           ...(!isPriced && { hasNoCost: true }),
           ...(statuses !== undefined && { statuses, severities, categories, uncounted }),
+          ...(isHumanReview === true && { isHumanReview }),
           isPaused,
           ...(pausedWindow !== undefined && { pausedWindow }),
           weekLimit,
@@ -2894,7 +3035,7 @@ export const register: Register = on => {
         // as neither that snapshot nor its parent, the commit it was taken on, when it has one,
         // so that this session's own edits, which go out once done, bring no message
         const headPast = async ({ commit, nothingNew, path: where }: (typeof rows)[number], i: number) => {
-          if (snapshots[i]?.hasNewChanges !== true || where === undefined) return undefined
+          if (shown[i]?.hasNewChanges !== true || where === undefined) return undefined
           const base = nothingNew ?? commit
           const lines = (await run(['git', 'rev-parse', 'HEAD', base, `${base}^@`], { cwd: where }))?.split('\n')
           const [head, ...own] = lines ?? []
@@ -2920,7 +3061,7 @@ export const register: Register = on => {
               // Each from the snapshot it counted from, the "nothing new" one where there is one
               const moved = rows.flatMap(({ commit, nothingNew }, i) => {
                 const head = heads[i]
-                const repo = snapshots[i]?.repo
+                const repo = shown[i]?.repo
                 const from = (nothingNew ?? commit).slice(0, 8)
                 return head === undefined ? [] : [`from snapshot ${from} to ${head.slice(0, 8)}${repo ? ` in ${repo}` : ''}`]
               })
@@ -3014,7 +3155,7 @@ export const register: Register = on => {
 
         isActive = reviewers.some(one => one.status === 'busy')
         // Only a running time changes by the second, as the times a state began show as clock times
-        tickWhile(developer.state === 'fixing' || reviewers.some(one => one.roundSince !== undefined), now)
+        tickWhile(developer.fixSince !== undefined || reviewers.some(one => one.roundSince !== undefined), now)
 
         // Keep the panes up while the session has reviewers, as after an unload closed them,
         // except one the user closed by hand, which stays closed
@@ -3042,12 +3183,21 @@ export const register: Register = on => {
   on('command.run', { command: 'autoreview-cockpit' }, async $ => {
     await update($, closed, () => false)
     await $.ui.open({ id: PANE, title: await titleOf($), columns: COLUMNS })
-    return { text: 'Autoreview Cockpit opened.' }
+    await putCockpitFirst($)
+    return { text: await showPane($, PANE, await titleOf($), 'Autoreview Cockpit') }
   })
   on('command.run', { command: 'autoreview-findings' }, async $ => {
     await update($, findingsClosed, () => false)
+    // The Cockpit is placed first, unless the user closed it by hand, so that its tab comes first,
+    // as the user's command places a pane that waits for a wider terminal too
+    const up = await $.ui.panes()
+    if (!up.some(pane => pane.id === PANE && pane.isPlaced) && !(await read($, closed))) {
+      await $.ui.open({ id: PANE, title: await titleOf($), columns: COLUMNS })
+    }
     await $.ui.open({ id: FINDINGS_PANE, title: FINDINGS_TITLE, columns: COLUMNS })
-    return { text: 'Autoreview Findings opened.' }
+    // A findings pane placed before the Cockpit moves after it
+    await putCockpitFirst($)
+    return { text: await showPane($, FINDINGS_PANE, FINDINGS_TITLE, 'Autoreview Findings') }
   })
   on('command.run', { command: 'autoreview-tokens' }, async $ => {
     await update($, unit, () => 'tokens')
@@ -3120,6 +3270,11 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
+    // A table's total row, with its leader dim
+    const totaled = (line: string | undefined) => {
+      const [label, leader, rest] = totalRowOf(line)
+      return [label, <Text dimColor>{leader}</Text>, rest]
+    }
     const now = await $.clock.now()
     const {
       reviewers, developer, snapshots, error, hasUnknownPrice, hasNoCost,
@@ -3286,12 +3441,20 @@ export const register: Register = on => {
     // fixing or listening, and since when,
     // and its fixings as a reviewer's rounds:
     // while fixing, how long it has fixed so far and how long its last fixing took,
-    // and while listening, the fixing under way so far, as between its turns mid-fixing,
-    // else how long its last fixing took, and the one before it,
+    // and while listening, how long its last fixing took, and the one before it,
     // each from a round's first result that found something to the next round's start,
     // a launch with no task out, or a pause, less the time between its turns with no task out.
     const timeCell = (ms: number | undefined) => (ms === undefined ? '' : elapsedInTwoUnits(ms))
     const atCell = (ms: number | undefined) => (ms === undefined ? '' : shortDateTime(ms, now))
+    // The rounds' totals: their tokens,
+    // and the new findings of each severity of the reviewers' last results that show their counts,
+    // as a row with an unrated finding shows none, so that the totals sum the rows above them,
+    // none while no row shows counts
+    const roundTotal = reviewers.reduce<Tokens>((sum, one) => plus(sum, one.roundTokens), { input: 0, output: 0 })
+    const rated = reviewers.filter(one => one.lastSeverities !== undefined && (one.lastSeverities.unrated ?? 0) === 0)
+    const severityTotals = Object.keys(SEVERITIES).map(name =>
+      rated.length > 0 ? String(rated.reduce((sum, one) => sum + (one.lastSeverities?.[name] ?? 0), 0)) : '',
+    )
     const roundLines = linesOf(
       [
         ['ROUND', '#', 'state', 'at', 'dur', 'prev', ...tokenHeads, ...Object.values(SEVERITIES)],
@@ -3305,12 +3468,12 @@ export const register: Register = on => {
                 atCell(developer.since),
                 ...(developer.state === 'fixing'
                   ? [
-                      timeCell(developer.fixSince === undefined ? undefined : Math.max(0, now - developer.fixSince)),
+                      timeCell(
+                        developer.fixSince === undefined ? developer.fixMs : Math.max(0, now - developer.fixSince),
+                      ),
                       timeCell(developer.lastFixMs),
                     ]
-                  : developer.fixMs !== undefined
-                    ? [timeCell(developer.fixMs), timeCell(developer.lastFixMs)]
-                    : [timeCell(developer.lastFixMs), timeCell(developer.prevFixMs)]),
+                  : [timeCell(developer.lastFixMs), timeCell(developer.prevFixMs)]),
                 ...tokenCells(undefined),
                 ...Object.keys(SEVERITIES).map(() => ''),
               ],
@@ -3355,6 +3518,9 @@ export const register: Register = on => {
             ),
           ]
         }),
+        // The totals, under the rows with no line between, as the agents table's are,
+        // under `total` written across the empty cells before them
+        ['', '', '', '', '', '', ...tokenCells(roundTotal), ...severityTotals],
       ],
       // The label, the round's number to 999, a state such as full review,
       // a time such as 12-05 22:51, two durations such as 99d 23h,
@@ -3383,13 +3549,11 @@ export const register: Register = on => {
     // its repo, by the name of the repository's main worktree's folder,
     // and the branch of its checkout, also while a rebase detaches it,
     // or `detached` when it is detached otherwise, or nothing when git fails to tell,
-    // or when its checkout is gone, the name of its repository's folder,
-    // the folder above `.claude/worktrees` for a worktree there, else its own, and gone,
     // its snapshot in the newest task, and whether the work there has changed since,
     // past any change the state file says has nothing new to review:
     // yes or no, wait while the pane first works that out,
-    // error when git fails at it or no checkout is named, by nothingNewAt or the task,
-    // and nothing when the checkout is gone.
+    // or error when git fails at it or no checkout is named, by nothingNewAt or the task;
+    // a repository whose checkout is gone has no row.
     // Its cells are cut, by characters, to keep its rows within COLUMNS,
     // as the rounds, findings and categories tables keep theirs,
     // and within a narrower pane as far as a repo of 4 characters and a branch of 6 allow:
@@ -3411,17 +3575,9 @@ export const register: Register = on => {
         ['REPO', 'branch', 'snapshot', 'behind'],
         ...snapshots.map(one => [
           cut(one.repo ?? '', repoWidth),
-          cut(one.isGone ? 'gone' : (one.branch ?? ''), branchWidth),
+          cut(one.branch ?? '', branchWidth),
           one.commit.slice(0, 8),
-          one.isGone
-            ? ''
-            : one.hasNewChanges === true
-              ? 'yes'
-              : one.hasNewChanges === false
-                ? 'no'
-                : one.isChecking
-                  ? 'wait'
-                  : 'error',
+          one.hasNewChanges === true ? 'yes' : one.hasNewChanges === false ? 'no' : one.isChecking ? 'wait' : 'error',
         ]),
       ],
       [{ width: 4 }, { width: 6 }, { width: 8 }, { width: 6 }],
@@ -3441,9 +3597,8 @@ export const register: Register = on => {
     // A snapshot's row is bold while it is behind the work there, as another round will follow,
     // red when git failed at telling, and gray otherwise, as a round's row is.
     const snapshotStyleOf = (one: Snapshot | undefined) => {
-      const isShown = one !== undefined && one.isGone !== true
-      const isBehind = isShown && one.hasNewChanges === true
-      const hasFailed = isShown && !isBehind && one.hasNewChanges === undefined && one.isChecking !== true
+      const isBehind = one?.hasNewChanges === true
+      const hasFailed = one !== undefined && !isBehind && one.hasNewChanges === undefined && one.isChecking !== true
       return {
         bold: isBehind || hasFailed,
         dimColor: !isBehind && !hasFailed,
@@ -3453,6 +3608,12 @@ export const register: Register = on => {
     const hasRows = reviewers.length > 0
     // At least one agent's row, besides the header and the totals
     const hasAgents = agentLines.length > 2
+    // A total row only under two rows or more that it sums, as under one it repeats that row:
+    // the agents' rows, and in the rounds table the reviewers' with round tokens or new findings,
+    // as DEV's sums nothing there, nor a reviewer's with no round yet
+    const hasAgentTotal = agentLines.length > 3
+    const hasRoundTotal =
+      reviewers.filter(one => one.roundTokens !== undefined || one.lastSeverities !== undefined).length > 1
 
     // The tables have no titles, to save rows: each one's first header, in capitals, names it.
     const isTitled = !(await hasTabs($))
@@ -3480,7 +3641,7 @@ export const register: Register = on => {
             {agentLines.slice(1, -1).map(line => (
               <Text dimColor>{line}</Text>
             ))}
-            <Text>{agentLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>
+            {hasAgentTotal && <Text>{totaled(agentLines.at(-1))}</Text>}
           </Box>
         )}
         {hasAgents && hasUnknownPrice && (
@@ -3492,7 +3653,7 @@ export const register: Register = on => {
           <Box flexDirection="column" overflowX="scroll">
             <Text>{roundLines[0]}</Text>
             <Text dimColor>{ruleOf(roundLines)}</Text>
-            {roundLines.slice(1).map((line, i) => {
+            {roundLines.slice(1, -1).map((line, i) => {
               // DEV's row is bold while it fixes, as a reviewer's is while on its task.
               const devRows = developer === undefined ? 0 : 1
               const style =
@@ -3505,6 +3666,7 @@ export const register: Register = on => {
                 </Text>
               )
             })}
+            {hasRoundTotal && <Text>{totaled(roundLines.at(-1))}</Text>}
           </Box>
         )}
         {snapshots.length > 0 && <Text> </Text>}
@@ -3535,14 +3697,22 @@ export const register: Register = on => {
   // The findings pane: the review file's findings by status and severity, then by category
   on('ui.render', { component: 'Pane', requestId: FINDINGS_PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
+    // A table's total row, its separators drawn as its rows draw them, with no leader,
+    // as its blank is only its label column's padding, with no empty cell to lead across
+    const totaled = (line: string | undefined) => {
+      const [label, leader, rest] = totalRowOf(line)
+      return linedOf(label + ' '.repeat(leader.length) + rest)
+    }
     const now = await $.clock.now()
-    const { statuses, severities, categories, uncounted, error } = await read($, board)
+    const { statuses, severities, categories, uncounted, isHumanReview, error } = await read($, board)
     // The review file's findings by status: a row per letter that its findings carry,
     // then per outside label, as the agents table has a row per reviewer,
     // and a column per status, in the order of the file's status lines,
+    // but for posted, which shows only for a review of an MR or once a finding is Posted,
     // then a column per severity, worst first, each with 0 where it has no findings,
     // so that the table keeps its columns and its width,
-    // and under all the row's findings that it counts under a status, with the totals under them,
+    // and under all the row's findings that it counts under a status,
+    // with the totals under them when there are two rows or more,
     // and a dotted line after the letters, the statuses' columns and the severities',
     // and under the tables, each lack that leaves findings out of a count, with the first three.
     // Both tables fill COLUMNS, as the rounds table does,
@@ -3555,7 +3725,12 @@ export const register: Register = on => {
     const letters = [...new Set(Object.values(statusCounts).flatMap(counts => Object.keys(counts)))].sort(
       (a, b) => Number(a.length > 1) - Number(b.length > 1) || a.localeCompare(b),
     )
-    const statusNames = Object.keys(STATUSES)
+    // The posted column only for a review of a colleague's MR, or once a finding is Posted,
+    // as no other review posts findings
+    const statusNames = Object.keys(STATUSES).filter(
+      name =>
+        name !== 'posted' || isHumanReview === true || Object.values(statusCounts.posted ?? {}).some(count => count > 0),
+    )
     const countOf = (letter: string, name: string) => statusCounts[name]?.[letter] ?? 0
     const allOf = (letter: string) => statusNames.reduce((sum, name) => sum + countOf(letter, name), 0)
     const totalOf = (name: string) => letters.reduce((sum, letter) => sum + countOf(letter, name), 0)
@@ -3601,7 +3776,7 @@ export const register: Register = on => {
     )
     // The review file's findings by category, a row per letter or label as in the findings table,
     // and a column per category, in the order of the format-findings skill's list,
-    // with 0 where it has no findings, and the totals under them
+    // with 0 where it has no findings, and the totals under them when there are two rows or more
     const categoryCounts = categories ?? {}
     const categoryNames = Object.keys(CATEGORIES)
     const categoryOf = (letter: string, name: string) => categoryCounts[name]?.[letter] ?? 0
@@ -3621,6 +3796,8 @@ export const register: Register = on => {
     const linedOf = (line: string | undefined) =>
       (line ?? '').split('┊').flatMap((part, i) => (i === 0 ? [part] : [<Text dimColor>┊</Text>, part]))
     const hasFindings = letters.length > 0
+    // A total row only under two letters or labels or more, as under one it repeats that row
+    const hasTotal = letters.length > 1
     const isTitled = !(await hasTabs($))
     return (
       <Box flexDirection="column">
@@ -3637,7 +3814,7 @@ export const register: Register = on => {
             {findingLines.slice(1, -1).map(line => (
               <Text dimColor>{linedOf(line)}</Text>
             ))}
-            <Text>{linedOf(findingLines.at(-1)?.replace(/^ {5}/, 'total'))}</Text>
+            {hasTotal && <Text>{totaled(findingLines.at(-1))}</Text>}
           </Box>
         )}
         {hasFindings && <Text> </Text>}
@@ -3648,7 +3825,7 @@ export const register: Register = on => {
             {categoryLines.slice(1, -1).map(line => (
               <Text dimColor>{line}</Text>
             ))}
-            <Text>{categoryLines.at(-1)?.replace(/^ {5}/, 'total')}</Text>
+            {hasTotal && <Text>{totaled(categoryLines.at(-1))}</Text>}
           </Box>
         )}
         {hasFindings && (uncounted ?? []).length > 0 && <Text> </Text>}

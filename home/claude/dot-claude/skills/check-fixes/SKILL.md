@@ -44,10 +44,10 @@ check that first and most closely, and still check the rest.
 ## Check each finding
 
 Of a review file, read only the findings the request names
-and those its "Status" section lists as Open, Disputed or Posted,
+and those its "Status" section lists as Open, Question, Disputed or Posted,
 as a long review holds more findings than a context does.
 For every finding that is not Declined or Accepted,
-that the request names, that is still Open, Disputed or Posted,
+that the request names, that is still Open, Question, Disputed or Posted,
 or, in the last rendered list, whose code the fix set touches,
 leaving out the changes the request names as no part of the work:
 
@@ -95,8 +95,8 @@ Render only, as when the user asks what is left:
 - findings genuinely left: untouched or partly fixed, under their original numbers,
   a partly fixed one rewritten to describe only what is left,
   or per the `review-human` skill if posted.
-  Call one that is open for the user's answer, as its `- Progress:` field says,
-  open, not something the review waits on, since it holds nothing up.
+  Call one whose status is Question, as it waits on the user's decision, a question for the user,
+  not something the review waits on, since it holds nothing up.
   A partly fixed finding kept in a review file, which keeps each finding's text as its record,
   keeps its text instead, with a `- Progress:` field saying what is done and what is left,
   except a comment for an MR, per the `review-human` skill:

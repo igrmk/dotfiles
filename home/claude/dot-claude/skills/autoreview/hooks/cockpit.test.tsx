@@ -25,7 +25,7 @@ const BOARD = {
     commit: 'c95922fdbba111b8', hasNewChanges: true,
   }],
   statuses: {
-    open: { A: 1 }, disputed: { B: 2 }, fixed: { A: 186, B: 152, C: 193, XIG: 3 }, accepted: { A: 1 },
+    open: { A: 1 }, question: { B: 1 }, disputed: { B: 2 }, fixed: { A: 186, B: 152, C: 193, XIG: 3 }, accepted: { A: 1 },
     declined: { A: 6, B: 6, C: 6 }, posted: { C: 1 },
   },
   severities: { critical: { A: 1 }, major: { B: 20, C: 30 }, minor: { A: 100, XIG: 3 } },
@@ -76,7 +76,7 @@ async function drawn(
   on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
   on('state.get', (_, e) => {
     const key = JSON.stringify(e)
-    if (key.includes('"board"')) return { value: { value: { shape: 'board-52', value: board }, version: 1 } }
+    if (key.includes('"board"')) return { value: { value: { shape: 'board-54', value: board }, version: 1 } }
     if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: USAGE }, version: 1 } }
     if (key.includes('"unit"')) return { value: { value: { shape: 'unit-1', value: unit }, version: 1 } }
     return { value: { value: undefined, version: 0 } }
@@ -88,9 +88,22 @@ async function drawn(
       scroll: { offset: 0, bodyRows: 60 }, view: {},
     },
   })
-  const lines = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  // A Text drawn within another's line, as a dim part of it, is no line of its own,
+  // though findAll lists it after the Text that holds it
+  const found = await ui.findAll({ type: 'Text' })
+  const lines: string[] = []
+  for (let i = 0; i < found.length; i += 1 + textsIn(found[i]?.children ?? [])) lines.push(found[i]?.text ?? '')
   await ui.unmount()
   return lines
+}
+
+// How many Texts an element's children hold, at any depth
+function textsIn(children: unknown[]): number {
+  return children.reduce<number>((sum, child) => {
+    if (typeof child !== 'object' || child === null) return sum
+    const one = child as { type?: string; children?: unknown[] }
+    return sum + (one.type === 'Text' ? 1 : 0) + textsIn(one.children ?? [])
+  }, 0)
 }
 
 for (const columns of [82, 60]) {
@@ -148,6 +161,30 @@ test('the rounds table shows no counts for a round with an unrated finding', asy
   expect(lines.find(line => /^A +37 /.test(line))).toMatch(/ 1\.0k +200$/)
 })
 
+// The rounds table totals the reviewers' round tokens, or their costs,
+// and their last results' new findings,
+// the findings left blank while one of those is unrated, as each row's are
+const roundsTotal = (lines: string[]) =>
+  lines.slice(lines.findIndex(line => line.startsWith('ROUND'))).find(line => line.startsWith('total'))
+
+test('the rounds table totals the reviewers\' round tokens and new findings', async (...args) => {
+  expect(roundsTotal(await drawn(args, BOARD, COCKPIT, 82))).toMatch(/^total[ ·]+ 3\.0k +600 +3 +0 +36$/)
+})
+
+test('in dollars, the rounds table totals the reviewers\' round costs and new findings', async (...args) => {
+  const lines = await drawn(args, BOARD, COCKPIT, 82, undefined, 'dollars')
+  expect(roundsTotal(lines)).toMatch(/^total[ ·]+ \$4\.50 +3 +0 +36$/)
+})
+
+test('the rounds table totals the new findings of the rows that show counts', async (...args) => {
+  // A's last result has an unrated finding, so its row shows no counts, and B's and C's are summed
+  const unrated = {
+    ...BOARD,
+    reviewers: BOARD.reviewers.map((one, i) => (i === 0 ? { ...one, lastSeverities: { minor: 2, unrated: 1 } } : one)),
+  }
+  expect(roundsTotal(await drawn(args, unrated, COCKPIT, 82))).toMatch(/^total[ ·]+ 3\.0k +600 +2 +0 +24$/)
+})
+
 // The findings pane tells a review file it has not read from one with no findings,
 // names the findings that a count leaves out, and draws the board's error
 test('the findings pane says when it has read no review file', async (...args) => {
@@ -167,20 +204,23 @@ test('the findings pane names the findings it could not count, without saying it
 })
 
 test('the findings pane names uncounted findings and draws the error', async (...args) => {
-  const failed = { ...BOARD, uncounted: ["A2 has no severity of the list in (category, severity) at the heading's end"], error: { text: 'review does not read', since: now - 6e4 } }
+  const failed = { ...BOARD, uncounted: ['A2 has no `- Severity:` field of the list'], error: { text: 'review does not read', since: now - 6e4 } }
   const lines = await drawn(args, failed, FINDINGS, 82)
-  expect(lines).toContain("Left out of a count: A2 has no severity of the list in (category, severity) at the heading's end")
+  expect(lines).toContain('Left out of a count: A2 has no `- Severity:` field of the list')
   expect(lines.at(-1)).toStartWith('Error: review does not read since ')
 })
 
 // Both tables keep every column, with 0 where it has no findings, and fill 82 columns,
 // as the rounds table does, with the spare columns in the label's,
-// so that no gap between the columns' names passes two spaces
-for (const board of [BOARD, SETTLED]) {
-  const name =
-    board === BOARD
-      ? 'the findings pane fits findings of every status to 82 columns'
-      : 'the findings pane shows every column for settled findings'
+// so that no gap between the columns' names passes two spaces,
+// but for the posted column, which shows once a finding is Posted or for a review of an MR
+const POSTED = 'FINDINGS ┊ open  quest  disput  fixed accept declin posted ┊ crit  maj  min ┊  all'
+const UNPOSTED = 'FINDINGS    ┊ open  quest  disput  fixed  accept  declin ┊ crit   maj   min ┊  all'
+for (const [name, board, heading] of [
+  ['the findings pane fits findings of every status to 82 columns', BOARD, POSTED],
+  ['the findings pane shows every column but posted for settled findings', SETTLED, UNPOSTED],
+  ['the findings pane shows the posted column for a review of an MR', { ...SETTLED, isHumanReview: true }, POSTED],
+] as const) {
   test(name, async (...args) => {
     const lines = await drawn(args, board, FINDINGS, 82)
     expect(lines[0]).toBe('AUTOREVIEW FINDINGS')
@@ -192,7 +232,7 @@ for (const board of [BOARD, SETTLED]) {
     // Two spaces at most between the columns' names, and the spare columns in the label's
     expect(categories).toBe('CATEGORY    correct  robust  efficiency  simplify  consistency  style  tests  docs')
     const findings = lines.find(line => line.startsWith('FINDINGS'))
-    expect(findings).toBe('FINDINGS   ┊ open  disput  fixed  accept  declin  posted ┊ crit   maj   min ┊  all')
+    expect(findings).toBe(heading)
     expect([categories?.length, findings?.length]).toEqual([82, 82])
     expect(Math.max(...lines.map(line => line.length))).toBe(82)
   })
@@ -246,4 +286,38 @@ test('the rounds table shows counts for a round whose unrated count is 0', async
   const rated = { ...BOARD, reviewers: BOARD.reviewers.map(one => ({ ...one, lastSeverities: { minor: 2, unrated: 0 } })) }
   const lines = await drawn(args, rated, COCKPIT, 82)
   expect(lines.find(line => /^A +37 /.test(line))).toMatch(/ +0 +0 +2$/)
+})
+
+test('a total row leads from its label to its first figure with a dot every three columns', async (...args) => {
+  const lines = await drawn(args, BOARD, COCKPIT, 82)
+  expect(roundsTotal(lines)).toMatch(/^total  ·(  ·)* {2,4}3\.0k/)
+})
+
+// The same with a single reviewer, whose findings carry its letter alone
+const SINGLE = {
+  ...BOARD,
+  reviewers: [BOARD.reviewers[0]],
+  statuses: { fixed: { A: 3 } }, severities: { minor: { A: 3 } }, categories: { docs: { A: 3 } },
+}
+
+test('with one reviewer, the Cockpit totals the agents but not the rounds', async (...args) => {
+  // The agents table sums DEV's row and A's, and the rounds table A's alone
+  const lines = await drawn(args, SINGLE, COCKPIT, 82)
+  expect(lines.filter(line => line.startsWith('total'))).toHaveLength(1)
+  expect(roundsTotal(lines)).toBeUndefined()
+})
+
+test('with one agent, the Cockpit draws no total row', async (...args) => {
+  const lines = await drawn(args, { ...SINGLE, developer: undefined }, COCKPIT, 82)
+  expect(lines.some(line => line.startsWith('total'))).toBe(false)
+})
+
+test('the findings pane draws no total row under one letter', async (...args) => {
+  expect((await drawn(args, SINGLE, FINDINGS, 82)).some(line => line.startsWith('total'))).toBe(false)
+})
+
+test('the findings pane draws its total rows with no leader', async (...args) => {
+  const totals = (await drawn(args, BOARD, FINDINGS, 82)).filter(line => line.startsWith('total'))
+  expect(totals).toHaveLength(2)
+  expect(totals.some(line => line.includes('·'))).toBe(false)
 })

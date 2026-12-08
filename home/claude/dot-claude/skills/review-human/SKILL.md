@@ -15,13 +15,14 @@ instead of the fields of the `format-findings` skill.
 Put this sentence once in the review file's header:
 "Each open finding is one comment to paste on its anchor line."
 Only a file with that sentence gets comments, and it keeps them in any conversation.
+Write it word for word, as the `autoreview` plugin looks for it to show the posted column.
 When the user asks for comments mid-review, rewrite the open findings in the file.
 When the user asks for the fields back, drop the sentence and give the open findings their fields.
 
 ## Layout
 
 - The heading is the finding's number and anchor only, e.g. `### 5. pkg/store/query.py:42`:
-  an MR comment has no summary or category.
+  an MR comment has no summary, category or severity.
 - Anchor on a line of a file the MR changes, since GitLab takes line comments only there;
   for a defect elsewhere, anchor on the changed line that causes it.
 - Under the heading and its `- Status:` field, per the `review-file` skill,
@@ -34,7 +35,7 @@ When the user asks for the fields back, drop the sentence and give the open find
   It becomes `Fixed` once the MR fixes it, or `Declined` once the user accepts a decline.
   A partly fixed one also becomes `Fixed`, and what is left becomes a new finding.
   One not posted yet that the MR fixes in part stays `Open`, rewritten to ask only for what is left.
-- A comment no longer `Open` or `Posted` keeps its text as the record,
+- A comment no longer `Open`, `Question` or `Posted` keeps its text as the record,
   with only the outcome above it, after its status:
   a `- Fix:` naming the change, or a `- Declined:` with the reason.
   A disputed decline keeps its `- Declined:` field,

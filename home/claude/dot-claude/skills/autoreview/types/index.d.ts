@@ -43,8 +43,8 @@ export type Reviewer = {
   rounds: number
   // How many new findings its last result gave of each severity, as `{ critical: 1, minor: 3 }`,
   // those that carry its letter numbered past the highest its earlier results gave that letter,
-  // and as `unrated` those with no severity of the list at the heading's end,
-  // in (category, severity) or (category, severity, judgment call),
+  // and as `unrated` those with no severity of the list,
+  // in their `- Severity:` fields or at their headings' end,
   // for which the rounds table shows no counts
   lastSeverities?: Record<string, number>
   // When its last round finished, by its result, in milliseconds since the epoch
@@ -106,12 +106,12 @@ export type Developer = {
   // and one withdrawn that no round went on with yet, which counts as the one under way;
   // what it does in the round under way and since when,
   // as fixing once a result of the round found something, from the first such result,
-  // while a task is out and after that during its turns, or listening otherwise,
-  // as the row shows it neither idle nor paused;
-  // while fixing,
+  // until the next round starts, a reviewer is launched with no task out, or the review pauses,
+  // or listening otherwise, as the row shows it neither idle nor paused;
+  // while fixing with a task out or during its turns,
   // when its fixing's clock would have started had no gap between its turns stopped it,
   // from which the pane works out how long it has fixed,
-  // and while listening between its turns mid-fixing,
+  // and while fixing between its turns with no task out,
   // how long that fixing ran up to its last turn's end;
   // and how long its last fixing took, and the one before it,
   // each from a round's first result that found something to the next round's start,
@@ -140,10 +140,7 @@ export type Snapshot = {
   // The repository, by the name of its main worktree's folder,
   // and the branch checked out in its checkout,
   // or the branch that a rebase under way detached it from, or `detached` when it has none,
-  // or empty when git fails to tell;
-  // when that checkout is gone, the name of its repository's folder,
-  // the folder above `.claude/worktrees` for a worktree there, else its own,
-  // as isGone says, and no branch
+  // or empty when git fails to tell
   repo?: string
   branch?: string
   // Its snapshot in that task
@@ -155,8 +152,6 @@ export type Snapshot = {
   // when git fails at it, or when no checkout is named, by nothingNewAt or the task
   hasNewChanges?: boolean
   isChecking?: boolean
-  // Whether its checkout is gone
-  isGone?: boolean
 }
 
 export type Board = {
@@ -174,22 +169,27 @@ export type Board = {
   // and by the letter they carry, or the label of findings from outside the reviewers, as XIG
   statuses?: Record<string, Record<string, number>>
   // How many of the findings that statuses counts have each severity, critical, major or minor,
-  // in (category, severity) or (category, severity, judgment call) at the heading's end,
+  // in their `- Severity:` fields, else at their headings' end, as older review files give it,
   // by the letter or the label they carry, as for statuses
   severities?: Record<string, Record<string, number>>
   // How many of the findings that statuses counts have each category
-  // of the format-findings skill's list, first in the parentheses at the heading's end,
+  // of the format-findings skill's list, in their `- Category:` fields,
+  // else first in the parentheses at their headings' end,
   // by the letter or the label they carry, as for statuses
   categories?: Record<string, Record<string, number>>
   // The findings that a count leaves out for what they lack,
   // each lack once with the first three findings that have it and how many more do,
   // as "A1, A2, A3 and 642 more have no `- Status:` field under its heading":
   // a `- Status:` field under its heading with a status of the review-file skill's,
-  // a severity of the format-findings skill's list
-  // in (category, severity) or (category, severity, judgment call) at the heading's end,
-  // or a category of its list first in the parentheses at the heading's end.
+  // or a `- Severity:` or `- Category:` field with one of the format-findings skill's lists,
+  // or in an older review file the same in the parentheses at the heading's end,
+  // and those whose heading is in a code fence, which count as no finding.
   // The board holds neither these nor the counts while the review file has not read.
   uncounted?: string[]
+  // Whether the review file is a review of a colleague's MR,
+  // by the sentence the review-human skill puts in its header,
+  // for which the findings table shows the posted column, as it does once a finding is Posted
+  isHumanReview?: boolean
   // Whether the state file says the review is paused
   isPaused?: boolean
   // The window whose start lifts the review's pause at its limit, as `five_hour`,

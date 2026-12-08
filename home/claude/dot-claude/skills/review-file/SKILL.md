@@ -33,7 +33,7 @@ the file keeps every finding in place, per the "The file" section.
   adding each at the end of the file as it comes,
   and never move one, so that nothing jumps while the user watches the file.
   Give each a `- Status:` field right after its heading:
-  `Open`, `Disputed`, `Fixed`,
+  `Open`, `Question` for a finding that waits only on the user's decision, `Disputed`, `Fixed`,
   `Accepted` for a finding that is no judgment call and whose own Fix asks to change nothing,
   `Declined`, or `Posted` for a comment posted on a colleague's MR, per the `review-human` skill.
   A judgment call left as is is Declined, per the `format-findings` skill,
@@ -44,6 +44,13 @@ the file keeps every finding in place, per the "The file" section.
   and the status lines.
   The outcome fields are the `- Fix:` of a fixed finding, naming the change made,
   `- Accepted:`, `- Declined:`, `- Disputed:` and `- Progress:`.
+- Give each finding its category and its severity, per the `format-findings` skill,
+  each as a field of its own right after its status, `- Category:` and then `- Severity:`,
+  in place of the parentheses that end a finding's heading in a reply,
+  so that its heading is its number and summary alone, as `### A12. Query runs once per row`,
+  except a comment for an MR, which carries neither, per the `review-human` skill.
+  Mark a judgment call after its severity, as `- Severity: minor, judgment call`,
+  and a finding that its review found only plausible so too, as `- Severity: major, plausible`.
 - In the "Status" section, give a plain line per status that has findings, with their numbers,
   such as `Open: A3`, in the order of the statuses above, each line's numbers in the file's order,
   wrapped per the `reflow` skill,
@@ -56,7 +63,7 @@ the file keeps every finding in place, per the "The file" section.
   as its fix was made, and its `- Fix:` field goes on to name that change, once someone notices it.
   One whose defect the change brings back, as a revert does, is Open again,
   its `- Fix:` field naming that change.
-- When a change moves the code that an open, disputed or posted finding points at,
+- When a change moves the code that an open, question, disputed or posted finding points at,
   update the line numbers,
   in its Path and other fields and in a heading's anchor per the `review-human` skill alike,
   so that gF still lands on them.
@@ -74,10 +81,14 @@ the file keeps every finding in place, per the "The file" section.
   so give each record what it measured and what that gave, so that it stands on its text alone.
 - A finding fixed in part, with the rest declined, is Fixed,
   with a `- Declined:` field for that rest.
-  One whose rest is still to do, or waits, such as on the user's answer, stays Open,
-  with a `- Progress:` field right after `- Path:`
-  saying what is done and what is left or what it waits for,
+  One whose rest is still to do stays Open,
+  and one that waits only on the user's decision is Question,
+  each with a `- Progress:` field right after `- Path:`
+  saying what is done and what is left or what it asks the user,
   except a comment for an MR, which the `review-human` skill handles.
+  Once the user answers, a Question finding becomes Open,
+  with the answer in its `- Progress:` field, or, when the answer is to change nothing,
+  Accepted or Declined, as the list above tells them apart, with the user's reason.
 - The user runs vim from the reviewed repo's checkout.
   Put the command that checks out what was reviewed in the header,
   adding `git pull` when the local branch is behind its upstream.
@@ -105,7 +116,7 @@ the file keeps every finding in place, per the "The file" section.
   or when first updating a file whose layout or statuses differ from this skill's,
   to put it in this one,
   such as a file with `## Open`, `## Fixed` and `## Declined` sections
-  in place of `- Status:` fields,
+  in place of `- Status:` fields, or with each finding's category and severity in its heading,
   or with a status this skill no longer has, as `Dropped`, which is now `Fixed`,
   its `- Dropped:` field going into its `- Fix:` field.
   Then rename a `.md` file to `.review`, where the editor colors the statuses,
@@ -125,13 +136,14 @@ keeps one file for the findings of all of them, with no letter in its name.
 
 - Add each finding as it arrives, keeping the reviewer's wording,
   and give it the layout of the "The file" section where it lacks it:
-  plain labels, a severity in its heading per the `format-findings` skill, assessed by you,
+  plain labels, its category and severity in their fields, assessed by you where it lacks them,
   its locations per the "Paths" section,
   and wrapped per the "The file" section.
   Replace it when the reviewer renders it again, such as with its Path's line moved,
   or as partly fixed, with a `- Progress:` field,
   keeping the outcome fields this session gave it, and its status,
-  unless the rendering finds it left, which makes it Open,
+  unless the rendering finds it left, which makes it Open, but for a Question one,
+  which stays so until the user answers,
   or disputes its decline, which makes it Disputed,
   and merging the new rendering's `- Progress:` field into the one it has.
 - Change only its status, the outcome fields that go with it and its line numbers,

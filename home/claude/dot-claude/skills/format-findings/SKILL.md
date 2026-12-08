@@ -57,7 +57,8 @@ Every rendered finding carries every field:
   as a wrong doc or rule that someone follows, or costs much,
   and minor when it costs little, as an unclear comment, a wrong one that nothing acts on,
   style or a small simplification.
-  Mark a judgment call after it, e.g. `(style, minor, judgment call)`.
+  Mark a judgment call after it, e.g. `(style, minor, judgment call)`,
+  and a finding that its review found only plausible so too, e.g. `(correctness, major, plausible)`.
 - The failure scenario is concrete: inputs, state, then the outcome.
   A measured figure goes there, with where it was measured.
 - `Fix:` names the one change that resolves it.
