@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Print a session's live context from its transcript as text:
+its last compaction summary, the messages that compaction kept,
+and every message, queued prompt, tool call and tool result after it,
+in order, whole, leaving out its thinking and that of earlier renderings it read,
+as a model's reasoning handed to another can trip the model's safeguards,
+for a new reviewer to read as its previous live context."""
+import json
+import os
+import re
+import sys
+
+# The line that hands a transplanted session its previous live context, by its absolute path,
+# as the autoreview skill words it now and as it worded it before,
+# and not a placeholder, as `<path>`, that a quote of the skill holds.
+# Wherever the transcript holds it, it names an earlier rendering, whose thinking a read of it loses
+PREVIOUS = re.compile(
+    r'The file\s+[`\'"]?(/[^\s`\'"]+)[`\'"]?\s+'
+    r'is (?:the transcript of )?your previous (?:live context|habitat)'
+)
+# A passage of thinking in a read of an earlier rendering,
+# from its line to the next message, tool call or tool result,
+# each line maybe numbered by every read it went through,
+# and a tool result's first line marked as one
+PREFIX = r'^(?:\s*\d+\t|\[tool result\] )*'
+THINKING = re.compile(PREFIX + r'\[thinking\] ')
+PART = re.compile(PREFIX + r'(?:## (?:user|assistant)$|\[tool call |\[tool result\] )')
+# A line as a read numbers it, with its number and its text
+NUMBERED = re.compile(r'^\s*(\d+)\t(.*)$')
+# The number that a `cat -n` or a `grep -n` puts before a line
+NUMBER = re.compile(r'^(?:\s*\d+\t|\d+[:-])')
+# A Bash read of a slice of lines, as `sed -n '120,160p'`, with its first and last line,
+# and a command that is that read alone, of one file
+SED = re.compile(r"""\bsed\s+-n\s+['"]?(\d+)(?:,(\d+))?p""")
+SED_ALONE = re.compile(r"""\s*sed\s+-n\s+['"]?\d+(?:,\d+)?p['"]?\s+\S+\s*""")
+
+
+def strings(value):
+    """Yield every string a record holds, at any depth,
+    as its text reads, not as JSON escapes it."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for one in value.values():
+            yield from strings(one)
+    elif isinstance(value, list):
+        for one in value:
+            yield from strings(one)
+
+
+def result_text(part):
+    """Return a tool result's content as text."""
+    result = part.get('content')
+    if isinstance(result, str):
+        return result
+    return '\n'.join(one.get('text', '') for one in result or [] if isinstance(one, dict))
+
+
+def unthought(text):
+    """Return a text with the passages of thinking it quotes left out, but for their blank lines."""
+    out, is_thinking = [], False
+    for line in text.split('\n'):
+        if THINKING.match(line):
+            is_thinking = True
+        elif is_thinking and PART.match(line):
+            is_thinking = False
+        if not is_thinking or not line.split('\t')[-1].strip():
+            out.append(line)
+    return '\n'.join(out)
+
+
+def thinking_numbers(lines):
+    """Return the numbers of the thinking lines of a rendering,
+    given as its lines by their numbers."""
+    numbers, is_thinking = set(), False
+    for number in sorted(lines):
+        if THINKING.match(lines[number]):
+            is_thinking = True
+        elif is_thinking and PART.match(lines[number]):
+            is_thinking = False
+        if is_thinking and lines[number].strip():
+            numbers.add(number)
+    return numbers
+
+
+def numbered(text, how):
+    """Return a read's lines, each with its number in the rendering and its text there,
+    or no number, by how it read them: as the Read tool numbers them, given as 'read',
+    from its first line on for a slice that a Bash `sed` printed, given as its first and last line
+    and whether the command is that `sed` alone, and else with no numbers."""
+    lines = text.split('\n')
+    if how is None:
+        return [(None, line, None) for line in lines]
+    if how != 'read':
+        first, last, is_alone = how
+        # The newline that ends the output gives no line
+        body = lines[:-1] if lines and not lines[-1] else lines
+        # A command that printed more than the slice, as a `wc` beside it, numbers none of it
+        if not is_alone and len(body) != last - first + 1:
+            return [(None, line, None) for line in lines]
+        return [(first + i, line, line) for i, line in enumerate(body)] + [(None, '', None)] * (len(lines) - len(body))
+    matches = [NUMBERED.match(line) for line in lines]
+    # Numbers as Read gives them run on from the first line, one by one,
+    # where those that a `cat` of a rendering shows are what the rendering quotes
+    start = int(matches[0][1]) if matches and matches[0] else None
+    if start is None or any(one is None or int(one[1]) != start + i for i, one in enumerate(matches) if one or lines[i]):
+        return [(None, line, None) for line in lines]
+    return [(int(one[1]), line, one[2]) if one else (None, line, None) for line, one in zip(lines, matches)]
+
+
+def on_disk(path):
+    """Return the lines of an earlier rendering as it is now, by their numbers,
+    and the numbers of its thinking lines, or None when it is gone."""
+    # Only a regular file, read whole, holds a rendering
+    if not os.path.isfile(path):
+        return None
+    try:
+        lines = dict(enumerate(open(path, encoding='utf-8', errors='replace').read().split('\n'), 1))
+    except OSError:
+        return None
+    return lines, thinking_numbers(lines)
+
+
+def unthought_read(text, read, reads):
+    """Return a read of an earlier rendering, given as its file and how it read it,
+    with its thinking left out.
+    A read whose lines have numbers loses the lines that are thinking by their numbers:
+    in the rendering as it is now, when it holds what the read shows there,
+    else in the rendering as all the session's reads of it show it, in whatever order.
+    A read with no numbers, as a Bash `cat`, `grep` or `wc`, starts outside thinking,
+    and loses, before its first message, tool call or tool result,
+    the lines that are thinking in the rendering, as it is now or as the reads show it,
+    with or without a number that a `cat -n` or a `grep -n` puts before them,
+    as it may start inside a passage."""
+    file, how = read
+    lines = numbered(text, how)
+    if file not in reads['disk']:
+        reads['disk'][file] = on_disk(file)
+    disk = reads['disk'][file]
+    if all(number is None for number, _, _ in lines):
+        thought = {line for one in ([disk] if disk else []) + [reads['shown'].get(file, ({}, set()))]
+                   for line in (one[0][number] for number in one[1])}
+        kept = unthought(text).split('\n')
+        first = next((i for i, line in enumerate(kept) if PART.match(line)), len(kept))
+        return '\n'.join(line for i, line in enumerate(kept)
+                         if i >= first or line not in thought and NUMBER.sub('', line, count=1) not in thought)
+    numbers = reads['shown'].get(file, ({}, set()))[1]
+    # A `cat -n` slice shows each line with its number before it
+    if disk is not None and all(disk[0].get(number) in (shown, NUMBER.sub('', shown, count=1))
+                                for number, _, shown in lines if number is not None):
+        numbers = disk[1]
+    return '\n'.join(line for number, line, _ in lines if number not in numbers)
+
+
+def text_of(content, reads):
+    """Return a message's content as text,
+    without its thinking or the thinking its tool results quote,
+    which a read of an earlier rendering, as `reads` names it by its call,
+    loses even where a passage starts before the read."""
+    if isinstance(content, str):
+        return content
+    out = []
+    for part in content or []:
+        kind = part.get('type')
+        if kind == 'text':
+            out.append(part.get('text', ''))
+        elif kind == 'tool_use':
+            out.append(f"[tool call {part.get('name', '')}] " + json.dumps(part.get('input', {}), ensure_ascii=False))
+        elif kind == 'tool_result':
+            read = reads['read'].get(part.get('tool_use_id'))
+            text = result_text(part)
+            out.append('[tool result] ' + (unthought(text) if read is None else unthought_read(text, read, reads)))
+    return '\n'.join(out)
+
+
+def main(path):
+    records = []
+    with open(path, encoding='utf-8') as file:
+        for line in file:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            # A line that is no record, as a list, is no part of the context
+            if isinstance(record, dict):
+                records.append(record)
+    # Every earlier rendering the transcript names
+    renderings = {path for record in records for text in strings(record) for path in PREVIOUS.findall(text)}
+    # Each read of an earlier rendering, through any tool, as Read or a Bash `sed`, by its call,
+    # as the rendering it names in its input and how it read it,
+    # and each rendering as all the session's reads of it show it, by line number,
+    # and its thinking lines
+    reads = {'read': {}, 'disk': {}, 'shown': {}}
+    shown = {}
+    for record in records:
+        for part in (record.get('message') or {}).get('content') or []:
+            if not isinstance(part, dict):
+                continue
+            if part.get('type') == 'tool_use':
+                named = [path for text in strings(part.get('input')) for path in renderings if path in text]
+                if named:
+                    command = str((part.get('input') or {}).get('command', ''))
+                    sed = SED.search(command)
+                    how = ('read' if part.get('name') == 'Read'
+                           else (int(sed[1]), int(sed[2] or sed[1]), bool(SED_ALONE.fullmatch(command))) if sed
+                           else None)
+                    reads['read'][part.get('id')] = (named[0], how)
+            elif part.get('type') == 'tool_result' and part.get('tool_use_id') in reads['read']:
+                file, how = reads['read'][part.get('tool_use_id')]
+                for number, _, text in numbered(result_text(part), how):
+                    if number is not None:
+                        shown.setdefault(file, {})[number] = text
+    reads['shown'] = {file: (lines, thinking_numbers(lines)) for file, lines in shown.items()}
+    # From the last compaction on, with the messages it kept word for word right after its summary,
+    # else right after the boundary when it names no summary,
+    # as the session saw them, though the transcript holds them before it,
+    # as that is all the session holds; else from the start
+    marks = [i for i, record in enumerate(records)
+             if record.get('type') == 'system' and record.get('subtype') == 'compact_boundary']
+    held = records[marks[-1] if marks else 0:]
+    if marks:
+        kept = ((records[marks[-1]].get('compactMetadata') or {}).get('preservedMessages') or {})
+        before = {record.get('uuid'): record for record in records[:marks[-1]]}
+        preserved = [before[uuid] for uuid in kept.get('uuids') or [] if uuid in before]
+        anchor = kept.get('anchorUuid')
+        at = next((i + 1 for i, record in enumerate(held) if anchor and record.get('uuid') == anchor), 1)
+        held = held[:at] + preserved + held[at:]
+    parts = []
+    for record in held:
+        attachment = record.get('attachment') or {}
+        # A prompt that came while a turn ran, as a task or a withdrawal, is the user's
+        if record.get('type') == 'attachment' and attachment.get('type') == 'queued_command':
+            role, text = 'user', text_of(attachment.get('prompt'), reads)
+        elif record.get('type') in ('user', 'assistant'):
+            message = record.get('message') or {}
+            role = message.get('role') or record.get('type')
+            text = text_of(message.get('content'), reads)
+        else:
+            continue
+        if text.strip():
+            parts.append(f'## {role}\n{text}')
+    print('\n\n'.join(parts))
+
+
+if __name__ == '__main__':
+    main(sys.argv[1])

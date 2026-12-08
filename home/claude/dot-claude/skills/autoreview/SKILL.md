@@ -49,9 +49,13 @@ and send what changed meanwhile after it, as a report,
 per the "When the work changes otherwise" section.
 
 Each reviewer works in worktrees of its own, one per repository of the work,
-`<that repository's main worktree>/.claude/worktrees/rw-<letter>`,
+`<that repository's main worktree>/.claude/worktrees/<review>-rw-<letter>`,
 which this session makes, detached, before it starts the reviewer,
 and which the reviewer moves to the snapshot of each task.
+`<review>` is the review file's name without `.review`,
+as other sessions may run reviews of their own in the same repository at the same time,
+and two reviews never share a name:
+anything of a review's that another review could name too, as a worktree, carries the review's name.
 A repository of the work that shares its main worktree with one before it in the target,
 as another worktree of it, adds `-<folder>` to that path,
 `<folder>` being the name of its own folder.
@@ -225,10 +229,11 @@ so after the snapshot, leave yours with `ExitWorktree`, keeping it,
 and enter it again with `EnterWorktree` and its path once the state file has the reviewer.
 Take a snapshot and pick the reviewer's letter:
 the next one that no reviewer of the state file, no finding heading of the review file
-and no worktree of `git worktree list` in any repository of the work carries,
-with or without a `-<folder>`,
-as other sessions' reviewers in those repositories name their worktrees alike;
+and no worktree of this review, `<review>-rw-<letter>`, in any repository of the work carries,
+with or without a `-<folder>`;
 when the letters up to `z` are all taken, ask the user instead.
+A reviewer started before its worktrees took the review's name keeps the ones it has,
+as the state file names them.
 Make its worktree at the snapshot in each repository of the work,
 with `git worktree add --detach '<its worktree>' '<commit>'`,
 then start it with the Agent tool:
@@ -253,15 +258,18 @@ then start it with the Agent tool:
   ```
   Snapshot <commit>: run /code-review <level> --max-findings all <target> <letter>
   <absolute path of the worktree the snapshot was taken in>: <commit>
+  The review file is <its absolute path>.
   ```
 
-The task's second line names the snapshot's worktree, as every task does,
-per the "Snapshot" section.
+The lines below the task's opening name the snapshots' worktrees, one per repository,
+as every task's do, per the "Snapshot" section, and the next one the review file.
+Every task carries that line, "The review file is <its absolute path>.", worded so,
+as the plugin takes from it the review's name for the path of the reviewer's worktree.
 Its `<target>` is the state file's `target`, each open range ending at the snapshot,
 as `the ranges a..b and c..<commit> in <its worktree of the repository>,
 reading every file there by its absolute path`.
 With `warm`, the task is instead the last report sent to the other reviewers, as they got it,
-opening with the snapshots just taken, every repository's,
+opening with the snapshots just taken, every repository's, and the review file's line,
 and naming the snapshots that the report's changes start from, as "Compare <commit> with <commit>.",
 which the new one has no earlier task to know,
 so that the new one checks the latest fixes and changes and joins the next round;
@@ -271,6 +279,10 @@ Leave out the rules below the report's opening line, as the new one has its own 
 The `autoreview` plugin starts it in its worktree of the repository of the task's first snapshot,
 so that a path or a command of its own or of its subagents that names no worktree
 reads the snapshot, not this session's work.
+It finds that worktree only at the path above, as it builds that path itself,
+and refuses to start the reviewer when it is missing, naming the command that makes it,
+as a reviewer started elsewhere stays there for good.
+So name every worktree exactly as this skill does.
 It runs in this session's permission mode and with its allow and deny rules,
 and its permission prompts show in this session, where the user answers them.
 Give it the rules again in every later task, below the task's opening line,
@@ -302,7 +314,8 @@ You work in worktrees kept for you from task to task, one per repository of the 
 The line <path>: <commit> below a task's opening names where the fixing session took the snapshot,
 for its own use: work in your own worktrees alone.
 You start in your worktree of the first repository, where the fixing session's plugin starts you,
-else in the fixing session's own directory, which may hold its edits not yet committed,
+or, once that worktree has moved since you started, in the fixing session's own directory,
+which may hold its edits not yet committed,
 so never read, check or change the work outside your worktrees:
 run every command that reads or checks the work inside a named worktree,
 as git -C "<worktree>" ... or cd "<worktree>" && ..., a build or a test included,
@@ -356,7 +369,7 @@ when it started, the time of the launch, in local time, which the `autoreview` p
 and the level and the model it was started with.
 
 Keep the review's state in a state file beside the review file,
-`<name>.state.json` for `<name>.review`,
+`<review>.state.json` for `<review>.review`,
 as the `autoreview` plugin reads it there, in place of the review file's header:
 
 ```json
@@ -408,7 +421,7 @@ so that every task carries the note that the rest of the work is out of the revi
 `before`, where the state file has it, holds what this session did before the plugin counted it,
 in the shape of a reviewer's `before`, which the plugin adds to this session's row:
 its time, tokens and cost, with no rounds, as the rounds file keeps this session's reports.
-The plugin keeps a file of its own beside them, the rounds file, `<name>.rounds.json`:
+The plugin keeps a file of its own beside them, the rounds file, `<review>.rounds.json`:
 the rounds of each reviewer, from the tasks, withdrawals and results that pass through this session,
 and the tokens, cost, model, context and activity of each reviewer and of this session,
 as the "Autoreview Cockpit" section counts them.
@@ -437,27 +450,32 @@ as to give it a newer agent type or name, change into the new one.
 Adopt each by a transplant instead, which keeps nearly all it knows:
 
 - Once it has sent the result of every task it had, render its live context as text,
-  with the `habitat` script beside this skill:
-  `<this skill's folder>/habitat '<its transcript>' > '<a file in this session's scratchpad>'`,
+  with the `live-context` script beside this skill:
+  `<this skill's folder>/live-context '<its transcript>' > '<a file in this session's scratchpad>'`,
   its transcript being `~/.claude/projects/*/<session ID>.jsonl`,
   or for a subagent, `~/.claude/projects/*/<this session's ID>/subagents/agent-<agent ID>.jsonl`.
-  That is its last compaction summary and every message, tool call, result and shown thinking
-  after it, with long tool calls, results and thinking cut, each cut marked,
-  but for the messages and reports the old one wrote
-  and, when it was itself adopted, what it read of its previous habitat.
-- Start a reviewer as the "Start a reviewer" section says,
-  with the letter the old one carries when nothing but the old one carries it,
+  That is its last compaction summary, the messages that compaction kept,
+  and every message, tool call and result after it, whole,
+  so that the new one holds what the old one held.
+  It holds no thinking, as a model's reasoning handed to another can trip the model's safeguards.
+- Start a reviewer as the "Start a reviewer" section says, with the old one's model and level,
+  from its state file entry when it has one, else the arguments',
+  as the new one holds the old one's whole live context,
+  and with the letter the old one carries when nothing but the old one carries it,
   else the next one,
   keeping the old one's worktrees when the new one keeps its letter, rather than making them anew,
   but for an isolated worktree, which the last step removes.
   Move each kept worktree that is elsewhere with `git worktree move`
-  to the path the new one's name gives, where the plugin starts it.
+  to the path that the review and the new one's name give, where the plugin starts it.
   Below the rules, before its first task, give it the line
-  "The file <path> is the transcript of your previous habitat: read all of it as your own memory,
+  "The file <path> is your previous live context: read all of it as your own memory,
   in slices, before the task.
   Where it differs from the rules above, as in how you hand back results, follow the rules.",
   its first task being a report of what changed since the old one's last task, if anything did,
-  naming the letter its findings now carry when it differs from the transcript's.
+  naming the letter its findings now carry when it differs from the transcript's,
+  and when nothing did,
+  the old one's last task's `<path>: <commit>` lines, every repository's, in their order,
+  and the review file's line, which the plugin reads to start it in its worktree.
 - Give the new one, in its state file entry, the start of the old one,
   and as `before` what the rounds file lacks of the old one under the new one's name,
   which the `autoreview` plugin adds to the new one's row:
@@ -568,7 +586,8 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   the report says what problem the finding names and how it was fixed,
   or why it was accepted or declined,
   so that the reviewers that did not raise it check it without reading the review file.
-  The report also gives the review file's path, for the findings' other fields,
+  The report also gives the review file's line, "The review file is <its absolute path>.",
+  for the findings' other fields,
   ends with the status lines per the `review-status` skill and opens with:
 
   ```
@@ -584,7 +603,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
 Every change to the work goes to every reviewer, not only fixes of findings.
 Once a change other than a fix is done, such as one the user asked for,
 take a snapshot and send every reviewer the report of what changed
-since the last snapshot sent, with the review file's path, opening with:
+since the last snapshot sent, with the review file's line, opening with:
 
 ```
 Snapshot <commit>: run /check-fixes on this report.

@@ -72,6 +72,8 @@ const FIRST_TASK = new RegExp(`^${opening(COMMITS)}`, 'm')
 // A line of a task below its opening that names a repository's path and its snapshot,
 // maybe as a list item
 const PATH = new RegExp(`^(?:- )?(/[^\\n:]*): (${COMMIT})$`, 'gm')
+// A task's line that names the review file, per the autoreview skill
+const REVIEW_LINE = /^The review file is (`?)(\/.+?)\1\.\s*$/m
 // A usage limit's pause notice, which the limit loop sends,
 // by its window's name, its usage and its limit
 const pauseNotice = (name: string, percent: number, limit: number) =>
@@ -999,19 +1001,106 @@ function keepRounds($: EngineInterface, isNow = false): void {
   })
 }
 
-// Return a reviewer's worktree of the repository of the first snapshot its task names,
-// as the skill makes it, while it is there: `<main worktree>/.claude/worktrees/<name>`.
-async function worktreeFor($: EngineInterface, name: string, prompt: string): Promise<string | undefined> {
-  const [, where] = [...prompt.matchAll(PATH)][0] ?? []
-  if (where === undefined) return undefined
-  const ran = await $.process
-    .run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: where, timeoutMs: 20000 })
-    .catch(() => undefined)
-  const common = ran?.exitCode === 0 ? ran.stdout.trim() : ''
-  if (!common.endsWith('/.git')) return undefined
+// Return where a reviewer starts:
+// its worktree of the repository of the first snapshot its task names,
+// as the skill makes it, `<main worktree>/.claude/worktrees/<review>-<name>`,
+// `<review>` being the name of the review file that the task names, without `.review`,
+// so that the reviewers of reviews that share a repository never share a worktree;
+// or why it cannot start there, as a spawn's refusal,
+// as a reviewer started elsewhere stays there for good.
+async function worktreeFor($: EngineInterface, name: string, prompt: string): Promise<{ cwd: string } | { deny: string }> {
+  const [, where, commit] = [...prompt.matchAll(PATH)][0] ?? []
+  const review = REVIEW_LINE.exec(prompt)?.[2]?.split('/').at(-1)?.replace(/\.review$/, '')
+  const missing = [
+    ...(where === undefined ? ['the snapshot line, "<path>: <commit>",'] : []),
+    ...(review === undefined ? ['the review file line, "The review file is <path>.",'] : []),
+  ]
+  if (where === undefined || review === undefined) {
+    return { deny: `autoreview: ${name}'s first task lacks ${missing.join(' and ')} so ${name} cannot start in its worktree: add ${missing.length > 1 ? 'them' : 'it'}, per the autoreview skill, and start ${name} again.` }
+  }
+  const main = await mainWorktree($, where)
+  if (main === undefined) {
+    // A bare repository has no main worktree, which reviewers' worktrees go in
+    const isBare = await $.process
+      .run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: where, timeoutMs: 20000 })
+      .then(async ran => {
+        const common = ran.exitCode === 0 ? ran.stdout.split('\n')[0] : undefined
+        if (common === undefined) return false
+        const bare = await $.process.run(['git', '--git-dir', common, 'config', '--bool', 'core.bare'], { cwd: where, timeoutMs: 20000 })
+        return bare.exitCode === 0 && bare.stdout.trim() === 'true'
+      })
+      .catch(() => false)
+    if (isBare) {
+      return { deny: `autoreview: ${where}, where ${name}'s first task says the snapshot was taken, belongs to a bare repository, which has no main worktree to hold its reviewers' worktrees, so no reviewer can start for it.` }
+    }
+    return { deny: `autoreview: ${where}, where ${name}'s first task says the snapshot was taken, is gone, no worktree of a repository, or a worktree whose main worktree git cannot tell, as a separate git folder's linked worktree, so ${name} cannot start in its worktree: name a worktree of the repository that holds the snapshot, as "<path>: <commit>", per the autoreview skill, and start ${name} again.` }
+  }
   // The first repository's worktree never takes a `-<folder>`, which only a later one adds
-  const worktree = `${common.slice(0, -'/.git'.length)}/.claude/worktrees/${name}`
-  return (await $.fs.stat(worktree).catch(() => undefined)) === undefined ? undefined : worktree
+  const worktree = `${main}/.claude/worktrees/${review}-${name}`
+  const make = `git -C '${main}' worktree add --force --force --detach '${worktree}' '${commit}'`
+  if ((await $.fs.stat(worktree).catch(() => undefined)) === undefined) {
+    return { deny: `autoreview: ${name}'s worktree ${worktree} is missing: make it with ${make}, then start ${name} again.` }
+  }
+  // A worktree's own top folder of the snapshot's repository, by its common git folder:
+  // not a stray folder inside the main one, which git places below its top,
+  // nor another repository, nor a folder that git cannot read,
+  // as one whose worktree's entry in the git folder is gone
+  const place = (cwd: string) =>
+    $.process
+      .run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir', '--show-prefix'], { cwd, timeoutMs: 20000 })
+      .then(ran => (ran.exitCode === 0 ? ran.stdout.split('\n') : undefined))
+      .catch(() => undefined)
+  const [[common] = [], [ownCommon, prefix] = []] = await Promise.all([place(where), place(worktree)])
+  if (ownCommon === undefined || ownCommon !== common || prefix !== '') {
+    const what =
+      ownCommon === undefined
+        ? 'a folder that git cannot read as a worktree'
+        : ownCommon !== common
+          ? 'another repository, not a worktree of this one'
+          : 'a folder of another worktree, not a worktree'
+    return { deny: `autoreview: ${worktree}, ${name}'s worktree's path, is ${what}: remove it, make the worktree with ${make}, then start ${name} again.` }
+  }
+  // A worktree that git lists there, not one moved by hand, which git lists where it was,
+  // and which a later `git worktree prune` would break under the reviewer
+  const listed = await $.process
+    .run(['git', 'worktree', 'list', '--porcelain'], { cwd: main, timeoutMs: 20000 })
+    .then(ran => (ran.exitCode === 0 ? ran.stdout.split('\n') : []))
+    .catch((): string[] => [])
+  if (!listed.includes(`worktree ${worktree}`)) {
+    return { deny: `autoreview: ${name}'s worktree ${worktree} is not where git lists it, as after a move by hand: run git -C '${main}' worktree repair '${worktree}', then start ${name} again.` }
+  }
+  return { cwd: worktree }
+}
+
+// Return the main worktree of the repository that a path is a worktree of,
+// or undefined when git cannot tell or the repository is bare:
+// the folder above its common git folder when that is `.git`,
+// else the work tree that its `core.worktree` names, as a submodule's does,
+// else the path's own top folder when it is that main worktree, as a separate git folder's is.
+async function mainWorktree($: EngineInterface, where: string): Promise<string | undefined> {
+  const run = (argv: string[]) =>
+    $.process
+      .run(argv, { cwd: where, timeoutMs: 20000 })
+      .then(ran => (ran.exitCode === 0 ? ran.stdout.trim() : undefined))
+      .catch(() => undefined)
+  const [common, own, top] =
+    (await run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir', '--show-toplevel']))
+      ?.split('\n') ?? []
+  if (common === undefined) return undefined
+  // A bare repository has none, wherever its git folder lies, `<project>/.git` included
+  if ((await run(['git', '--git-dir', common, 'config', '--bool', 'core.bare'])) === 'true') return undefined
+  if (common.endsWith('/.git')) return common.slice(0, -'/.git'.length)
+  const worktree = await run(['git', '--git-dir', common, 'config', 'core.worktree'])
+  if (worktree) {
+    // A relative `core.worktree` counts from the common git folder
+    const out: string[] = []
+    for (const part of (worktree.startsWith('/') ? worktree : `${common}/${worktree}`).split('/')) {
+      if (part === '..') out.pop()
+      else if (part !== '' && part !== '.') out.push(part)
+    }
+    return `/${out.join('/')}`
+  }
+  return own === common ? top : undefined
 }
 
 // Return a reviewer's rounds, kept from now on.
@@ -1650,11 +1739,14 @@ export const register: Register = on => {
   on('agent.spawn', async ($, e, next) => {
     // A reviewer runs in its worktree of its first task's first repository,
     // so that a path or a command of its own or of its subagents that names no worktree
-    // reads the snapshot, not this session's work.
-    const cwd =
-      e.resume === undefined && e.cwd === undefined && NAME.test(e.description)
-        ? await worktreeFor($, e.description, e.prompt)
-        : undefined
+    // reads the snapshot, not this session's work,
+    // and it does not start at all when it cannot start there.
+    let cwd: string | undefined
+    if (e.resume === undefined && e.cwd === undefined && NAME.test(e.description)) {
+      const at = await worktreeFor($, e.description, e.prompt)
+      if ('deny' in at) return at
+      cwd = at.cwd
+    }
     const spawned = await next(cwd === undefined ? e : { ...e, cwd })
     if (spawned.deny !== undefined || spawned.agentId === undefined || e.resume !== undefined) return spawned
     const agent = spawned.agentId
@@ -2087,14 +2179,17 @@ export const register: Register = on => {
       const known = layouts.get(where)
       if (known !== undefined) return known
       const argv = ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir']
-      const layout = run(argv, { cwd: where }).then(out => {
+      const layout = run(argv, { cwd: where }).then(async out => {
         const [common, gitDir] = out?.split('\n') ?? []
         if (common === undefined || gitDir === undefined) {
           layouts.delete(where)
           return undefined
         }
-        // As worktreeFor finds the main worktree
-        const root = common.endsWith('/.git') ? common.slice(0, -'/.git'.length) : common
+        // The main worktree, as worktreeFor finds it,
+        // else the common git folder, less a trailing `/.git`, as a bare repository's may have,
+        // whose name names the repository too
+        const root =
+          (await mainWorktree($, where)) ?? (common.endsWith('/.git') ? common.slice(0, -'/.git'.length) : common)
         return { repo: root.slice(root.lastIndexOf('/') + 1), gitDir }
       })
       layouts.set(where, layout)
