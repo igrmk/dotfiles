@@ -188,6 +188,10 @@ Tell the arguments apart by their values:
   Keep the target in the state file's `target`, per repository, as ranges of the work's own commits,
   each leaving out its start: for a history a, b, c, d whose work is b and d,
   `{"<repository path>": ["a..b", "c..d"]}`.
+  A run that starts at the repository's root commit, which no start can take in,
+  keeps that commit as an entry of its own, bare, which `git show` gives as its whole content,
+  before the range from it: for a history a, b whose work is both, `["a", "a..b"]`,
+  and `["a", "a.."]` while commits follow.
   A later reviewer reviews the state file's `target`, so that a push meanwhile narrows none.
   A target this session works out holds every commit of the work,
   in every repository that the work needs or ships with,
@@ -267,7 +271,8 @@ Every task carries that line, "The review file is <its absolute path>.", worded 
 as the plugin takes from it the review's name for the path of the reviewer's worktree.
 Its `<target>` is the state file's `target`, each open range ending at the snapshot,
 as `the ranges a..b and c..<commit> in <its worktree of the repository>,
-reading every file there by its absolute path`.
+reading every file there by its absolute path`,
+and a bare root commit first, as `the root commit r and the range r..b in ...`.
 With `warm`, the task is instead the last report sent to the other reviewers, as they got it,
 opening with the snapshots just taken, every repository's, and the review file's line,
 and naming the snapshots that the report's changes start from, as "Compare <commit> with <commit>.",
@@ -412,10 +417,12 @@ written in the same step as that item,
 one for each of the task's snapshots, in their order, each with the checkout the work is in now,
 and `target` what the reviewers review, per repository by its path,
 as ranges of the work's own commits: `<start>..<end>`,
+with a root commit of the work as a bare entry of its own,
 and the last left open as `<start>..` while this session adds commits of the work there,
 taking each of them in.
 Keep it current as tasks change the target, per the "Commits that are no part of the work" section,
-and when a rebase or a squash gives the work's commits new hashes, rewrite its ranges to them.
+and when a rebase or a squash gives the work's commits new hashes,
+rewrite every commit it names to them.
 `namedTarget` is true while the target is one the user named, and is left out otherwise,
 so that every task carries the note that the rest of the work is out of the review.
 `before`, where the state file has it, holds what this session did before the plugin counted it,
@@ -681,8 +688,8 @@ Count each worktree of the work as a repository of its own,
 as when the work is split into branches of one repository, each in a worktree,
 such as one to deploy now and one to clean up later,
 since every reviewer reviews all of this session's work.
-Leave out a repository whose snapshot holds nothing past where its range would start,
-as a worktree with no commits of the work yet,
+Leave out a repository whose snapshot holds nothing past where its range would start
+and no root commit of the work, as a worktree with no commits of the work yet,
 from the target, the snapshots and the checkout items until it holds something.
 Run each repository's commands in it, as `( cd '<repository>' && ... )`,
 since this session may run in another repository or outside them all,
@@ -691,7 +698,7 @@ Take the repositories in the order the target names them:
 
 - Place the review file, with its checkout items,
   as the `review-file` skill gives them for several repositories,
-  and give the state file's `target` the ranges of each repository.
+  and give the state file's `target` the entries of each repository.
 - Take a snapshot in each repository, and open each task with all of them, in that order,
   as `Snapshots <commit>, <commit>: run /code-review ...`, which the `autoreview` plugin reads,
   with a line `<absolute path of the worktree it was taken in>: <commit>` per repository below it,
@@ -699,8 +706,9 @@ Take the repositories in the order the target names them:
   by which the plugin tells the worktree of each snapshot,
   as the worktrees of a repository hold each other's commits.
 - Give `/code-review` one target that names every repository's ranges alike,
-  each in the reviewer's worktree of it,
-  as `the ranges a..b and c..<commit> in <its worktree> and the ranges ...,
+  each in the reviewer's worktree of it, a root commit of the work first,
+  as `the ranges a..b and c..<commit> in <its worktree>
+  and the root commit r and the range r..b in ...,
   reading every file there by its absolute path`:
   one review of them all finds what it would in each,
   where a review per repository multiplies the cost by their number.
@@ -708,7 +716,7 @@ Take the repositories in the order the target names them:
 A session with several review files, as from before a split of the work counted as one review,
 merges them into the first:
 move the others' findings and checkout items into it,
-and their state files' reviewers and `target` ranges into its state file,
+and their state files' reviewers and `target` entries into its state file,
 taking them out of the others, so that the plugin finds the first alone.
 
 ## End of every reply
