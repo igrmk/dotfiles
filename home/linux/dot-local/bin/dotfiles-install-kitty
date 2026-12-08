@@ -29,10 +29,21 @@ export GNUPGHOME=$tmp/gnupg
 install -d -m 700 "$GNUPGHOME"
 curl -fsSL https://calibre-ebook.com/signatures/kovid.gpg | gpg --quiet --import
 gpg --export "$key" > "$tmp/key.gpg"
-gpgv --keyring "$tmp/key.gpg" "$tmp/$file.sig" "$tmp/$file"
+status=$(gpgv --status-fd 1 --keyring "$tmp/key.gpg" "$tmp/$file.sig" "$tmp/$file")
+# Require the pinned key's own unrevoked signature, as the export takes any key that carries it
+if ! grep -q "^\[GNUPG:\] VALIDSIG .* $key\$" <<<"$status" ||
+	grep -q '^\[GNUPG:\] REVKEYSIG ' <<<"$status"; then
+	echo "$file has no valid signature by $key" >&2
+	exit 1
+fi
 
 mkdir "$tmp/kitty.app"
 tar -xJf "$tmp/$file" -C "$tmp/kitty.app"
+# Run the new build before replacing the old, to check that it is the release's
+if [[ $("$tmp/kitty.app/bin/kitty" --version) != "kitty $version "* ]]; then
+	echo "$file holds no kitty $version" >&2
+	exit 1
+fi
 rm -rf "$app"
 mv "$tmp/kitty.app" "$app"
 
