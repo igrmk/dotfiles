@@ -12,8 +12,8 @@ description: >-
 
 Lay out each open finding as one comment to paste on the MR,
 instead of the fields of the `format-findings` skill.
-Say once in the review file's header
-that each open finding is one comment to paste on its anchor line.
+Put this sentence once in the review file's header:
+"Each open finding is one comment to paste on its anchor line."
 Only a file with that sentence gets comments, and it keeps them in any conversation.
 When the user asks for comments mid-review, rewrite the open findings in the file.
 When the user asks for the fields back, drop the sentence and give the open findings their fields.

@@ -51,15 +51,18 @@ Every rendered finding carries every field:
   consistency, style, test-coverage and docs, where docs take in code comments and commit messages.
   When none of them fits a finding, give it the closest,
   and report as another finding that this list lacks a category for it.
-- Severity follows the category:
+- Severity comes after the category:
   critical when it breaks what the user relies on, or loses or exposes data,
-  major when it gives a wrong result in some cases, misleads the user, or costs much,
-  and minor when it costs little, as a wrong or unclear comment, style or a small simplification.
+  major when it gives a wrong result in some cases, misleads the user,
+  as a wrong doc or rule that someone follows, or costs much,
+  and minor when it costs little, as an unclear comment, a wrong one that nothing acts on,
+  style or a small simplification.
   Mark a judgment call after it, e.g. `(style, minor, judgment call)`.
 - The failure scenario is concrete: inputs, state, then the outcome.
   A measured figure goes there, with where it was measured.
 - `Fix:` names the one change that resolves it.
-  Where the finding is a judgment call, the fix may be to accept it and change nothing.
+  Where the finding is a judgment call, or needs no change, as a question the code answers,
+  the fix may be to change nothing.
 
 ## Writing
 
@@ -75,8 +78,8 @@ Every rendered finding carries every field:
 - Re-render the whole list on every change: a dropped finding, an answered question,
   a new one added.
   Read line numbers from the code as it stands.
-- Drop declined findings; their numbers stay unused.
-  A judgment call accepted as is counts as declined.
+- Drop declined and accepted findings; their numbers stay unused.
+  A judgment call left as is is declined.
   A decline that `/check-fixes` disputes stays among the open findings,
   with a `Declined:` field holding the reason and a `Disputed:` field answering it,
   both right after `Path:`.

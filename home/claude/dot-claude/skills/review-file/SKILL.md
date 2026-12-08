@@ -29,13 +29,14 @@ the file keeps every finding in place, per the "The file" section.
   to write the file there, leave the worktree with `ExitWorktree`, keeping it, write the file,
   and enter the worktree again with `EnterWorktree` and its path.
 - The file is the record of the review: never drop a finding from it.
-  Keep findings as `###` headings in the `## Findings` section,
+  Keep findings as `###` headings in the "Findings" section,
   adding each at the end of the file as it comes,
   and never move one, so that nothing jumps while the user watches the file.
   Give each a `- Status:` field right after its heading:
-  `Open`, `Disputed`, `Fixed`, `Accepted` for a finding whose own Fix asks to change nothing,
+  `Open`, `Disputed`, `Fixed`,
+  `Accepted` for a finding that is no judgment call and whose own Fix asks to change nothing,
   `Declined`, or `Posted` for a comment posted on a colleague's MR, per the `review-human` skill.
-  A judgment call accepted as is counts as Declined all the same, per the `format-findings` skill,
+  A judgment call left as is is Declined, per the `format-findings` skill,
   so that `/check-fixes` weighs its reason.
   When none of them fits a finding, give it the closest,
   and report as another finding that this list lacks a status for it.
@@ -43,7 +44,7 @@ the file keeps every finding in place, per the "The file" section.
   and the status lines.
   The outcome fields are the `- Fix:` of a fixed finding, naming the change made,
   `- Accepted:`, `- Declined:`, `- Disputed:` and `- Progress:`.
-- In the `## Status` section, give a plain line per status that has findings, with their numbers,
+- In the "Status" section, give a plain line per status that has findings, with their numbers,
   such as `Open: A3`, in the order of the statuses above, each line's numbers in the file's order,
   wrapped per the `reflow` skill,
   with an empty line between two statuses, since a long one wraps into the next.
@@ -59,16 +60,15 @@ the file keeps every finding in place, per the "The file" section.
   update the line numbers,
   in its Path and other fields and in a heading's anchor per the `review-human` skill alike,
   so that gF still lands on them.
-  A fixed, accepted or declined finding keeps its numbers
-  as its record of the code it was about.
+  A fixed, accepted or declined finding keeps its numbers as its record of the code it was about.
 - When a rebase or a squash gives the work's commits new hashes,
   move to them only the hashes that a finding's `- Fix:` or `- Progress:` field gives
   for the commits holding its fix, a part of it or a later change to it,
   and that its `- Declined:` field may give for another finding's fix that does what it asks,
   checking that the field still holds for each,
   as a squash may fold a later change into one,
-  and keep every other hash, as each names a commit as it was when its field was written,
-  and when adding a finding that says only "the snapshot", name that commit there,
+  and keep every other hash, as each names a commit as it was when its field was written.
+- When adding a finding that says only "the snapshot", name that commit there,
   as the file holds findings of many snapshots.
 - A commit that no ref holds may be gone, as git's gc prunes such commits,
   so give each record what it measured and what that gave, so that it stands on its text alone.
@@ -102,9 +102,12 @@ the file keeps every finding in place, per the "The file" section.
   the command is `cd <the directory that holds the file's .claude folder> && vi <path>`.
 - Update the file on every change to the list, `/check-fixes` results included,
   editing the lines that change, and write it whole only when creating it,
-  or when first updating a file in an older layout to put it in this one,
+  or when first updating a file whose layout or statuses differ from this skill's,
+  to put it in this one,
   such as a file with `## Open`, `## Fixed` and `## Declined` sections
-  in place of `- Status:` fields.
+  in place of `- Status:` fields,
+  or with a status this skill no longer has, as `Dropped`, which is now `Fixed`,
+  its `- Dropped:` field going into its `- Fix:` field.
   Then rename a `.md` file to `.review`, where the editor colors the statuses,
   and give the command to open it again.
 - Wrap per the `reflow` skill.
@@ -133,13 +136,13 @@ keeps one file for the findings of all of them, with no letter in its name.
   and merging the new rendering's `- Progress:` field into the one it has.
 - Change only its status, the outcome fields that go with it and its line numbers,
   per the "The file" section,
-  and a category outside the `format-findings` skill's list to the one of the list it belongs to,
-  else the closest.
-  Where no status or category fits a finding,
+  and a category or severity outside the `format-findings` skill's lists
+  to the one of its list it belongs to, else the closest.
+  Where no status, category or severity fits a finding,
   tell the user in the reply that its list lacks one for it, in place of another finding,
   as this session numbers no findings of its own.
 - Add each finding the user reports from outside the reviewers,
-  such as a colleague's MR comment, as it comes, with a severity you assess,
+  such as a colleague's MR comment, as it comes, with a category and a severity you assess,
   and with who raised it and the label they gave it, if any, in its Details.
   Label each such reporter's findings with X and two uppercase letters from A to Z, as XIG1, XIG2,
   so that no outside label takes a letter that a reviewer would number its findings with.

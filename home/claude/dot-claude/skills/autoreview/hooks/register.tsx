@@ -72,8 +72,13 @@ const FIRST_TASK = new RegExp(`^${opening(COMMITS)}`, 'm')
 // A line of a task below its opening that names a repository's path and its snapshot,
 // maybe as a list item
 const PATH = new RegExp(`^(?:- )?(/[^\\n:]*): (${COMMIT})$`, 'gm')
+// A usage limit's pause notice, which the limit loop sends,
+// by its window's name, its usage and its limit
+const pauseNotice = (name: string, percent: number, limit: number) =>
+  `The plan's ${name} usage is at ${percent}%, ` +
+  `at the review's ${name} limit of ${limit}%: pause the review, per the autoreview skill.`
 // The first line a reviewer opens its result with, per the autoreview skill,
-// "Result for snapshot <commit>.", as a session may word it a little otherwise:
+// "Result for snapshot <commit>.", as a reviewer may word it a little otherwise:
 // in either letter case, after marks such as `**`, the skill's name and a word,
 // as "autoreview skill:", "autoreview: /check-fixes",
 // or both names, as "autoreview and add-review: /check-fixes", as earlier rules had it,
@@ -104,9 +109,10 @@ const FINDING = /^### (([A-Z]+)\d+)\.([^\n]*)(?=\n?([^\n]*))/gm
 // A finding's severity, after its category at the end of its heading, as `(correctness, major)`,
 // or before a judgment call, as `(style, minor, judgment call)`, per the format-findings skill
 const SEVERITY = /, (critical|major|minor)(?:, [^()]*)?\)\s*$/
-// The severities, worst first, by the names the findings table gives their columns,
-// of 4 or 5 characters, so that the findings table keeps its gaps of two spaces at COLUMNS
-const SEVERITIES: Record<string, string> = { critical: 'crit', major: 'major', minor: 'minor' }
+// The severities, worst first,
+// by the names the rounds table and the findings table give their columns, of 3 or 4 characters,
+// so that both tables fit COLUMNS
+const SEVERITIES: Record<string, string> = { critical: 'crit', major: 'maj', minor: 'min' }
 // A finding's category, first at the end of its heading, as `(correctness, major)`,
 // per the format-findings skill
 const CATEGORY = /\(([a-z-]+)(?:, [^()]*)?\)\s*$/
@@ -171,8 +177,8 @@ type Sent = { snapshots: string[]; at: number; pathOf: Record<string, string> }
 // as cache reads, fees and requests that are no step, as a web tool's or auto mode's classifier's,
 // or for the developer, the session's cost that no reviewer's tree took,
 // every mod's `$.model` calls among it,
-// or, where the agent list gives no agent's cost, the session's cost as it rose up to each of
-// the agent's responses, other loops' requests among it
+// or, where the agent list gives no agent's cost,
+// the session's cost as it rose up to each of the agent's responses, other loops' requests among it
 type Total = { input: number; output: number; cost: number }
 const NONE: Total = { input: 0, output: 0, cost: 0 }
 // A task out: its snapshots, its kind, when it came,
@@ -194,6 +200,7 @@ function isSameSnapshots(one: string[], other: string[]): boolean {
 // which ends the fixing of the round before
 function startRound(all: Rounds, snapshots: string[], at: number, isReport: boolean): void {
   all.roundSnapshots = snapshots
+  delete all.withdrawnReport
   // A round that found nothing had nothing to fix, so its span keeps the last fixing's time.
   endFixing(all, at)
   if (isReport) all.reports = (all.reports ?? 0) + 1
@@ -720,17 +727,18 @@ type Rounds = {
       lastSnapshots?: string[]
       withdrawnAt?: number
       // How long the round of the task a withdrawal took out ran, when it began,
-      // the totals it started at and the task's snapshots,
+      // the totals it started at, and the task's kind and snapshots,
       // which the task sent next goes on with, as that task sent again,
       // unless a result for the task, finished before the withdrawal reached it, ends the round
-      carried?: { ms: number; at: number; start?: Total; snapshots?: string[] }
+      carried?: { kind: Kind; ms: number; at: number; start?: Total; snapshots?: string[] }
       talkedAt?: number
       lastRoundTotal?: Total
     }
   >
   lastTask?: Sent
   highest: Record<string, number>
-  // This session's rounds, as the reports it sent, one per round, less those withdrawn
+  // This session's rounds, as the reports it sent, one per round,
+  // less those withdrawn, but for one whose late check came back before the next round began
   reports?: number
   // The snapshots of the round under way
   roundSnapshots?: string[]
@@ -738,6 +746,9 @@ type Rounds = {
   roundAt?: number
   // Whether the round under way is a report, which its withdrawal takes back once
   roundIsReport?: boolean
+  // The snapshots of a report its withdrawal took back, until the next round starts,
+  // so that a late result of it gives the report back
+  withdrawnReport?: string[]
   // When the round's first result that gave a finding came, as fixAt,
   // and that moved on by each gap between this session's turns with no task out since then,
   // from which the fixing span counts
@@ -1267,6 +1278,7 @@ async function noteSent(
         kept[0].start = spentIn(all, agent)
       } else {
         one.carried = {
+          kind: under.kind,
           ms,
           at: under.roundAt ?? clockAt,
           snapshots: under.snapshots,
@@ -1286,6 +1298,7 @@ async function noteSent(
     if (all.roundIsReport === true && round.length > 0 && removed.some(isReport)) {
       all.reports = Math.max(0, (all.reports ?? 0) - 1)
       all.roundIsReport = false
+      all.withdrawnReport = round
       // The task sent again, at the same snapshot when nothing changed, then starts the round anew.
       delete all.roundSnapshots
     }
@@ -1404,7 +1417,8 @@ async function noteResult(
   const all = await roundsOf($, path)
   const one = reviewerIn(all, name)
   const first = body.split('\n')[0] ?? ''
-  const named = (first.match(new RegExp(COMMIT, 'g')) ?? []).filter(commit =>
+  const commits = first.match(new RegExp(COMMIT, 'g')) ?? []
+  const named = commits.filter(commit =>
     one.pending.some(task => holds(task, commit)),
   )
   let i = one.pending.findIndex(task => named.length > 0 && named.every(commit => holds(task, commit)))
@@ -1434,10 +1448,10 @@ async function noteResult(
     highest[letter] = Math.max(highest[letter] ?? 0, number)
   }
   all.highest = highest
-  // A result for the task a withdrawal took out, which the reviewer finished before
-  // the withdrawal reached it, ends that task's round, which the withdrawal kept
+  // A result for the task a withdrawal took out,
+  // which the reviewer finished before the withdrawal reached it,
+  // ends that task's round, which the withdrawal kept
   const carried = one.carried
-  const commits = first.match(new RegExp(COMMIT, 'g')) ?? []
   const isCarried =
     i < 0 && carried?.snapshots !== undefined && carried.snapshots.every(commit => isSameCommit(commits, commit))
   if (i < 0 && !isCarried) {
@@ -1456,6 +1470,19 @@ async function noteResult(
     one.rounds += 1
     one.withdrawnAt = undefined
     delete one.carried
+    // A late result of a withdrawn report, a check rather than a first review at its snapshots,
+    // gives this session's count the report back, once, unless a round has started since
+    const back = all.withdrawnReport
+    const isBack =
+      carried.kind === 'verifying' &&
+      all.roundSnapshots === undefined &&
+      back?.every(commit => isSameCommit(commits, commit)) === true
+    if (back !== undefined && isBack) {
+      all.reports = (all.reports ?? 0) + 1
+      all.roundIsReport = true
+      all.roundSnapshots = back
+      delete all.withdrawnReport
+    }
   } else {
     // The round ran from when its clock started, as the pane shows it, to the result,
     // after what it ran before a withdrawal, when it goes on with a withdrawn task's round.
@@ -1975,23 +2002,30 @@ export const register: Register = on => {
       const statuses: Record<string, Record<string, number>> | undefined = text === undefined ? kept?.statuses : {}
       const severities: Record<string, Record<string, number>> = kept?.severities ?? {}
       const categories: Record<string, Record<string, number>> = kept?.categories ?? {}
-      // The findings of each lack, as `no status line under the heading`,
+      // The findings of each lack, as "no `- Status:` field under its heading",
       // in the order the file first gives each
       const lacking = new Map<string, string[]>()
       // A finding counts under its status, its severity and its category alone,
-      // as the review-file skill has the fixing session give every finding them,
-      // and one with any of them missing from its place, as FINDING's, SEVERITY's and CATEGORY's
-      // comments give it, or outside the skills' lists, has its lack named,
-      // as below, and counts nowhere for want of a status, else in no column of what it lacks,
+      // as the review-file skill has the fixing session give every finding them.
+      // One with any of them missing from its place,
+      // as FINDING's, SEVERITY's and CATEGORY's comments give it, or outside the skills' lists,
+      // has its lack named, as below,
+      // and counts nowhere for want of a status, else in no column of what it lacks,
       // so that the counts stay those of what the file says, with nothing counted as unknown.
+      // A finding written as a comment to paste on an MR, per the review-human skill,
+      // is headed by its number and its `path:line` anchor alone, whatever its status,
+      // and lacks no severity or category, as it carries none
       for (const [, id = '', letter = '', heading = '', under = ''] of text?.matchAll(FINDING) ?? []) {
         const name = /^- Status: (.+)$/.exec(under)?.[1]?.trim().toLowerCase()
         const severity = SEVERITY.exec(heading)?.[1]
         const category = CATEGORY.exec(heading)?.[1]
+        const isComment = /^\s*`?[^\s`]+:\d+`?\s*$/.test(heading)
         const lacks = [
-          name === undefined ? 'no status line under the heading' : !Object.hasOwn(STATUSES, name) ? `status ${name}` : '',
-          severity === undefined ? "no severity of the list in (category, severity) at the heading's end" : '',
-          category === undefined || !Object.hasOwn(CATEGORIES, category) ? "no category of the list in (category, severity) at the heading's end" : '',
+          name === undefined ? 'no `- Status:` field under its heading' : !Object.hasOwn(STATUSES, name) ? `status ${name}` : '',
+          severity === undefined && !isComment ? "no severity of the list in (category, severity) at the heading's end" : '',
+          (category === undefined || !Object.hasOwn(CATEGORIES, category)) && !isComment
+            ? "no category of the list in (category, severity) at the heading's end"
+            : '',
         ].filter(Boolean)
         for (const lack of lacks) lacking.set(lack, [...(lacking.get(lack) ?? []), id])
         if (statuses === undefined || name === undefined || !Object.hasOwn(STATUSES, name)) continue
@@ -2007,7 +2041,7 @@ export const register: Register = on => {
         }
       }
       // Each lack once, with the first three findings that have it and how many more do,
-      // as `A1, A2, A3 and 642 more have no status line under the heading`,
+      // as "A1, A2, A3 and 642 more have no `- Status:` field under its heading",
       // so that a lack's length does not grow with its findings
       const namesOf = (ids: string[]) =>
         ids.length > 3 ? `${ids.slice(0, 3).join(', ')} and ${ids.length - 3} more` : ids.join(', ')
@@ -2150,7 +2184,8 @@ export const register: Register = on => {
               roundSince: clockAt - (oldest.carriedMs ?? 0),
             },
           }),
-        rounds: one?.rounds ?? 0,
+        // A withdrawn round that no task went on with yet counts as the one under way
+        rounds: (one?.rounds ?? 0) + (carried === undefined ? 0 : 1),
         ...(one?.startedAt !== undefined && { startedAt: one.startedAt }),
         ...(one?.lastRoundAt !== undefined && { lastRoundAt: one.lastRoundAt }),
         ...(roundMs !== undefined && { roundMs }),
@@ -2196,7 +2231,7 @@ export const register: Register = on => {
 
     // Whether a reviewer is busy, which keeps the polls fast
     let isActive = false
-    // The redraws every tick while a row shows a clock,
+    // The redraws every tick while a row shows a running time,
     // with the count of ticks, and when a poll last saw it move
     let ticker: Timer | undefined
     let ticks = 0
@@ -2256,13 +2291,11 @@ export const register: Register = on => {
         if (!file) {
           isActive = false
           tickWhile(false, now)
-          // A review still known, with a state file that does not parse, keeps the pane up
-          // to show its error, as the end of a poll does, unless the user closed the pane by hand.
+          // A review still known, with a state file that does not parse, keeps the panes up
+          // to show its error, as the end of a poll does, but for one the user closed by hand.
           const isNamed = (await read($, review)) !== ''
           if (isNamed && (await read($, board)).error !== undefined) {
-            if (!(await read($, closed)) && !(await $.ui.panes()).some(pane => pane.id === PANE)) {
-              await $.ui.open({ id: PANE, title: await titleOf($), columns: COLUMNS })
-            }
+            await keepPanesUp($)
             return
           }
           const isStale = last.reviewers.length > 0 || last.error !== undefined
@@ -2294,7 +2327,12 @@ export const register: Register = on => {
         // and keep its key as kept in that pause until the review runs again;
         // while it is paused at a window's limit, tell the other window's all the same,
         // as the skill then pauses it at that limit instead.
-        // Keep with each notice, once it enters, which pause it took the place of, if any.
+        // Keep with each notice, once it enters, which pause it took the place of, if any:
+        // the one the state file names, else the other window's,
+        // while its notice is on its way, or entered with no pause in the state file since,
+        // as this session writes the pause only once the notice's turn runs.
+        // The link ends at this session's first write of the state file with a pause in it,
+        // or once a poll finds the review paused.
         // Once the window whose limit paused the review starts anew,
         // or the user raised the file's limit above the window's usage or took it out,
         // tell this session once to resume it, as the skill does while that pause stands,
@@ -2331,6 +2369,17 @@ export const register: Register = on => {
             .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
             .finally(() => limitTelling.delete(kind))
         }
+        // A notice that entered counts as on its way to the state file
+        // until a poll finds the review paused, if no write of this session's found it so first
+        if (file.isPaused) {
+          for (const kind of FETCHED_WINDOWS) {
+            const pendingKey = `${kind}Pending:${file.path}`
+            const pending = await $.store.get(pendingKey).catch(() => undefined)
+            if (typeof pending === 'string' && pending !== '') {
+              await $.store.set(pendingKey, '').catch(() => undefined)
+            }
+          }
+        }
         // A notice kept in a pause counts no more once the review runs again
         if (!file.isPaused) {
           for (const kind of FETCHED_WINDOWS) {
@@ -2353,8 +2402,7 @@ export const register: Register = on => {
           return [{ ...one, window, hasReset, isReached, toldKey: `${one.kind}LimitTold:${file.path}` }]
         })
         const pauseText = ({ name, limit, window }: (typeof limited)[number]) =>
-          `The plan's ${name} usage is at ${window.percentUsed}%, ` +
-          `at the review's ${name} limit of ${limit}%: pause the review, per the autoreview skill.`
+          pauseNotice(name, window.percentUsed, limit ?? 0)
         for (const one of limited) {
           const { kind, limit, name, window, hasReset, isReached, toldKey } = one
           if (limitTelling.has(kind) || now < (limitRetryAt.get(kind) ?? 0)) continue
@@ -2421,10 +2469,21 @@ export const register: Register = on => {
             await $.store.set(`${kind}KeptPaused:${file.path}`, key).catch(() => undefined)
             continue
           }
-          const tookFrom = file.pausedWindow === undefined ? '' : `${file.pausedWindow}:${key}`
+          const other = limited.find(each => each.kind !== kind)
+          const pendingKey = (each: string) => `${each}Pending:${file.path}`
+          const otherKey = other === undefined ? '' : `${other.limit}:${hourOf(other.window)}`
+          const isOtherPending =
+            other !== undefined &&
+            other.isReached &&
+            (limitTelling.has(other.kind) ||
+              ((await $.store.get(other.toldKey).catch(() => undefined)) === otherKey &&
+                (await $.store.get(pendingKey(other.kind)).catch(() => undefined)) === otherKey))
+          const pausedWindow = file.pausedWindow ?? (isOtherPending ? other?.kind : undefined)
+          const tookFrom = pausedWindow === undefined ? '' : `${pausedWindow}:${key}`
           tell(kind, pauseText(one), [
             [toldKey, key],
             [tookFromKey, tookFrom],
+            [pendingKey(kind), key],
           ])
         }
 
@@ -2627,7 +2686,10 @@ export const register: Register = on => {
           tokens: devSpent,
           // Its subagents that work now, outside the reviewers' trees
           subagents: devWorking,
-          ...(all.reports !== undefined && { rounds: all.reports }),
+          // A withdrawn report that no round went on with yet counts as the one under way
+          ...((all.reports !== undefined || all.withdrawnReport !== undefined) && {
+            rounds: (all.reports ?? 0) + (all.withdrawnReport === undefined ? 0 : 1),
+          }),
           ...devRound,
           ...(all.lastFixMs !== undefined && { lastFixMs: all.lastFixMs }),
           ...(all.prevFixMs !== undefined && { prevFixMs: all.prevFixMs }),
@@ -2856,12 +2918,8 @@ export const register: Register = on => {
         }
 
         isActive = reviewers.some(one => one.status === 'busy')
-        const nudges = await read($, nudged)
-        tickWhile(
-          developer.state === 'fixing' ||
-            reviewers.some(one => one.since !== undefined || nudgedAtOf(one, nudges, file.isPaused) !== undefined),
-          now,
-        )
+        // Only a running time changes by the second, as the times a state began show as clock times
+        tickWhile(developer.state === 'fixing' || reviewers.some(one => one.roundSince !== undefined), now)
 
         // Keep the panes up while the session has reviewers, as after an unload closed them,
         // except one the user closed by hand, which stays closed
@@ -2913,7 +2971,19 @@ export const register: Register = on => {
   // so that the pane follows the work at once.
   on('tool.call', { tool: ['Bash', 'SendMessage', 'Write', 'Edit'] }, async ($, e, next) => {
     const ran = await next(e)
-    if (e.agentId !== undefined || ran.deny !== undefined || ran.isError === true) return ran
+    if (e.agentId !== undefined || ran.deny !== undefined) return ran
+    // A write of the state file with a pause in it applies the pause notices that entered,
+    // so it ends their links, which a resume written in the same turn then leaves ended,
+    // also when the call goes on to fail, as a Bash command may after its write
+    if (e.tool !== 'SendMessage') {
+      const path = await read($, review)
+      const stateName = path.replace(/\.review$/, '.state.json').split('/').at(-1) ?? ''
+      const named = e.tool === 'Bash' ? e.command : String(e.file_path ?? '')
+      if (path !== '' && named.includes(stateName) && (await stateAt($, path))?.paused !== undefined) {
+        for (const kind of FETCHED_WINDOWS) await $.store.set(`${kind}Pending:${path}`, '').catch(() => undefined)
+      }
+    }
+    if (ran.isError === true) return ran
     // The result's own `success` field, as the record repeats the call's summary further on
     if (e.tool === 'SendMessage' && /^"?\{\\?"success\\?":false\b/.test(JSON.stringify(ran.result ?? ''))) return ran
     const named =
@@ -3129,7 +3199,7 @@ export const register: Register = on => {
     const atCell = (ms: number | undefined) => (ms === undefined ? '' : shortDateTime(ms, now))
     const roundLines = linesOf(
       [
-        ['ROUND', '#', 'state', 'at', 'dur', 'prev', ...tokenHeads, 'crit', 'maj', 'min'],
+        ['ROUND', '#', 'state', 'at', 'dur', 'prev', ...tokenHeads, ...Object.values(SEVERITIES)],
         ...(developer === undefined
           ? []
           : [
@@ -3218,7 +3288,8 @@ export const register: Register = on => {
     // its repo, by the name of the repository's main worktree's folder,
     // and the branch of its checkout, also while a rebase detaches it,
     // or `detached` when it is detached otherwise, or nothing when git fails to tell,
-    // or when its checkout is gone, the name of its folder and gone,
+    // or when its checkout is gone, the name of its repository's folder,
+    // the folder above `.claude/worktrees` for a worktree there, else its own, and gone,
     // its snapshot in the newest task, and whether the work there has changed since,
     // past any change the state file says has nothing new to review:
     // yes or no, wait while the pane first works that out,
@@ -3455,9 +3526,6 @@ export const register: Register = on => {
     const linedOf = (line: string | undefined) =>
       (line ?? '').split('┊').flatMap((part, i) => (i === 0 ? [part] : [<Text dimColor>┊</Text>, part]))
     const hasFindings = letters.length > 0
-    const hasCategories = hasFindings
-    // A row of the findings table and of the categories table is gray, as the agents table's.
-
     const isTitled = !(await hasTabs($))
     return (
       <Box flexDirection="column">
@@ -3477,8 +3545,8 @@ export const register: Register = on => {
             <Text>{linedOf(findingLines.at(-1)?.replace(/^ {5}/, 'total'))}</Text>
           </Box>
         )}
-        {hasCategories && <Text> </Text>}
-        {hasCategories && (
+        {hasFindings && <Text> </Text>}
+        {hasFindings && (
           <Box flexDirection="column" overflowX="scroll">
             <Text>{categoryLines[0]}</Text>
             <Text dimColor>{ruleOf(categoryLines)}</Text>

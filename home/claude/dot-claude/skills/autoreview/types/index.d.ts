@@ -38,7 +38,8 @@ export type Reviewer = {
   model?: string
   effort?: string
   // How many tasks it was given, first reviews and checks alike,
-  // less those withdrawn that it handed back no result for
+  // less those withdrawn, but for one whose late result came back before the task sent next,
+  // and one withdrawn that no task went on with yet, which counts as the one under way
   rounds: number
   // How many new findings its last result gave of each severity, as `{ critical: 1, minor: 3 }`,
   // those that carry its letter numbered past the highest its earlier results gave that letter,
@@ -76,8 +77,8 @@ export type Reviewer = {
 // as cache reads, fees and requests that are no step, as a web tool's or auto mode's classifier's,
 // or for the developer, the session's cost that no reviewer's tree took,
 // every mod's `$.model` calls among it,
-// or, where the agent list gives no agent's cost, the session's cost as it rose up to each of
-// the agent's responses, other loops' requests among it
+// or, where the agent list gives no agent's cost,
+// the session's cost as it rose up to each of the agent's responses, other loops' requests among it
 export type Tokens = { input: number; output: number; cost?: number }
 
 // How full a session's context window is: the input tokens its last response was answered over,
@@ -100,14 +101,16 @@ export type Developer = {
   context?: Context
   subagents?: number
   // Its rounds: the reports it sent, one per round, as a /check-fixes task at a new snapshot,
-  // or again at the round's snapshot to a session that answered a task of the round,
-  // less those withdrawn;
+  // or again at the round's snapshot to a reviewer that answered a task of the round,
+  // less those withdrawn, but for one whose late check came back before the next round began,
+  // and one withdrawn that no round went on with yet, which counts as the one under way;
   // what it does in the round under way and since when,
   // as fixing once a result of the round found something, from the first such result,
   // while a task is out and after that during its turns, or listening otherwise,
   // as the row shows it neither idle nor paused;
-  // while fixing, when its fixing's clock would have started had no gap between its turns
-  // stopped it, from which the pane works out how long it has fixed,
+  // while fixing,
+  // when its fixing's clock would have started had no gap between its turns stopped it,
+  // from which the pane works out how long it has fixed,
   // and while listening between its turns mid-fixing,
   // how long that fixing ran up to its last turn's end;
   // and how long its last fixing took, and the one before it,
@@ -178,10 +181,10 @@ export type Board = {
   // of the format-findings skill's list, first in the parentheses at the heading's end,
   // by the letter or the label they carry, as for statuses
   categories?: Record<string, Record<string, number>>
-  // The findings that a count leaves out for what they lack, each lack once with the first three
-  // findings that have it and how many more do,
-  // as `A1, A2, A3 and 642 more have no status line under the heading`:
-  // a status line under the heading with a status of the review-file skill's,
+  // The findings that a count leaves out for what they lack,
+  // each lack once with the first three findings that have it and how many more do,
+  // as "A1, A2, A3 and 642 more have no `- Status:` field under its heading":
+  // a `- Status:` field under its heading with a status of the review-file skill's,
   // a severity of the format-findings skill's list
   // in (category, severity) or (category, severity, judgment call) at the heading's end,
   // or a category of its list first in the parentheses at the heading's end.

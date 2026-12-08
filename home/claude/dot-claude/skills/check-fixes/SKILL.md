@@ -43,9 +43,13 @@ check that first and most closely, and still check the rest.
 
 ## Check each finding
 
-For every finding that is not Declined, in the last rendered list or the review file,
-that the request names, that is still Open, Disputed or Posted, or whose code the fix set touches,
-leaving out the changes the request names as other sessions' work or as no part of the work:
+Of a review file, read only the findings the request names
+and those its "Status" section lists as Open, Disputed or Posted,
+as a long review holds more findings than a context does.
+For every finding that is not Declined or Accepted,
+that the request names, that is still Open, Disputed or Posted,
+or, in the last rendered list, whose code the fix set touches,
+leaving out the changes the request names as no part of the work:
 
 - Read the fix, not just the diff hunk:
   the surrounding code, the comment it changed, the doc it points to.
@@ -76,7 +80,7 @@ in this conversation or in a fix report, with the reason given there:
 A report may also describe changes that fix no finding, such as ones the user asked for.
 Review every such change in the fix set as a code review would, whether or not any finding is open,
 and report its defects as new findings.
-Leave out the changes the request names as other sessions' work or as no part of the work,
+Leave out the changes the request names as no part of the work,
 such as other sessions' commits on a branch that several sessions share.
 
 ## Report

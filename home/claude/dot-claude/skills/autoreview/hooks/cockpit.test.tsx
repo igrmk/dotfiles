@@ -161,9 +161,9 @@ test('the findings pane says when the review file has no findings', async (...ar
 })
 
 test('the findings pane names the findings it could not count, without saying it has none', async (...args) => {
-  const board = { reviewers: [], snapshots: [], statuses: {}, uncounted: ['A1 has no status line under the heading'] }
+  const board = { reviewers: [], snapshots: [], statuses: {}, uncounted: ['A1 has no `- Status:` field under its heading'] }
   const lines = await drawn(args, board, FINDINGS, 82)
-  expect(lines).toEqual(['AUTOREVIEW FINDINGS', ' ', 'Left out of a count: A1 has no status line under the heading'])
+  expect(lines).toEqual(['AUTOREVIEW FINDINGS', ' ', 'Left out of a count: A1 has no `- Status:` field under its heading'])
 })
 
 test('the findings pane names uncounted findings and draws the error', async (...args) => {
@@ -192,7 +192,7 @@ for (const board of [BOARD, SETTLED]) {
     // Two spaces at most between the columns' names, and the spare columns in the label's
     expect(categories).toBe('CATEGORY    correct  robust  efficiency  simplify  consistency  style  tests  docs')
     const findings = lines.find(line => line.startsWith('FINDINGS'))
-    expect(findings).toBe('FINDINGS ┊ open  disput  fixed  accept  declin  posted ┊ crit  major  minor ┊  all')
+    expect(findings).toBe('FINDINGS   ┊ open  disput  fixed  accept  declin  posted ┊ crit   maj   min ┊  all')
     expect([categories?.length, findings?.length]).toEqual([82, 82])
     expect(Math.max(...lines.map(line => line.length))).toBe(82)
   })
