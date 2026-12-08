@@ -957,13 +957,18 @@ local function map_buffer(buf)
     end
 end
 
+-- Delete the maps made in buf.
+local function unmap(buf)
+    vim.iter(mapped[buf]):each(function(_, m) pcall(vim.keymap.del, m[1], m[2], { buffer = buf }) end)
+    mapped[buf] = nil
+end
+
 -- Forget a window, and delete its buffer's maps once no pane shows it.
 local function forget(win)
     local buf = state[win] and state[win].buf
     state[win], plain[win], own[win], last_view[win], was_closed[win] = nil
     if not mapped[buf] or vim.iter(pairs(state)):any(function(_, s) return s.buf == buf end) then return end
-    vim.iter(mapped[buf]):each(function(_, m) pcall(vim.keymap.del, m[1], m[2], { buffer = buf }) end)
-    mapped[buf] = nil
+    unmap(buf)
 end
 
 -- What diffexpand sets 'foldtext' to, which tells apart the windows that have its folds.
@@ -1225,6 +1230,13 @@ function M.setup(opts)
         if s or vim.wo.diff then return later() end
         release(vim.api.nvim_get_current_win())
     end)
+    -- A new 'langmap' changes the keys typed for the fold keys, so map the panes' buffers again.
+    au('OptionSet', function()
+        for _, buf in ipairs(vim.tbl_keys(mapped)) do
+            unmap(buf)
+            if vim.api.nvim_buf_is_valid(buf) then map_buffer(buf) end
+        end
+    end, 'langmap')
     -- Diffview deletes its fold maps on leaving a view,
     -- and ours with them on a buffer diffed elsewhere too, so map them again.
     au('User', vim.schedule_wrap(function()
