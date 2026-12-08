@@ -76,6 +76,8 @@ The review goes on wherever the work goes, as when this session merges it into a
 and takes in every commit of the work this session adds, since its range ends at the snapshot.
 Never suggest ending the review, nor ask whether to end it, as only the user decides when,
 and keep sending rounds until then.
+This session's reviewers are the ones its state file names,
+the ones from before a restart of this session included.
 Once the user ends the review, withdraw each task still out, as above,
 and once each has confirmed or handed back its result,
 remove each reviewer's worktrees,
@@ -83,10 +85,10 @@ with `git -C '<repository>' worktree remove --force --force '<its worktree>'`,
 and for one started with worktree isolation, its branch too,
 with `git -C '<repository>' branch -D 'worktree-agent-<agent ID>'`,
 as nothing else does,
-and take the reviewers, `paused` and `pausedBy` out of the state file,
-so that neither the plugin nor a later `add` counts them as this session's.
-This session's reviewers are the ones its state file names,
-the ones from before a restart of this session included.
+and delete the state file and the rounds file,
+with the review file's header items that name them and that say "Nothing new to review at",
+as they serve only the plugin while the review runs:
+a later `add` makes them anew, with a target of its own, and the plugin leaves the review alone.
 
 Never stop a reviewer.
 Its run stops by itself as its turn ends.
@@ -478,22 +480,28 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   "The file <path> is your previous live context: read all of it as your own memory,
   in slices, before the task.
   Where it differs from the rules above, as in how you hand back results, follow the rules.",
-  its first task being a report of what changed since the old one's last task, if anything did,
+  its first task being a report of what changed since the old one's last task, or that nothing did,
   naming the letter its findings now carry when it differs from the transcript's,
-  and when nothing did,
-  the old one's last task's `<path>: <commit>` lines, every repository's, in their order,
-  and the review file's line, which the plugin reads to start it in its worktree.
+  at a snapshot taken now, as every report is,
+  opening "Snapshot <commit>: run /check-fixes on this report.",
+  so that the plugin counts its result as a round,
+  with the `<path>: <commit>` lines and the review file's line,
+  which the plugin reads to start it in its worktree.
 - Give the new one, in its state file entry, the start of the old one,
   and as `before` what the rounds file lacks of the old one under the new one's name,
   which the `autoreview` plugin adds to the new one's row:
   `{"rounds": <rounds>, "ms": <their time in milliseconds>,
   "input": <tokens>, "output": <tokens>, "cost": <dollars>,
   "lastMs": <its last round's time in milliseconds>,
+  "lastAt": <when that round ended, in milliseconds since the epoch>,
+  "prevMs": <the time of the round before it, in milliseconds>,
   "lastSeverities": <that round's new findings of each severity, as {"major": 2, "minor": 3},
   with those whose `- Severity:` fields gave none of `critical`, `major` and `minor`,
   nor their headings' parentheses at their end, as "unrated">}`,
   `lastMs` shown as its last round until the new one starts a round of its own,
-  and as the round before until it starts a second, and `lastSeverities` until it ends one.
+  and as the round before until it starts a second,
+  `prevMs` as the round before until it starts one,
+  and `lastAt` as when it finished and `lastSeverities` until it ends one.
   `before` always holds the tokens and cost of one that ran as this session's subagent,
   which the new one's agent does not count,
   from the rounds file's `agents` entries of its agent ID and of every agent under it by `parent`,
@@ -719,22 +727,11 @@ move the others' findings and checkout items into it,
 and their state files' reviewers and `target` entries into its state file,
 taking them out of the others, so that the plugin finds the first alone.
 
-## End of every reply
+## Questions once nothing is left
 
 Once every reviewer with a task has handed back its result and nothing is left,
 repeat in that reply each question the user asked since the last such reply,
 or since the review began, with its answer, as the replies on results in between bury them.
-
-While this session has a review file, end every reply with this footer,
-after the status lines of a reply that handled findings
-and before the `Unanswered questions` line when there is one:
-
-````
-**Review file:**
-```
-<the command to open it, per the review-file skill>
-```
-````
 
 ## Autoreview Cockpit
 
@@ -744,6 +741,8 @@ the usage as this session's responses report it,
 and as the plugin fetches it for the whole account about once a minute, whichever is newer,
 so that it follows what other sessions spend while this one is idle;
 the reviewers' and this session's states and since when, rounds, tokens and context windows,
+this session's context window estimated, with a `~`,
+until its first response since a start or a compaction,
 how long each reviewer's round under way has run, a paused one included, else its last,
 and the one before it,
 how many new findings of each severity its last result gave, none while one is unrated,
@@ -753,20 +752,21 @@ and how many subagents work for each, for this session those outside the reviewe
 with the total under them when there are two agents or more,
 this session's rounds, as the reports it sent,
 and each repository's snapshot in the newest task, but for one whose checkout is gone,
-and whether the work has changed since.
+and whether the work has changed since,
+and the folder to open the review file from and its path there,
+as the review-file skill's command to open it gives them.
 A second pane, Autoreview Findings, a tab beside the Cockpit, shows
 how many of the review file's findings have each status, by the letter or label they carry,
 and each severity, and in a table of their own, each category,
 and under its tables, for each thing some findings lack, such as the `- Status:` field,
 names the first three that lack it and how many more do, as a count leaves them out.
-It shows this session as fixing once a result of a round found something,
-from the first such result until the next round starts, a reviewer is launched with no task out,
-or the review pauses, so that it turns to listening as the reviewers turn to their tasks;
-and as listening otherwise, for results and messages.
+The Cockpit shows this session as fixing during its turns once a result of a round found something,
+until the next round starts, a reviewer is launched on a full review with no task out,
+or the review pauses, and as listening otherwise, between its turns too, for results and messages.
 Where the reviewers' rows give their round times, its row gives its fixings:
 the fixing under way so far, else the last, and the one before it,
-each less the time between its turns with no task out,
-during which the fixing under way stands still.
+each the time of its turns from the round's first result that found something,
+so that the fixing under way stands still between its turns.
 It counts each reviewer's tokens, model, context and activity
 from the steps of its subagent and of the subagents it started, which this session sees,
 and this session's own from its other steps,
@@ -787,10 +787,12 @@ Where Claude Code does not give the costs, as on a host that keeps no cost ledge
 the pane leaves them empty and says so under the agents table.
 The pane notes under the agents table when this session priced a model of no known price
 at another model's rates, as `/cost` does.
-A reviewer shows as nudging,
-while busy, or idle with its task out, unless the review is paused,
+A reviewer shows as nudging, while busy, or idle with its task out, unless the review is paused,
 from when this session first sent it a message to go on until its next report,
-or a task or a withdrawal goes to it.
+or a task or a withdrawal goes to it;
+else as full review or verifying while on its task,
+talking or finishing while busy with no task out, paused, failed,
+finished once it has ended a round, here or before its adoption, or else ready, as a new one.
 The panes open by themselves in a wide enough terminal,
 and `/autoreview-cockpit` and `/autoreview-findings` open them at any width.
 

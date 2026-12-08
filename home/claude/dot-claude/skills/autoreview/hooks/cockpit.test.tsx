@@ -1,10 +1,13 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
+import { openingOf } from './register'
+
 // The board of a review with three reviewers, this session's row,
 // findings of every status, of every severity and of every category,
 // and a pause at the 5-hour limit, as the Cockpit and the findings pane draw it
-const now = Date.parse('2026-12-06T12:00:00Z')
+// Noon in the machine's own time zone, so that the times the panes draw read alike in every zone
+const now = new Date(2026, 11, 6, 12).getTime()
 const tokens = { input: 1000, output: 200, cost: 1.5 }
 const reviewer = (label: string, status: string) => ({
   label, name: `rw-${label.toLowerCase()}`, status, task: 'verifying', since: now - 6e4,
@@ -76,7 +79,7 @@ async function drawn(
   on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
   on('state.get', (_, e) => {
     const key = JSON.stringify(e)
-    if (key.includes('"board"')) return { value: { value: { shape: 'board-54', value: board }, version: 1 } }
+    if (key.includes('"board"')) return { value: { value: { shape: 'board-58', value: board }, version: 1 } }
     if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: USAGE }, version: 1 } }
     if (key.includes('"unit"')) return { value: { value: { shape: 'unit-1', value: unit }, version: 1 } }
     return { value: { value: undefined, version: 0 } }
@@ -238,6 +241,64 @@ for (const [name, board, heading] of [
   })
 }
 
+for (const unit of ['tokens', 'dollars'] as const) {
+  test(`in ${unit}, the Cockpit draws a model name of 11 characters within 82 columns`, async (...args) => {
+    const wide = {
+      ...BOARD,
+      reviewers: BOARD.reviewers.map(one => ({ ...one, model: 'Sonnet 5.10' })),
+      developer: { ...BOARD.developer, model: 'Sonnet 5.10' },
+    }
+    const lines = await drawn(args, wide, COCKPIT, 82, undefined, unit)
+    expect(lines.find(line => line.startsWith('DEV'))).toContain('Sonnet 5.10')
+    expect(Math.max(...lines.map(line => line.length))).toBeLessThanOrEqual(82)
+  })
+}
+
+// The DEV row of the rounds table
+const roundsDev = (lines: string[]) => lines.slice(lines.findIndex(line => line.startsWith('ROUND'))).find(line => line.startsWith('DEV'))
+
+for (const [state, developer] of [
+  ['listening', { state: 'listening', since: now - 6e4, fixMs: 3e5, lastFixMs: 1e5 }],
+  ['fixing', { state: 'fixing', since: now - 6e4, fixSince: now - 6e4, fixMs: 2.4e5, lastFixMs: 1e5 }],
+] as const) {
+  test(`DEV's row gives the fixing under way so far while ${state}, then the last fixing`, async (...args) => {
+    const lines = await drawn(args, { ...BOARD, developer: { ...BOARD.developer, ...developer } }, COCKPIT, 82)
+    expect(roundsDev(lines)).toMatch(new RegExp(`^DEV +37 +${state} +11:59 +5m 00s +1m 40s`))
+  })
+}
+
+// A new reviewer, one whose only round was withdrawn, and one adopted with rounds ended before
+for (const [state, rounds, isAdopted] of [
+  ['ready', 0, false],
+  ['ready', 1, false],
+  ['finished', 3, true],
+] as const) {
+  test(`a reviewer with no task out and no round ended here shows as ${state} after ${rounds} rounds`, async (...args) => {
+    const { task: _task, lastRoundAt: _at, roundAt: _roundAt, roundSince: _since, ...rest } = BOARD.reviewers[1]!
+    const reviewers = [
+      BOARD.reviewers[0],
+      { ...rest, status: 'idle', rounds, ...(isAdopted && { hasRoundsBefore: true }) },
+      BOARD.reviewers[2],
+    ]
+    const lines = await drawn(args, { ...BOARD, reviewers }, COCKPIT, 82)
+    const row = lines.slice(lines.findIndex(line => line.startsWith('ROUND'))).find(line => line.startsWith('B '))
+    expect(row).toMatch(new RegExp(`^B +${rounds} +${state} `))
+  })
+}
+
+test('a failed reviewer with no task out shows as failed, and one that ended a round as finished then', async (...args) => {
+  const { task: _task, roundAt: _roundAt, roundSince: _since, ...rest } = BOARD.reviewers[1]!
+  const reviewers = [
+    BOARD.reviewers[0],
+    { ...rest, status: 'idle' },
+    { ...rest, label: 'C', name: 'rw-c', status: 'failed' },
+  ]
+  const lines = await drawn(args, { ...BOARD, reviewers }, COCKPIT, 82)
+  const rounds = lines.slice(lines.findIndex(line => line.startsWith('ROUND')))
+  expect(rounds.find(line => line.startsWith('B '))).toMatch(/^B +37 +finished +11:43 /)
+  expect(rounds.find(line => line.startsWith('C '))).toMatch(/^C +37 +failed /)
+})
+
 test('the agents table gives each agent\'s cost beside its tokens', async (...args) => {
   const lines = await drawn(args, BOARD, COCKPIT, 82)
   expect(lines.find(line => line.startsWith('AGENT'))).toMatch(/ time +in +out +~cost +ctx$/)
@@ -245,6 +306,13 @@ test('the agents table gives each agent\'s cost beside its tokens', async (...ar
   expect(lines.find(line => line.startsWith('├╴A'))).toMatch(/ 1\.0k +200 +\$1\.50 +34%$/)
   expect(lines.find(line => line.startsWith('total'))).toMatch(/ 4\.0k +800 +\$6\.00$/)
   expect(lines).not.toContain("This session priced a model of no known price at another model's rates.")
+})
+
+test('the agents table marks an estimated context with a tilde', async (...args) => {
+  // As before this session's first response since a compaction
+  const developer = { ...BOARD.developer, context: { tokens: 26000, percent: 13, isEstimate: true } }
+  const lines = await drawn(args, { ...BOARD, developer }, COCKPIT, 82)
+  expect(lines.find(line => line.startsWith('DEV'))).toMatch(/ \$1\.50 +~13%$/)
 })
 
 // The same with no costs, as where the host keeps no cost ledger
@@ -320,4 +388,24 @@ test('the findings pane draws its total rows with no leader', async (...args) =>
   const totals = (await drawn(args, BOARD, FINDINGS, 82)).filter(line => line.startsWith('total'))
   expect(totals).toHaveLength(2)
   expect(totals.some(line => line.includes('·'))).toBe(false)
+})
+
+test('the Cockpit gives the folder to open the review file from and its path there', async (...args) => {
+  const reviewFile = { dir: '/home/me/dotfiles', file: '.claude/reviews/work.review' }
+  const lines = await drawn(args, { ...BOARD, reviewFile }, COCKPIT, 82)
+  expect(lines.slice(-2)).toEqual(['DIR   /home/me/dotfiles', 'FILE  .claude/reviews/work.review'])
+})
+
+test('openingOf opens the review file from the work\'s checkout, else from its .claude folder\'s', () => {
+  const path = '/home/me/dotfiles/.claude/reviews/work.review'
+  expect(openingOf(path, ['/home/me/dotfiles'])).toEqual({ dir: '/home/me/dotfiles', file: '.claude/reviews/work.review' })
+  // A worktree of the work, which the file is not in
+  const worktree = '/home/me/dotfiles/.claude/worktrees/work'
+  expect(openingOf(path, [worktree])).toEqual({ dir: worktree, file: path })
+  // Several repositories, no task yet, and a checkout that is gone
+  for (const checkouts of [['/home/me/a', '/home/me/b'], [], [undefined]]) {
+    expect(openingOf(path, checkouts)).toEqual({ dir: '/home/me/dotfiles', file: '.claude/reviews/work.review' })
+  }
+  // A file in no .claude folder
+  expect(openingOf('/home/me/notes/work.review', [])).toEqual({ dir: '/home/me/notes', file: 'work.review' })
 })

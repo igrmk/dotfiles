@@ -28,7 +28,7 @@ const FINDINGS_TITLE = 'Autoreview Findings'
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'autoreview', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-54',
+  shape: 'board-58',
 })
 const closed = atom({ plugin: 'autoreview', key: 'closed' } as const, false, { shape: 'closed-1' })
 const findingsClosed = atom({ plugin: 'autoreview', key: 'findingsClosed' } as const, false, {
@@ -49,6 +49,7 @@ const quietTold = atom(
 const nudged = atom({ plugin: 'autoreview', key: 'nudged' } as const, {} as Record<string, number>, {
   shape: 'nudged-1',
 })
+const notedTurn = atom({ plugin: 'autoreview', key: 'notedTurn' } as const, 0, { shape: 'noted-turn-1' })
 
 // The name the pane gives each usage window, in the pane's order
 const WINDOWS: Record<string, string> = { five_hour: '5h', seven_day: 'week', spend_limit: 'spend' }
@@ -240,6 +241,87 @@ const MAX_STATS_MS = 60000
 // The states of an agent's loop while it works, as the agent list gives them
 const LIVE: AgentInfo['status'][] = ['pending', 'running', 'waiting']
 
+// A review file's counts of its findings by status, severity and category, each by letter,
+// and what it leaves out of a count
+type Counts = {
+  statuses: Record<string, Record<string, number>>
+  severities: Record<string, Record<string, number>>
+  categories: Record<string, Record<string, number>>
+  uncounted: string[]
+}
+
+// Return a review file's counts of its findings and what it leaves out of a count
+export function countsOf(text: string): Counts {
+  const statuses: Record<string, Record<string, number>> = {}
+  const severities: Record<string, Record<string, number>> = {}
+  const categories: Record<string, Record<string, number>> = {}
+  // The findings of each lack, as "no `- Status:` field under its heading",
+  // in the order the file first gives each, after the headings in a code fence
+  const lacking = new Map<string, string[]>()
+  // A finding counts under its status, its severity and its category alone,
+  // as the review-file skill has the fixing session give every finding them.
+  // One with any of them missing from its place,
+  // as FINDING's, SEVERITY_FIELD's and CATEGORY_FIELD's comments give it,
+  // or the parentheses at its heading's end, as an older review file has them,
+  // or outside the skills' lists,
+  // has its lack named, as below,
+  // and counts nowhere for want of a status, else in no column of what it lacks,
+  // so that the counts stay those of what the file says, with nothing counted as unknown.
+  // A finding written as a comment to paste on an MR, per the review-human skill,
+  // is headed by its number and its `path:line` anchor alone, whatever its status,
+  // and lacks no severity or category, as it carries none.
+  // A heading quoted in fenced code starts no finding,
+  // but is named as a lack, so that one a fence left open swallows shows,
+  // as an MR comment's `suggestion` block at a line's start can.
+  const plain = unfenced(text)
+  const findings = [...plain.matchAll(FINDING)]
+  // The IDs counted or already named
+  const known = new Set(findings.map(one => one[1]))
+  for (const [, id = ''] of text.matchAll(FINDING)) {
+    // A quote of a counted finding's heading leaves out nothing, and a heading is named once
+    if (known.has(id)) continue
+    known.add(id)
+    const lack = 'its heading in a code fence'
+    lacking.set(lack, [...(lacking.get(lack) ?? []), id])
+  }
+  for (const [i, [, id = '', letter = '', heading = '', under = '']] of findings.entries()) {
+    const name = /^- Status: (.+)$/.exec(under)?.[1]?.trim().toLowerCase()
+    const block = plain.slice(findings[i]?.index, findings[i + 1]?.index ?? plain.length)
+    const { severity, category } = ratingOf(heading, block)
+    const isComment = /^\s*`?[^\s`]+:\d+`?\s*$/.test(heading)
+    const lacks = [
+      name === undefined ? 'no `- Status:` field under its heading' : !Object.hasOwn(STATUSES, name) ? `status ${name}` : '',
+      severity === undefined && !isComment ? 'no `- Severity:` field of the list' : '',
+      (category === undefined || !Object.hasOwn(CATEGORIES, category)) && !isComment
+        ? 'no `- Category:` field of the list'
+        : '',
+    ].filter(Boolean)
+    for (const lack of lacks) lacking.set(lack, [...(lacking.get(lack) ?? []), id])
+    if (name === undefined || !Object.hasOwn(STATUSES, name)) continue
+    const counts = (statuses[name] ??= {})
+    counts[letter] = (counts[letter] ?? 0) + 1
+    if (severity !== undefined) {
+      const ofSeverity = (severities[severity] ??= {})
+      ofSeverity[letter] = (ofSeverity[letter] ?? 0) + 1
+    }
+    if (category !== undefined && Object.hasOwn(CATEGORIES, category)) {
+      const ofCategory = (categories[category] ??= {})
+      ofCategory[letter] = (ofCategory[letter] ?? 0) + 1
+    }
+  }
+  // Each lack once, with the first three findings that have it and how many more do,
+  // as "A1, A2, A3 and 642 more have no `- Status:` field under its heading",
+  // so that a lack's length does not grow with its findings
+  const namesOf = (ids: string[]) =>
+    ids.length > 3 ? `${ids.slice(0, 3).join(', ')} and ${ids.length - 3} more` : ids.join(', ')
+  return {
+    statuses,
+    severities,
+    categories,
+    uncounted: [...lacking].map(([lack, ids]) => `${namesOf(ids)} ${ids.length > 1 ? 'have' : 'has'} ${lack}`),
+  }
+}
+
 type Kind = NonNullable<Reviewer['task']>
 // How the pane and the notices name a task
 const TASKS: Record<Kind, string> = { reviewing: 'full review', verifying: 'verifying' }
@@ -283,28 +365,62 @@ function startRound(all: Rounds, snapshots: string[], at: number, isReport: bool
   all.roundAt = at
 }
 
-// End the round's fixing, keeping its time as the last fixing's when the round found something,
-// up to the end of this session's last turn when a gap after it is open, as during a pause.
+// End the round's fixing, keeping its time as the last fixing's when the round found something.
 function endFixing(all: Rounds, at: number): void {
-  // A gap whose next turn started before the review was known is left out first, up to its start.
-  if (isInTurn) skipGap(all, turnStartedAt ?? at)
-  const end = Math.min(all.waitFrom ?? at, at)
   if (all.firstResultAt !== undefined) {
     if (all.lastFixMs !== undefined) all.prevFixMs = all.lastFixMs
-    all.lastFixMs = end - all.firstResultAt
+    all.lastFixMs = fixedMsAt(all, at)
   }
-  delete all.fixAt
   delete all.firstResultAt
-  delete all.waitFrom
+  delete all.fixedMs
 }
 
-// Leave the gap from waitFrom to a turn's start out of the fixing span.
-function skipGap(all: Rounds, at: number): void {
-  if (all.waitFrom === undefined) return
-  if (all.firstResultAt !== undefined) {
-    all.firstResultAt = Math.min(at, all.firstResultAt + Math.max(0, at - all.waitFrom))
-  }
-  delete all.waitFrom
+// Return how long this session has fixed in the round at a time:
+// the time of its turns since the round's first result that gave a finding,
+// the turn under way up to that time included.
+function fixedMsAt(all: Rounds, at: number): number {
+  if (all.firstResultAt === undefined) return 0
+  const from = all.turnAt === undefined ? undefined : Math.max(all.turnAt, all.firstResultAt)
+  return (all.fixedMs ?? 0) + (from === undefined ? 0 : Math.max(0, at - from))
+}
+
+// Note the start of a turn of this session's at a time, from which its fixing counts,
+// counting first the fixing of a turn whose end is not noted yet,
+// as one this turn was queued after.
+export function turnStartIn(all: Rounds, at: number): void {
+  if (all.turnAt !== undefined && all.firstResultAt !== undefined) all.fixedMs = fixedMsAt(all, at)
+  all.turnAt = at
+}
+
+// Return what the poll does with the turn start the rounds hold,
+// by whether a turn of this session's runs and whether it is noted:
+// forget one other than the noted turn's between turns,
+// note late a turn under way that is not noted, as one that started before the review was known,
+// and keep a noted turn's, whose start this process notes as it goes.
+export function turnNoteOf(isInTurn: boolean, isTurnNoted: boolean): 'forget' | 'late' | 'keep' {
+  if (!isInTurn) return 'forget'
+  return isTurnNoted ? 'keep' : 'late'
+}
+
+// Note late, at its start, a turn of this session's that started before the review was known,
+// forgetting first the start of a turn other than the one noted, as one an earlier process left.
+export function turnLateIn(all: Rounds, noted: number, startedAt: number): void {
+  forgetStaleTurnIn(all, noted)
+  turnStartIn(all, startedAt)
+}
+
+// Note the end of a turn of this session's at a time, counting its fixing,
+// from its start, else from the time given, as for a turn that started before the review was known.
+// A turn not noted gives the turn noted, so that a start other than it, an earlier process's,
+// is forgotten first.
+export function turnEndIn(all: Rounds, at: number, startedAt: number | undefined, noted?: number): void {
+  if (noted !== undefined) forgetStaleTurnIn(all, noted)
+  // A turn queued after it that started before its end was noted, as late as that end,
+  // counted it up to that start, and runs on from it
+  if (all.turnAt !== undefined && all.turnAt !== startedAt && all.turnAt >= at) return
+  all.turnAt ??= startedAt
+  if (all.firstResultAt !== undefined) all.fixedMs = fixedMsAt(all, at)
+  delete all.turnAt
 }
 
 // Whether a reviewer the state file names has a task out, as the DEV row counts them,
@@ -387,10 +503,11 @@ function costText(cost: number): string {
 }
 
 // Return how full a context window is, in whole percent when its window is known, as `34%`,
-// else in tokens, as `143k`.
+// else in tokens, as `143k`, with `~` before an estimate, as `~13%`.
 function contextText(context: Context | undefined): string {
   if (context === undefined) return ''
-  return context.percent !== undefined ? `${context.percent}%` : tokensText(context.tokens)
+  const text = context.percent !== undefined ? `${context.percent}%` : tokensText(context.tokens)
+  return context.isEstimate ? `~${text}` : text
 }
 
 // Return the next notice of a reviewer quiet for a given time, if one is due now,
@@ -690,6 +807,10 @@ const handbacks = new Map<string, string>()
 let isInTurn = false
 let turnStartedAt: number | undefined
 let turnEndedAt: number | undefined
+// Whether its turn under way is noted in the rounds:
+// at its start while the review is known, else late, once the poll knows the review,
+// as for a turn that starts before the plugin recalls it after a restart
+let isTurnNoted = false
 
 // What a review's state file, `<review>.state.json`, tells, as the fixing session writes it,
 // per the autoreview skill: the fixing session's IDs, the reviewers,
@@ -709,10 +830,55 @@ type StateFile = {
 // What the rounds file lacks of what a reviewer or this session did
 // before the plugin of this version ran the review:
 // its tokens and cost, how long its rounds took, or this session's turns, in milliseconds,
-// and a reviewer's rounds and its last round's time and findings.
+// and a reviewer's rounds, its last round's time, when it ended and its findings,
+// and the time of the round before it.
 // An adopted reviewer's holds its rounds and their times only under a new name,
 // and this session's holds no rounds, as the rounds file keeps its reports.
-type Before = Total & { rounds: number; ms: number; lastMs?: number; lastSeverities?: Record<string, number> }
+export type Before = Total & {
+  rounds: number
+  ms: number
+  lastMs?: number
+  lastAt?: number
+  prevMs?: number
+  lastSeverities?: Record<string, number>
+}
+
+// The facts of a reviewer's row that what it did before its adoption adds to
+type Adopted = {
+  rounds: number
+  totalMs?: number
+  totals: Total
+  roundMs?: number
+  prevRoundMs?: number
+  lastRoundAt?: number
+  lastSeverities?: Record<string, number>
+  hasRoundsBefore?: boolean
+}
+
+// Return a reviewer's facts with what it did before its adoption added, its round under way aside:
+// its rounds, their time, tokens and cost, and whether it ended rounds before;
+// its last round's time and the one before it, until it starts a round of its own,
+// and then its last round's time as the round before, until it starts a second;
+// and when its last round ended, and its findings, until it ends one of its own.
+export function withBefore<T extends Adopted>(own: T, before: Before | undefined): T {
+  if (before === undefined) return own
+  const isOwnRound = own.roundMs !== undefined
+  return {
+    ...own,
+    rounds: own.rounds + before.rounds,
+    ...(before.rounds > 0 && { hasRoundsBefore: true }),
+    totalMs: (own.totalMs ?? 0) + before.ms,
+    totals: sumOf([own.totals, before]),
+    ...(!isOwnRound && before.lastMs !== undefined && { roundMs: before.lastMs }),
+    ...(own.prevRoundMs === undefined &&
+      (isOwnRound ? before.lastMs : before.prevMs) !== undefined && {
+        prevRoundMs: isOwnRound ? before.lastMs : before.prevMs,
+      }),
+    ...(own.lastRoundAt === undefined && before.lastAt !== undefined && { lastRoundAt: before.lastAt }),
+    ...(own.lastSeverities === undefined &&
+      before.lastSeverities !== undefined && { lastSeverities: before.lastSeverities }),
+  }
+}
 
 // Return the counts of new findings by severity that a file gives, with unrated ones as `unrated`,
 // or undefined when the value is no object or holds an entry that is no such count,
@@ -726,7 +892,7 @@ function severitiesIn(value: unknown): Record<string, number> | undefined {
 }
 
 // Return the figures a state file gives as `before`, or undefined when it gives none.
-function beforeIn(value: unknown): Before | undefined {
+export function beforeIn(value: unknown): Before | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const figures = value as Record<string, unknown>
   const count = (one: unknown) => (typeof one === 'number' && Number.isFinite(one) ? one : 0)
@@ -737,6 +903,8 @@ function beforeIn(value: unknown): Before | undefined {
     output: count(figures.output),
     cost: count(figures.cost),
     ...(typeof figures.lastMs === 'number' && Number.isFinite(figures.lastMs) && { lastMs: figures.lastMs }),
+    ...(typeof figures.lastAt === 'number' && Number.isFinite(figures.lastAt) && { lastAt: figures.lastAt }),
+    ...(typeof figures.prevMs === 'number' && Number.isFinite(figures.prevMs) && { prevMs: figures.prevMs }),
     ...(severitiesIn(figures.lastSeverities) !== undefined && { lastSeverities: severitiesIn(figures.lastSeverities) }),
   }
 }
@@ -804,6 +972,30 @@ function stateIn(text: string): StateFile | undefined {
   }
 }
 
+// Forget what the plugin keeps of the ended review at a path:
+// the store's keys of its usage limits and of its work's behind notice, its rounds held here,
+// and its rounds file, which a write under way as the end deleted it may have made anew,
+// once the writes queued before are done,
+// so that a later review of the same file starts with none of them
+export async function forgetEnded($: EngineInterface, path: string): Promise<void> {
+  const names = ['LimitTold', 'TookFrom', 'Pending', 'KeptPaused', 'ResumeTold', 'BlockTold']
+  const keys = [...FETCHED_WINDOWS.flatMap(kind => names.map(name => `${kind}${name}:${path}`)), `behindTold:${path}`]
+  for (const key of keys) await $.store.delete(key).catch(() => undefined)
+  if (roundsPath === path) {
+    rounds = undefined
+    roundsPath = ''
+    roundsStamp = ''
+  }
+  const file = path.replace(/\.review$/, '.rounds.json')
+  roundsQueue = roundsQueue
+    .then(() => $.process.run(['rm', '-f', file], { timeoutMs: 20000 }))
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+  await roundsQueue
+}
+
 // Return what the state file of the review at a path holds.
 async function stateAt($: EngineInterface, path: string): Promise<StateFile | undefined> {
   return stateIn(await $.fs.read(path.replace(/\.review$/, '.state.json')).catch(() => ''))
@@ -824,7 +1016,7 @@ async function stateAt($: EngineInterface, path: string): Promise<StateFile | un
 // but for those the agent list dropped that another agent spawned,
 // whose figures their parents' entries took in,
 // and this session's main loop since the review began
-type Rounds = {
+export type Rounds = {
   reviewers: Record<
     string,
     {
@@ -868,18 +1060,15 @@ type Rounds = {
   // The snapshots of a report its withdrawal took back, until the next round starts,
   // so that a late result of it gives the report back
   withdrawnReport?: string[]
-  // When the round's first result that gave a finding came, as fixAt,
-  // and that moved on by each gap between this session's turns with no task out since then,
-  // from which the fixing span counts
-  fixAt?: number
+  // When the round's first result that gave a finding came, from which the fixing counts,
+  // how long this session's turns that ended since then took,
+  // and when its turn under way started, while one runs
   firstResultAt?: number
-  // When a turn of this session's ended after the round's first result that gave a finding,
-  // with no task out, from which the time until its next turn starts is left out of the fixing span
-  waitFrom?: number
-  // How long the last fixing took,
-  // from a round's first result that found something to the next round's start,
-  // a launch with no task out, or a pause,
-  // less the time between this session's turns with no task out,
+  fixedMs?: number
+  turnAt?: number
+  // How long the last fixing took:
+  // the time of this session's turns from a round's first result that found something
+  // to the next round's start, a launch on a full review with no task out, or a pause;
   // and how long the fixing before it took
   lastFixMs?: number
   prevFixMs?: number
@@ -912,7 +1101,7 @@ let unreadStamp = ''
 let unreadSince = 0
 
 // Return the rounds of the review at a path, read from its rounds file the first time.
-async function roundsOf($: EngineInterface, path: string): Promise<Rounds> {
+export async function roundsOf($: EngineInterface, path: string): Promise<Rounds> {
   const file = path.replace(/\.review$/, '.rounds.json')
   const written = roundsWritten
   const stamp = await stampOf($, file)
@@ -921,6 +1110,12 @@ async function roundsOf($: EngineInterface, path: string): Promise<Rounds> {
   // Read the file again only on another hand's change, never around a write of the plugin's own,
   // as a hook that holds the cached rounds across an await would write over what it read.
   if (rounds !== undefined && roundsPath === path && (isOwnWrite() || stamp === roundsStamp)) return rounds
+  // A review with no rounds file whose state file is gone too, as once it ended,
+  // gets rounds of its own, held nowhere,
+  // so that a hook before the poll forgets the review leaves nothing for a later review of the file
+  if (stamp === '' && (await stampOf($, path.replace(/\.review$/, '.state.json'))) === '') {
+    return { reviewers: {}, highest: {} }
+  }
   let kept: Rounds | undefined
   try {
     const parsed = JSON.parse(await $.fs.read(file)) as Rounds
@@ -973,7 +1168,7 @@ async function stampOf($: EngineInterface, path: string): Promise<string> {
 
 // Write the rounds file of this session's review, after the writes before,
 // through a file of its own renamed over it.
-function writeRounds($: EngineInterface): Promise<void> {
+export function writeRounds($: EngineInterface): Promise<void> {
   roundsWriting += 1
   roundsQueue = roundsQueue
     .then(() => writeNow($))
@@ -989,6 +1184,9 @@ async function writeNow($: EngineInterface): Promise<void> {
   if (rounds === undefined || roundsPath === '') return
   const path = roundsPath.replace(/\.review$/, '.rounds.json')
   try {
+    // Write nothing for a review whose state file is gone, as once it ended,
+    // which the next poll forgets, so that a hook meanwhile makes no rounds file anew
+    if ((await stampOf($, roundsPath.replace(/\.review$/, '.state.json'))) === '') return
     // Leave another hand's change, as a backfill, for the next read rather than write over it;
     // this write's own change is then lost,
     // which only a change landing between the hook's read and this write costs.
@@ -1006,31 +1204,50 @@ async function writeNow($: EngineInterface): Promise<void> {
   }
 }
 
-// Note the end of a turn of this session's after the round's first result that gave a finding,
-// with no task out, from which the time until its next turn starts is left out of the fixing span.
-async function noteTurnEnd($: EngineInterface, at: number, startedAt: number | undefined): Promise<void> {
+// Note the end of a turn of this session's, which counts its fixing, while the review is known,
+// unless a turn queued started meanwhile, which goes on with it and notes its own end.
+// A turn noted neither at its start nor late,
+// as its hook read that before a queued turn could change it,
+// counts from its start, as no other turn of this process runs.
+async function noteTurnEnd(
+  $: EngineInterface,
+  at: number,
+  startedAt: number | undefined,
+  wasNoted: boolean,
+): Promise<void> {
   const path = await read($, review)
-  if (path === '') return
-  const state = await stateAt($, path)
+  if (path === '' || isInTurn) return
   const all = await roundsOf($, path)
-  // A gap whose next turn started before the review was known, as under a new session ID,
-  // is left out now, up to that turn's start.
-  const hadGap = all.waitFrom !== undefined
-  skipGap(all, startedAt ?? at)
-  // A turn queued that started meanwhile notes its own end.
-  const isWait = !isInTurn && all.firstResultAt !== undefined && !isTaskOutIn(all, state)
-  if (isWait) all.waitFrom = at
-  if (hadGap || isWait) await writeRounds($)
+  turnEndIn(all, at, startedAt, wasNoted ? undefined : await read($, notedTurn))
+  await writeRounds($)
 }
 
-// Leave the time since such an end out of the fixing span as the next turn starts.
-async function noteTurnStart($: EngineInterface, at: number): Promise<void> {
+// Note the start of a turn of this session's, from which its fixing counts,
+// while the review is known, and return whether it did.
+async function noteTurnStart($: EngineInterface, at: number): Promise<boolean> {
   const path = await read($, review)
-  if (path === '') return
+  if (path === '') return false
   const all = await roundsOf($, path)
-  if (all.waitFrom === undefined) return
-  skipGap(all, at)
-  await writeRounds($)
+  await forgetStaleTurn($, all)
+  turnStartIn(all, at)
+  await update($, notedTurn, () => at)
+  keepRounds($)
+  return true
+}
+
+// Forget the start of a turn that this process did not note,
+// as one whose process ended before the turn did, so that the time since counts as no fixing.
+// The noted turn is held for the session, which keeps it through a reload of the plugin,
+// but not into a later process.
+async function forgetStaleTurn($: EngineInterface, all: Rounds): Promise<void> {
+  if (forgetStaleTurnIn(all, await read($, notedTurn))) keepRounds($)
+}
+
+// Forget the start of a turn other than the one noted, and return whether it did.
+export function forgetStaleTurnIn(all: Rounds, noted: number): boolean {
+  if (all.turnAt === undefined || all.turnAt === noted) return false
+  delete all.turnAt
+  return true
 }
 
 // An agent's own cost as the agent list gives it, which an engine before it gave one leaves out
@@ -1465,6 +1682,62 @@ async function noteSent(
   const path = await reviewNow($, { kind: 'sent', name, agent, text, at, isLaunch })
   if (path === undefined) return
   const all = await roundsOf($, path)
+  noteSentIn(all, name, agent, text, at, isLaunch, isLaunch ? await stateAt($, path) : undefined)
+  await writeRounds($)
+}
+
+// Return a reviewer's rounds as its row counts them,
+// with a withdrawn round that no task went on with yet as the one under way
+export function reviewerRoundCount(one: Rounds['reviewers'][string] | undefined): number {
+  return (one?.rounds ?? 0) + (one?.pending.length === 0 && one.carried !== undefined ? 1 : 0)
+}
+
+// Return this session's rounds as its row counts them, its reports,
+// with a withdrawn report that no round went on with yet as the one under way,
+// or none before its first report
+export function devRoundCount(all: Rounds): number | undefined {
+  if (all.reports === undefined && all.withdrawnReport === undefined) return undefined
+  return (all.reports ?? 0) + (all.withdrawnReport === undefined ? 0 : 1)
+}
+
+// Return what this session does in the round under way, which its first task began, and since when.
+// Once a result of the round gave a finding, new or not,
+// until the next round starts, a reviewer is launched on a full review with no task out,
+// or the review pauses, it is fixing during its turns,
+// from the later of that result and its turn's start,
+// and listening between them, from the later of that result and its last turn's end,
+// with the time of its turns since that result as its fixing's, standing still between them.
+// Else it is listening, as the DEV row has no idle or paused state:
+// while a task is out, from the later of the round's first task and the oldest task out,
+// else from the later of the last result and the end of this session's last turn, as `listenedAt`.
+export function devStateOf(
+  all: Rounds,
+  facts: { isTaskOut: boolean; sentAt: number; oldestOutAt: number; listenedAt: number; turnEndedAt?: number },
+): Pick<Developer, 'state' | 'since' | 'fixSince' | 'fixMs'> {
+  const { isTaskOut, sentAt, oldestOutAt, listenedAt, turnEndedAt } = facts
+  if (all.firstResultAt !== undefined) {
+    if (all.turnAt === undefined) {
+      return { state: 'listening', since: Math.max(turnEndedAt ?? 0, all.firstResultAt), fixMs: all.fixedMs ?? 0 }
+    }
+    const fixFrom = Math.max(all.turnAt, all.firstResultAt)
+    return { state: 'fixing', since: fixFrom, fixSince: fixFrom, fixMs: all.fixedMs ?? 0 }
+  }
+  if (isTaskOut) return { state: 'listening', since: Math.max(sentAt, oldestOutAt) }
+  return { state: 'listening', ...(listenedAt > 0 && { since: listenedAt }) }
+}
+
+// Note in the rounds a task or a withdrawal sent a reviewer at a time,
+// by message or by the launch of its agent, with the state file, read for a launch,
+// for whether a task is out.
+export function noteSentIn(
+  all: Rounds,
+  name: string,
+  agent: string | undefined,
+  text: string,
+  at: number,
+  isLaunch: boolean,
+  state: StateFile | undefined,
+): void {
   const one = reviewerIn(all, name)
   const [, withdrawnList] = text.match(WITHDRAWAL) ?? []
   if (withdrawnList !== undefined) {
@@ -1508,7 +1781,6 @@ async function noteSent(
       // The task sent again, at the same snapshot when nothing changed, then starts the round anew.
       delete all.roundSnapshots
     }
-    await writeRounds($)
     return
   }
   const [, listed, skill] = text.match(SENT) ?? []
@@ -1538,9 +1810,11 @@ async function noteSent(
   if ((isNewSnapshot || isReportAgain) && !isLaunch && !isHeld) {
     startRound(all, snapshots, at, skill === 'check-fixes')
   }
-  // A launch with no task out ends the fixing of the round before, as a round's start does,
-  // but counts no report.
-  if (isLaunch && !isTaskOutIn(all, await stateAt($, path))) endFixing(all, at)
+  // A launch on a full review with no task out, as an added reviewer's,
+  // ends the fixing of the round before, as a round's start does, but counts no report,
+  // and a launch on a check, as an adopted or a warm reviewer's, ends nothing,
+  // as it comes while this session fixes.
+  if (isLaunch && kind === 'reviewing' && !isTaskOutIn(all, state)) endFixing(all, at)
   all.lastTask = { snapshots, at, pathOf }
   if (!isHeld) {
     one.startedAt ??= at
@@ -1558,7 +1832,6 @@ async function noteSent(
     })
     one.rounds += 1
   }
-  await writeRounds($)
 }
 
 // Where a reviewer's quiet watch counts from: the start of its oldest task out,
@@ -1606,36 +1879,239 @@ async function noteTo(
   }
 }
 
-// Note a reviewer's result as its turn hands it back to this session:
-// it ends the oldest task out whose snapshots its first line names, with those before it,
-// else the round of the withdrawn task it names,
-// and gives as new findings those of its own letter whose numbers pass the highest
-// that earlier results gave, which every result raises, whether or not it ends a task.
-async function noteResult(
-  $: EngineInterface,
-  name: string,
-  agent: string | undefined,
-  body: string,
-  at: number,
-): Promise<void> {
-  const path = await reviewNow($, { kind: 'result', name, agent, text: body, at })
-  if (path === undefined) return
-  const all = await roundsOf($, path)
-  const one = reviewerIn(all, name)
-  const first = body.split('\n')[0] ?? ''
-  const commits = first.match(new RegExp(COMMIT, 'g')) ?? []
-  const named = commits.filter(commit =>
-    one.pending.some(task => holds(task, commit)),
-  )
-  let i = one.pending.findIndex(task => named.length > 0 && named.every(commit => holds(task, commit)))
-  if (i < 0) {
-    const counts = one.pending.map(task => named.filter(commit => holds(task, commit)).length)
-    const most = Math.max(0, ...counts)
-    i = most > 0 ? counts.lastIndexOf(most) : -1
+// What the usage limits' notices read and write:
+// the store's keys, a notice to this session, which resolves to whether it entered,
+// a line for the debug log, the windows whose notice is on its way,
+// and when a window's notice that did not enter may go again
+export type LimitIo = {
+  get: (key: string) => Promise<unknown>
+  set: (key: string, value: string) => Promise<void>
+  submit: (text: string) => Promise<boolean>
+  log: (line: string) => void
+  telling: Set<string>
+  retryAt: Map<string, number>
+}
+
+// What the usage limits go by of the review:
+// its review file, by which the store keeps their keys, whether it is paused,
+// the window at whose limit it is paused, and the shares of the plan's usage that pause it
+export type LimitFile = {
+  path: string
+  isPaused: boolean
+  pausedWindow?: string
+  weekLimit?: number
+  fiveHourLimit?: number
+}
+
+// Tell this session once a window of the plan's usage reaches its share in the state file,
+// as the autoreview skill pauses the review then:
+// once per window, its reset and its share,
+// kept in the store by the review file for a reload,
+// and for the session the conversation goes on in under a new ID,
+// so that a resume the user asks for holds
+// until the window starts anew or the share changes.
+// While the user has the review paused, as at a limit whose window has autoresume off,
+// keep the window's notice as told without telling it,
+// so that the user's resume holds alike,
+// and keep its key as kept in that pause until the review runs again;
+// while it is paused at a window's limit, tell the other window's all the same,
+// as the skill then pauses it at that limit instead.
+// Keep with each notice, once it enters, which pause it took the place of, if any:
+// the one the state file names, else the other window's,
+// while its notice is on its way, or entered with no pause in the state file since,
+// as this session writes the pause only once the notice's turn runs.
+// The link ends at this session's first write of the state file with a pause in it,
+// or once a poll finds the review paused.
+// Once the window whose limit paused the review starts anew,
+// or the user raised the file's limit above the window's usage or took it out,
+// tell this session once to resume it, as the skill does while that pause stands,
+// unless the other window is at its limit then:
+// wait while its notice is still to go, which takes this pause's place,
+// and tell it again in place of the resume when this pause took the place of its pause,
+// or when its notice was kept while the user had the review paused,
+// before autoresume turned that pause into this one,
+// but not when the user resumed the review past it, as that resume holds.
+// The resume also forgets the other window's notice whose place this pause took,
+// as that window's limit no longer holds, so that its share set back tells it again.
+// A raise needs a share other than the one the pause was told at,
+// as a reading measured late may fall back under that one,
+// and once the resume of a raise or of a limit taken out enters,
+// or the other window's limit told in its place,
+// the pause's notice is forgotten,
+// so that the share set back tells it again.
+// A notice that does not enter goes again RETRY_MS later.
+// A window's reset is kept by the hour, as readings may give it to the millisecond apart.
+// Return the notices on their way, which settle once each entered or did not.
+export async function checkLimits(
+  io: LimitIo,
+  file: LimitFile,
+  windows: Usage['windows'],
+  now: number,
+): Promise<Promise<void>[]> {
+  const hourOf = (window: Usage['windows'][number]) =>
+    window.resetsAt === undefined ? '' : String(Math.round(window.resetsAt / 3600000))
+  // The notices on their way
+  const onTheirWay: Promise<void>[] = []
+  // Store each key's value once the notice enters
+  const tell = (kind: string, text: string, sets: [string, string][]) => {
+    io.telling.add(kind)
+    const telling = io
+      .submit(text)
+      .then(async hasEntered => {
+        if (!hasEntered) {
+          io.retryAt.set(kind, now + RETRY_MS)
+          return
+        }
+        for (const [storeKey, key] of sets) await io.set(storeKey, key)
+      })
+      .catch(error => io.log(String(error)))
+      .finally(() => io.telling.delete(kind))
+    onTheirWay.push(telling)
   }
-  const own = NAME.test(name) ? name.slice(-1).toUpperCase() : undefined
+  // A notice that entered counts as on its way to the state file
+  // until a poll finds the review paused, if no write of this session's found it so first
+  if (file.isPaused) {
+    for (const kind of FETCHED_WINDOWS) {
+      const pendingKey = `${kind}Pending:${file.path}`
+      const pending = await io.get(pendingKey)
+      if (typeof pending === 'string' && pending !== '') {
+        await io.set(pendingKey, '')
+      }
+    }
+  }
+  // A notice kept in a pause counts no more once the review runs again
+  if (!file.isPaused) {
+    for (const kind of FETCHED_WINDOWS) {
+      const keptKey = `${kind}KeptPaused:${file.path}`
+      const kept = await io.get(keptKey)
+      if (typeof kept === 'string' && kept !== '') {
+        await io.set(keptKey, '')
+      }
+    }
+  }
+  // Each window with a reading
+  const limited = [
+    { kind: 'seven_day', limit: file.weekLimit, name: 'weekly' },
+    { kind: 'five_hour', limit: file.fiveHourLimit, name: '5-hour' },
+  ].flatMap(one => {
+    const window = windows.find(reading => reading.kind === one.kind)
+    if (window === undefined) return []
+    const hasReset = window.resetsAt !== undefined && window.resetsAt <= now
+    const isReached = one.limit !== undefined && !hasReset && window.percentUsed >= one.limit
+    return [{ ...one, window, hasReset, isReached, toldKey: `${one.kind}LimitTold:${file.path}` }]
+  })
+  const pauseText = ({ name, limit, window }: (typeof limited)[number]) =>
+    pauseNotice(name, window.percentUsed, limit ?? 0)
+  for (const one of limited) {
+    const { kind, limit, name, window, hasReset, isReached, toldKey } = one
+    if (io.telling.has(kind) || now < (io.retryAt.get(kind) ?? 0)) continue
+    if (kind === file.pausedWindow) {
+      const told = await io.get(toldKey)
+      const resumeKey = `${kind}ResumeTold:${file.path}`
+      // Send no resume with no notice, as the window the pause began in is unknown,
+      // or with one that the resume of a raise or of a limit taken out emptied,
+      // or the other window's limit told in its place, as that notice went already
+      if (typeof told !== 'string' || told === '') continue
+      const [toldShare, toldHour] = told.split(':')
+      const isNewWindow = hasReset || hourOf(window) !== toldHour
+      const isOff = limit === undefined
+      const isRaised = isOff || (window.percentUsed < limit && String(limit) !== toldShare)
+      if (!isNewWindow && !isRaised) continue
+      if ((await io.get(resumeKey)) === told) continue
+      // Whether this pause took the place of the other window's pause,
+      // or of its notice kept while the user had the review paused
+      const other = limited.find(each => each.kind !== kind)
+      const [otherTold, kept] =
+        other === undefined
+          ? []
+          : await Promise.all([
+              io.get(other.toldKey),
+              io.get(`${other.kind}KeptPaused:${file.path}`),
+            ])
+      const tookFrom = await io.get(`${kind}TookFrom:${file.path}`)
+      const isInPlace =
+        other !== undefined &&
+        (tookFrom === `${other.kind}:${told}` || (typeof kept === 'string' && kept !== '' && kept === otherTold))
+      if (other?.isReached) {
+        if (io.telling.has(other.kind) || now < (io.retryAt.get(other.kind) ?? 0)) continue
+        const otherKey = `${other.limit}:${hourOf(other.window)}`
+        if (otherTold !== otherKey) continue
+        if (isInPlace) {
+          const blockKey = `${kind}BlockTold:${file.path}`
+          const key = `${otherKey}:${told}`
+          if ((await io.get(blockKey)) === key) continue
+          // Its key keeps it from going twice, as the resume's does:
+          // the block key at a new window, else the emptied told key
+          tell(other.kind, pauseText(other), [isNewWindow ? [blockKey, key] : [toldKey, '']])
+          continue
+        }
+      }
+      const text = isNewWindow
+        ? `The ${name} window whose limit paused the review has started anew: ` +
+          'resume the review, per the autoreview skill.'
+        : isOff
+          ? `The review's ${name} limit is off: resume the review, per the autoreview skill.`
+          : `The plan's ${name} usage is at ${window.percentUsed}%, ` +
+            `under the review's ${name} limit of ${limit}%: resume the review, per the autoreview skill.`
+      const sets: [string, string][] = [isNewWindow ? [resumeKey, told] : [toldKey, '']]
+      if (other !== undefined && isInPlace) sets.push([other.toldKey, ''])
+      tell(kind, text, sets)
+      continue
+    }
+    if (!isReached) continue
+    const key = `${limit}:${hourOf(window)}`
+    if ((await io.get(toldKey)) === key) continue
+    const tookFromKey = `${kind}TookFrom:${file.path}`
+    if (file.isPaused && file.pausedWindow === undefined) {
+      await io.set(toldKey, key)
+      await io.set(tookFromKey, '')
+      await io.set(`${kind}KeptPaused:${file.path}`, key)
+      continue
+    }
+    const other = limited.find(each => each.kind !== kind)
+    const pendingKey = (each: string) => `${each}Pending:${file.path}`
+    const otherKey = other === undefined ? '' : `${other.limit}:${hourOf(other.window)}`
+    const isOtherPending =
+      other !== undefined &&
+      other.isReached &&
+      (io.telling.has(other.kind) ||
+        ((await io.get(other.toldKey)) === otherKey &&
+          (await io.get(pendingKey(other.kind))) === otherKey))
+    const pausedWindow = file.pausedWindow ?? (isOtherPending ? other?.kind : undefined)
+    const tookFrom = pausedWindow === undefined ? '' : `${pausedWindow}:${key}`
+    tell(kind, pauseText(one), [
+      [toldKey, key],
+      [tookFromKey, tookFrom],
+      [pendingKey(kind), key],
+    ])
+  }
+  return onTheirWay
+}
+
+// Return where to open the review file from, and its path there,
+// as the review-file skill's command to open it gives them:
+// the work's checkout, when the review's newest task has one repository and that checkout exists,
+// as vim opens the file's repo-relative paths from there,
+// else the folder that holds the file's `.claude` folder, or the file's own folder outside one,
+// and the file's path relative to that folder when the file is in it, else its absolute path.
+export function openingOf(path: string, checkouts: (string | undefined)[]): { dir: string; file: string } {
+  const holder = /^(.+)\/\.claude\//.exec(path)?.[1] ?? path.replace(/\/[^/]*$/, '')
+  const dir = checkouts.length === 1 && checkouts[0] !== undefined ? checkouts[0] : holder
+  return { dir, file: path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : path }
+}
+
+// Return a result's new findings of the reviewer of a letter by severity,
+// those numbered past the highest number its letter had,
+// the highest number of each letter with the result's findings,
+// and how many findings the result gives, of any letter,
+// each finding once however often the result heads it
+export function newFindingsOf(
+  body: string,
+  before: Record<string, number>,
+  own: string | undefined,
+): { found: Record<string, number>; highest: Record<string, number>; given: number } {
   const found: Record<string, number> = {}
-  const highest = { ...all.highest }
+  const highest = { ...before }
   const plain = unfenced(body)
   const headings = [...plain.matchAll(RESULT_HEADING)]
   const ids = new Map(
@@ -1655,11 +2131,57 @@ async function noteResult(
     const number = Number(digits)
     // A new finding with no severity of the list,
     // in its `- Severity:` field or at its heading's end, counts as unrated
-    if (letter === own && number > (all.highest[letter] ?? 0)) {
+    if (letter === own && number > (before[letter] ?? 0)) {
       found[severity ?? 'unrated'] = (found[severity ?? 'unrated'] ?? 0) + 1
     }
     highest[letter] = Math.max(highest[letter] ?? 0, number)
   }
+  return { found, highest, given: ids.size }
+}
+
+// Note a reviewer's result as its turn hands it back to this session:
+// it ends the oldest task out whose snapshots its first line names, with those before it,
+// else the round of the withdrawn task it names,
+// and gives as new findings those of its own letter whose numbers pass the highest
+// that earlier results gave, which every result raises, whether or not it ends a task.
+async function noteResult(
+  $: EngineInterface,
+  name: string,
+  agent: string | undefined,
+  body: string,
+  at: number,
+): Promise<void> {
+  const path = await reviewNow($, { kind: 'result', name, agent, text: body, at })
+  if (path === undefined) return
+  const all = await roundsOf($, path)
+  noteResultIn(all, name, agent, body, at, (await stateAt($, path))?.paused !== undefined)
+  await writeRounds($)
+}
+
+// Note in the rounds a reviewer's result at a time, as noteResult does,
+// with whether the review is paused, which keeps a result from starting its round's fixing.
+export function noteResultIn(
+  all: Rounds,
+  name: string,
+  agent: string | undefined,
+  body: string,
+  at: number,
+  isPaused: boolean,
+): void {
+  const one = reviewerIn(all, name)
+  const first = body.split('\n')[0] ?? ''
+  const commits = first.match(new RegExp(COMMIT, 'g')) ?? []
+  const named = commits.filter(commit =>
+    one.pending.some(task => holds(task, commit)),
+  )
+  let i = one.pending.findIndex(task => named.length > 0 && named.every(commit => holds(task, commit)))
+  if (i < 0) {
+    const counts = one.pending.map(task => named.filter(commit => holds(task, commit)).length)
+    const most = Math.max(0, ...counts)
+    i = most > 0 ? counts.lastIndexOf(most) : -1
+  }
+  const own = NAME.test(name) ? name.slice(-1).toUpperCase() : undefined
+  const { found, highest, given } = newFindingsOf(body, all.highest, own)
   all.highest = highest
   // A result for the task a withdrawal took out,
   // which the reviewer finished before the withdrawal reached it,
@@ -1668,7 +2190,6 @@ async function noteResult(
   const isCarried =
     i < 0 && carried?.snapshots !== undefined && carried.snapshots.every(commit => isSameCommit(commits, commit))
   if (i < 0 && !isCarried) {
-    await writeRounds($)
     return
   }
   one.lastRoundAt = at
@@ -1712,14 +2233,12 @@ async function noteResult(
   one.totalMs = (one.totalMs ?? 0) + one.lastRoundMs
   one.freedAt = at
   one.lastSeverities = found
-  one.lastLeft = ids.size
+  one.lastLeft = given
   // The round's first result that gives a finding, even one that answers an earlier round's task,
   // starts its fixing, unless the review is paused, which ended the round's fixing
-  if ((await stateAt($, path))?.paused === undefined && one.lastLeft > 0 && all.firstResultAt === undefined) {
-    all.fixAt = at
+  if (!isPaused && one.lastLeft > 0 && all.firstResultAt === undefined) {
     all.firstResultAt = at
   }
-  await writeRounds($)
 }
 
 export const register: Register = on => {
@@ -1740,9 +2259,13 @@ export const register: Register = on => {
       isInTurn = true
       const at = await $.clock.now()
       turnStartedAt = at
-      await noteTurnStart($, at).catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
-      // With no task out, DEV's row starts its fixing's clock now, while it fixes,
-      // not at the next poll
+      // Taken as noted while noteTurnStart notes it, so that no poll meanwhile forgets its start
+      isTurnNoted = true
+      isTurnNoted = await noteTurnStart($, at).catch(error => {
+        $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' })
+        return false
+      })
+      // DEV's row turns to fixing now, while the round's fixing goes on, not at the next poll
       void pollNow()
     }
     if (await noteActive($, e.agentId)) keepRounds($)
@@ -1803,8 +2326,9 @@ export const register: Register = on => {
   // A reviewer's turn ends with its report: one that opens with a result ends its round,
   // and any ends its nudging, as it answers a nudge once it goes on.
   on('turn.complete', async ($, e, next) => {
-    // The turn's start, before a queued turn's start can replace it
+    // The turn's start and whether it is noted, before a queued turn's start can replace them
     const startedAt = turnStartedAt
+    const wasNoted = isTurnNoted
     // Before anything that may throw or wait, so that the turn's end always shows,
     // and no queued turn that starts meanwhile is taken for ended
     if (e.agentId === undefined) {
@@ -1819,8 +2343,10 @@ export const register: Register = on => {
       keepRounds($, true)
     }
     if (e.agentId === undefined && endedAt !== undefined) {
-      await noteTurnEnd($, endedAt, startedAt).catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
-      // With no task out, DEV's row stops its fixing's clock now, while it fixes,
+      await noteTurnEnd($, endedAt, startedAt, wasNoted).catch(error =>
+        $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }),
+      )
+      // DEV's row turns to listening now, its fixing standing still while the round's goes on,
       // or a listening row's `at` moves to the turn's end, not at the next poll
       void pollNow()
     }
@@ -2161,7 +2687,8 @@ export const register: Register = on => {
     let readError: { text: string; since: number } | undefined
     // This session's review, as this session last named it,
     // while its state file lists this session's ID and reviewers,
-    // as the end of a review or a merge into another file takes the reviewers out
+    // as the end of a review deletes the state file,
+    // and a merge into another file takes the reviewers out
     const reviewFile = async (): Promise<Parsed | undefined> => {
       const path = await read($, review)
       if (path === '') return undefined
@@ -2169,7 +2696,9 @@ export const register: Register = on => {
       const brokenText = `${statePath} does not parse`
       const stats = await Promise.all([statePath, path].map(one => $.fs.stat(one).catch(() => undefined)))
       if (stats.some(one => one === undefined)) {
-        // Forget a review whose files are gone, as below.
+        // Forget a review whose files are gone, as below,
+        // and once its state file is gone, as at its end, what the plugin keeps of it
+        if (stats[0] === undefined) await forgetEnded($, path)
         await update($, review, () => '')
         return undefined
       }
@@ -2217,81 +2746,26 @@ export const register: Register = on => {
         readError = undefined
       }
       const kept = text === undefined && parsed?.file.path === path ? parsed.file : undefined
-      // The counts kept from the last read while the file does not read, or none,
-      // so that the findings pane tells a file it has not read from one with no findings
-      const statuses: Record<string, Record<string, number>> | undefined = text === undefined ? kept?.statuses : {}
-      const severities: Record<string, Record<string, number>> = kept?.severities ?? {}
-      const categories: Record<string, Record<string, number>> = kept?.categories ?? {}
-      // The findings of each lack, as "no `- Status:` field under its heading",
-      // in the order the file first gives each, after the headings in a code fence
-      const lacking = new Map<string, string[]>()
-      // A finding counts under its status, its severity and its category alone,
-      // as the review-file skill has the fixing session give every finding them.
-      // One with any of them missing from its place,
-      // as FINDING's, SEVERITY_FIELD's and CATEGORY_FIELD's comments give it,
-      // or the parentheses at its heading's end, as an older review file has them,
-      // or outside the skills' lists,
-      // has its lack named, as below,
-      // and counts nowhere for want of a status, else in no column of what it lacks,
-      // so that the counts stay those of what the file says, with nothing counted as unknown.
-      // A finding written as a comment to paste on an MR, per the review-human skill,
-      // is headed by its number and its `path:line` anchor alone, whatever its status,
-      // and lacks no severity or category, as it carries none.
-      // A heading quoted in fenced code starts no finding,
-      // but is named as a lack, so that one a fence left open swallows shows,
-      // as an MR comment's `suggestion` block at a line's start can.
-      const plain = unfenced(text ?? '')
-      const findings = [...plain.matchAll(FINDING)]
-      // The IDs counted or already named
-      const known = new Set(findings.map(one => one[1]))
-      for (const [, id = ''] of text?.matchAll(FINDING) ?? []) {
-        // A quote of a counted finding's heading leaves out nothing, and a heading is named once
-        if (known.has(id)) continue
-        known.add(id)
-        const lack = 'its heading in a code fence'
-        lacking.set(lack, [...(lacking.get(lack) ?? []), id])
-      }
-      for (const [i, [, id = '', letter = '', heading = '', under = '']] of findings.entries()) {
-        const name = /^- Status: (.+)$/.exec(under)?.[1]?.trim().toLowerCase()
-        const block = plain.slice(findings[i]?.index, findings[i + 1]?.index ?? plain.length)
-        const { severity, category } = ratingOf(heading, block)
-        const isComment = /^\s*`?[^\s`]+:\d+`?\s*$/.test(heading)
-        const lacks = [
-          name === undefined ? 'no `- Status:` field under its heading' : !Object.hasOwn(STATUSES, name) ? `status ${name}` : '',
-          severity === undefined && !isComment ? 'no `- Severity:` field of the list' : '',
-          (category === undefined || !Object.hasOwn(CATEGORIES, category)) && !isComment
-            ? 'no `- Category:` field of the list'
-            : '',
-        ].filter(Boolean)
-        for (const lack of lacks) lacking.set(lack, [...(lacking.get(lack) ?? []), id])
-        if (statuses === undefined || name === undefined || !Object.hasOwn(STATUSES, name)) continue
-        const counts = (statuses[name] ??= {})
-        counts[letter] = (counts[letter] ?? 0) + 1
-        if (severity !== undefined) {
-          const ofSeverity = (severities[severity] ??= {})
-          ofSeverity[letter] = (ofSeverity[letter] ?? 0) + 1
-        }
-        if (category !== undefined && Object.hasOwn(CATEGORIES, category)) {
-          const ofCategory = (categories[category] ??= {})
-          ofCategory[letter] = (ofCategory[letter] ?? 0) + 1
-        }
-      }
-      // Each lack once, with the first three findings that have it and how many more do,
-      // as "A1, A2, A3 and 642 more have no `- Status:` field under its heading",
-      // so that a lack's length does not grow with its findings
-      const namesOf = (ids: string[]) =>
-        ids.length > 3 ? `${ids.slice(0, 3).join(', ')} and ${ids.length - 3} more` : ids.join(', ')
-      const uncounted =
-        text === undefined
-          ? (kept?.uncounted ?? [])
-          : [...lacking].map(([lack, ids]) => `${namesOf(ids)} ${ids.length > 1 ? 'have' : 'has'} ${lack}`)
+      // The counts read now, else those kept from the last read while the file does not read,
+      // else none, so that the findings pane tells a file it has not read from one with no findings
+      const counts: Counts | undefined =
+        text !== undefined
+          ? countsOf(text)
+          : kept?.statuses === undefined
+            ? undefined
+            : {
+                statuses: kept.statuses,
+                severities: kept.severities ?? {},
+                categories: kept.categories ?? {},
+                uncounted: kept.uncounted ?? [],
+              }
       const file: Parsed = {
         path,
         stateReviewers: (state.reviewers ?? []).map(({ started, ...one }) => {
           const startedAt = Date.parse((started ?? '').replace(' ', 'T'))
           return { ...one, ...(Number.isFinite(startedAt) && { startedAt }) }
         }),
-        ...(statuses !== undefined && { statuses, severities, categories, uncounted }),
+        ...counts,
         ...((text === undefined ? kept?.isHumanReview : headerOf(text).includes(HUMAN_REVIEW)) === true && {
           isHumanReview: true,
         }),
@@ -2426,8 +2900,7 @@ export const register: Register = on => {
               roundSince: clockAt - (oldest.carriedMs ?? 0),
             },
           }),
-        // A withdrawn round that no task went on with yet counts as the one under way
-        rounds: (one?.rounds ?? 0) + (carried === undefined ? 0 : 1),
+        rounds: reviewerRoundCount(one),
         ...(one?.startedAt !== undefined && { startedAt: one.startedAt }),
         ...(one?.lastRoundAt !== undefined && { lastRoundAt: one.lastRoundAt }),
         ...(roundMs !== undefined && { roundMs }),
@@ -2456,10 +2929,21 @@ export const register: Register = on => {
     // and when the poll saw each one's status change, or first saw it
     const telling = new Set<string>()
     const seenSince = new Map<string, { status: string; at: number }>()
-    // The usage windows whose limit's notice is on its way,
+    // What the usage limits' notices read and write:
+    // the store, this session's prompt and the debug log,
+    // the usage windows whose limit's notice is on its way,
     // and when one that did not enter goes again, by window
-    const limitTelling = new Set<string>()
-    const limitRetryAt = new Map<string, number>()
+    const limitIo: LimitIo = {
+      get: key => $.store.get(key).catch(() => undefined),
+      set: (key, value) => $.store.set(key, value).then(
+        () => undefined,
+        () => undefined,
+      ),
+      submit: text => $.prompt.submit({ text }).then(ran => ran.drop === undefined),
+      log: line => void $.ui.log(`autoreview: ${line}`, { to: 'debug' }),
+      telling: new Set(),
+      retryAt: new Map(),
+    }
     // The HEADs of the rows that a commit has moved past the snapshot their new changes count from,
     // with no task out, and since when, and whether the message about them is on its way
     let behindSince: { key: string; at: number } | undefined
@@ -2555,179 +3039,9 @@ export const register: Register = on => {
         const windows = (await read($, usage)).windows
 
         // Check the usage limits as soon as the review file is found,
-        // so that a row that fails to build stops none.
-        // Tell this session once a window of the plan's usage reaches its share in the state file,
-        // as the autoreview skill pauses the review then:
-        // once per window, its reset and its share,
-        // kept in the store by the review file for a reload,
-        // and for the session the conversation goes on in under a new ID,
-        // so that a resume the user asks for holds
-        // until the window starts anew or the share changes.
-        // While the user has the review paused, as at a limit whose window has autoresume off,
-        // keep the window's notice as told without telling it,
-        // so that the user's resume holds alike,
-        // and keep its key as kept in that pause until the review runs again;
-        // while it is paused at a window's limit, tell the other window's all the same,
-        // as the skill then pauses it at that limit instead.
-        // Keep with each notice, once it enters, which pause it took the place of, if any:
-        // the one the state file names, else the other window's,
-        // while its notice is on its way, or entered with no pause in the state file since,
-        // as this session writes the pause only once the notice's turn runs.
-        // The link ends at this session's first write of the state file with a pause in it,
-        // or once a poll finds the review paused.
-        // Once the window whose limit paused the review starts anew,
-        // or the user raised the file's limit above the window's usage or took it out,
-        // tell this session once to resume it, as the skill does while that pause stands,
-        // unless the other window is at its limit then:
-        // wait while its notice is still to go, which takes this pause's place,
-        // and tell it again in place of the resume when this pause took the place of its pause,
-        // or when its notice was kept while the user had the review paused,
-        // before autoresume turned that pause into this one,
-        // but not when the user resumed the review past it, as that resume holds.
-        // The resume also forgets the other window's notice whose place this pause took,
-        // as that window's limit no longer holds, so that its share set back tells it again.
-        // A raise needs a share other than the one the pause was told at,
-        // as a reading measured late may fall back under that one,
-        // and once the resume of a raise or of a limit taken out enters,
-        // or the other window's limit told in its place,
-        // the pause's notice is forgotten,
-        // so that the share set back tells it again.
-        // A notice that does not enter goes again RETRY_MS later.
-        // A window's reset is kept by the hour, as readings may give it to the millisecond apart.
-        const hourOf = (window: Usage['windows'][number]) =>
-          window.resetsAt === undefined ? '' : String(Math.round(window.resetsAt / 3600000))
-        // Store each key's value once the notice enters
-        const tell = (kind: string, text: string, sets: [string, string][]) => {
-          limitTelling.add(kind)
-          void $.prompt
-            .submit({ text })
-            .then(async ran => {
-              if (ran.drop !== undefined) {
-                limitRetryAt.set(kind, now + RETRY_MS)
-                return
-              }
-              for (const [storeKey, key] of sets) await $.store.set(storeKey, key).catch(() => undefined)
-            })
-            .catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
-            .finally(() => limitTelling.delete(kind))
-        }
-        // A notice that entered counts as on its way to the state file
-        // until a poll finds the review paused, if no write of this session's found it so first
-        if (file.isPaused) {
-          for (const kind of FETCHED_WINDOWS) {
-            const pendingKey = `${kind}Pending:${file.path}`
-            const pending = await $.store.get(pendingKey).catch(() => undefined)
-            if (typeof pending === 'string' && pending !== '') {
-              await $.store.set(pendingKey, '').catch(() => undefined)
-            }
-          }
-        }
-        // A notice kept in a pause counts no more once the review runs again
-        if (!file.isPaused) {
-          for (const kind of FETCHED_WINDOWS) {
-            const keptKey = `${kind}KeptPaused:${file.path}`
-            const kept = await $.store.get(keptKey).catch(() => undefined)
-            if (typeof kept === 'string' && kept !== '') {
-              await $.store.set(keptKey, '').catch(() => undefined)
-            }
-          }
-        }
-        // Each window with a reading
-        const limited = [
-          { kind: 'seven_day', limit: file.weekLimit, name: 'weekly' },
-          { kind: 'five_hour', limit: file.fiveHourLimit, name: '5-hour' },
-        ].flatMap(one => {
-          const window = windows.find(reading => reading.kind === one.kind)
-          if (window === undefined) return []
-          const hasReset = window.resetsAt !== undefined && window.resetsAt <= now
-          const isReached = one.limit !== undefined && !hasReset && window.percentUsed >= one.limit
-          return [{ ...one, window, hasReset, isReached, toldKey: `${one.kind}LimitTold:${file.path}` }]
-        })
-        const pauseText = ({ name, limit, window }: (typeof limited)[number]) =>
-          pauseNotice(name, window.percentUsed, limit ?? 0)
-        for (const one of limited) {
-          const { kind, limit, name, window, hasReset, isReached, toldKey } = one
-          if (limitTelling.has(kind) || now < (limitRetryAt.get(kind) ?? 0)) continue
-          if (kind === file.pausedWindow) {
-            const told = await $.store.get(toldKey).catch(() => undefined)
-            const resumeKey = `${kind}ResumeTold:${file.path}`
-            // Send no resume with no notice, as the window the pause began in is unknown,
-            // or with one that the resume of a raise or of a limit taken out emptied,
-            // or the other window's limit told in its place, as that notice went already
-            if (typeof told !== 'string' || told === '') continue
-            const [toldShare, toldHour] = told.split(':')
-            const isNewWindow = hasReset || hourOf(window) !== toldHour
-            const isOff = limit === undefined
-            const isRaised = isOff || (window.percentUsed < limit && String(limit) !== toldShare)
-            if (!isNewWindow && !isRaised) continue
-            if ((await $.store.get(resumeKey).catch(() => undefined)) === told) continue
-            // Whether this pause took the place of the other window's pause,
-            // or of its notice kept while the user had the review paused
-            const other = limited.find(each => each.kind !== kind)
-            const [otherTold, kept] =
-              other === undefined
-                ? []
-                : await Promise.all([
-                    $.store.get(other.toldKey).catch(() => undefined),
-                    $.store.get(`${other.kind}KeptPaused:${file.path}`).catch(() => undefined),
-                  ])
-            const tookFrom = await $.store.get(`${kind}TookFrom:${file.path}`).catch(() => undefined)
-            const isInPlace =
-              other !== undefined &&
-              (tookFrom === `${other.kind}:${told}` || (typeof kept === 'string' && kept !== '' && kept === otherTold))
-            if (other?.isReached) {
-              if (limitTelling.has(other.kind) || now < (limitRetryAt.get(other.kind) ?? 0)) continue
-              const otherKey = `${other.limit}:${hourOf(other.window)}`
-              if (otherTold !== otherKey) continue
-              if (isInPlace) {
-                const blockKey = `${kind}BlockTold:${file.path}`
-                const key = `${otherKey}:${told}`
-                if ((await $.store.get(blockKey).catch(() => undefined)) === key) continue
-                // Its key keeps it from going twice, as the resume's does:
-                // the block key at a new window, else the emptied told key
-                tell(other.kind, pauseText(other), [isNewWindow ? [blockKey, key] : [toldKey, '']])
-                continue
-              }
-            }
-            const text = isNewWindow
-              ? `The ${name} window whose limit paused the review has started anew: ` +
-                'resume the review, per the autoreview skill.'
-              : isOff
-                ? `The review's ${name} limit is off: resume the review, per the autoreview skill.`
-                : `The plan's ${name} usage is at ${window.percentUsed}%, ` +
-                  `under the review's ${name} limit of ${limit}%: resume the review, per the autoreview skill.`
-            const sets: [string, string][] = [isNewWindow ? [resumeKey, told] : [toldKey, '']]
-            if (other !== undefined && isInPlace) sets.push([other.toldKey, ''])
-            tell(kind, text, sets)
-            continue
-          }
-          if (!isReached) continue
-          const key = `${limit}:${hourOf(window)}`
-          if ((await $.store.get(toldKey).catch(() => undefined)) === key) continue
-          const tookFromKey = `${kind}TookFrom:${file.path}`
-          if (file.isPaused && file.pausedWindow === undefined) {
-            await $.store.set(toldKey, key).catch(() => undefined)
-            await $.store.set(tookFromKey, '').catch(() => undefined)
-            await $.store.set(`${kind}KeptPaused:${file.path}`, key).catch(() => undefined)
-            continue
-          }
-          const other = limited.find(each => each.kind !== kind)
-          const pendingKey = (each: string) => `${each}Pending:${file.path}`
-          const otherKey = other === undefined ? '' : `${other.limit}:${hourOf(other.window)}`
-          const isOtherPending =
-            other !== undefined &&
-            other.isReached &&
-            (limitTelling.has(other.kind) ||
-              ((await $.store.get(other.toldKey).catch(() => undefined)) === otherKey &&
-                (await $.store.get(pendingKey(other.kind)).catch(() => undefined)) === otherKey))
-          const pausedWindow = file.pausedWindow ?? (isOtherPending ? other?.kind : undefined)
-          const tookFrom = pausedWindow === undefined ? '' : `${pausedWindow}:${key}`
-          tell(kind, pauseText(one), [
-            [toldKey, key],
-            [tookFromKey, tookFrom],
-            [pendingKey(kind), key],
-          ])
-        }
+        // so that a row that fails to build stops none,
+        // waiting for the store's reads and writes but not for the notices it sends
+        await checkLimits(limitIo, file, windows, now)
 
         // The agents, with the parent of each one listed whose spawn the rounds miss,
         // as a forked skill's, and what each tree of them spent
@@ -2779,24 +3093,7 @@ export const register: Register = on => {
             const tree = one.agent === undefined ? undefined : spent[one.agent]
             const own = describe(all.reviewers[one.name], tree ?? NONE, now)
             // With what it did before its adoption added, its round under way aside
-            const facts =
-              one.before === undefined
-                ? own
-                : {
-                    ...own,
-                    rounds: own.rounds + one.before.rounds,
-                    totalMs: (own.totalMs ?? 0) + one.before.ms,
-                    totals: sumOf([own.totals, one.before]),
-                    // Its last round's until it starts one of its own
-                    ...(own.roundMs === undefined && one.before.lastMs !== undefined && { roundMs: one.before.lastMs }),
-                    // And as the round before its first round of its own, until it starts a second
-                    ...(own.roundMs !== undefined &&
-                      own.prevRoundMs === undefined &&
-                      one.before.lastMs !== undefined && { prevRoundMs: one.before.lastMs }),
-                    // Its last round's findings until it ends one of its own
-                    ...(own.lastSeverities === undefined &&
-                      one.before.lastSeverities !== undefined && { lastSeverities: one.before.lastSeverities }),
-                  }
+            const facts = withBefore(own, one.before)
             // Busy, or idle with its task out, as when its turn ended with no result
             const seen = seenSince.get(one.name)
             if (seen?.status !== status) seenSince.set(one.name, { status, at: now })
@@ -2816,6 +3113,26 @@ export const register: Register = on => {
         // How full a reviewer's context window is,
         // in percent of this session's window when it runs the same model, as the engine reads it
         const { context: ownContext, cost: ownCost } = await $.session.usage()
+        // This session's own context: the count of its last response,
+        // else, as before its first response since a start or a compaction,
+        // the engine's local estimate, which costs no request
+        const estimated =
+          ownContext.tokens !== undefined
+            ? undefined
+            : (await $.session.usage({ breakdown: 'summary' }).catch(() => undefined))?.context.breakdown?.totalTokens
+        const devContext: Context | undefined =
+          ownContext.tokens !== undefined
+            ? {
+                tokens: ownContext.tokens,
+                ...(ownContext.percent !== undefined && { percent: Math.round(ownContext.percent) }),
+              }
+            : estimated === undefined
+              ? undefined
+              : {
+                  tokens: estimated,
+                  ...(ownContext.window > 0 && { percent: Math.round((100 * estimated) / ownContext.window) }),
+                  isEstimate: true,
+                }
         const contextOf = (tokens: number, modelId: string | undefined): Context => ({
           tokens,
           ...(modelId !== undefined &&
@@ -2900,25 +3217,20 @@ export const register: Register = on => {
         const results = reviewerRounds.filter(one => (one?.lastRoundAt ?? -1) >= sentAt)
         const lastResultAt = Math.max(0, ...results.map(one => one?.lastRoundAt ?? 0))
         const listenedAt = Math.max(lastResultAt, turnEndedAt ?? 0)
-        // What this session does in the round under way, which its first task began.
-        // It is fixing once a result of the round gave a finding, new or not,
-        // since the round's first result that gave one, until the next round starts,
-        // a reviewer is launched with no task out, or the review pauses,
-        // so that it turns to listening as the reviewers turn to their tasks:
-        // while a task is out or during its turns, with its fixing's clock running,
-        // else with how long the fixing ran up to the end of its last turn, as between its turns.
-        // Else it is listening, as the DEV row has no idle or paused state:
-        // while a task is out, from the later of the round's first task and the oldest task out,
-        // else from the later of the last result and the end of this session's last turn.
-        const fixSince = all.fixAt ?? all.firstResultAt
-        const devRound: Pick<Developer, 'state' | 'since' | 'fixSince' | 'fixMs'> =
-          all.firstResultAt !== undefined
-            ? isTaskOut || isInTurn
-              ? { state: 'fixing', since: fixSince, fixSince: all.firstResultAt }
-              : { state: 'fixing', since: fixSince, fixMs: Math.max(0, (all.waitFrom ?? now) - all.firstResultAt) }
-            : isTaskOut
-              ? { state: 'listening', since: Math.max(sentAt, oldestOutAt) }
-              : { state: 'listening', ...(listenedAt > 0 && { since: listenedAt }) }
+        // A turn under way that started before the review was known is noted now, late,
+        // so that it shows as fixing and a turn queued after it counts it
+        const startedAt = turnStartedAt
+        const turnNote = turnNoteOf(isInTurn, isTurnNoted)
+        if (turnNote === 'late' && startedAt !== undefined) {
+          const noted = await read($, notedTurn)
+          if (turnNoteOf(isInTurn, isTurnNoted) === 'late' && startedAt === turnStartedAt) {
+            turnLateIn(all, noted, startedAt)
+            isTurnNoted = true
+            await update($, notedTurn, () => startedAt)
+            keepRounds($)
+          }
+        } else if (turnNote === 'forget') await forgetStaleTurn($, all)
+        const devRound = devStateOf(all, { isTaskOut, sentAt, oldestOutAt, listenedAt, turnEndedAt })
         const developer: Developer = {
           ...(dev?.model !== undefined && { model: modelName(dev.model) }),
           ...(dev?.effort !== undefined && { effort: dev.effort }),
@@ -2927,19 +3239,11 @@ export const register: Register = on => {
           tokens: devSpent,
           // Its subagents that work now, outside the reviewers' trees
           subagents: devWorking,
-          // A withdrawn report that no round went on with yet counts as the one under way
-          ...((all.reports !== undefined || all.withdrawnReport !== undefined) && {
-            rounds: (all.reports ?? 0) + (all.withdrawnReport === undefined ? 0 : 1),
-          }),
+          ...(devRoundCount(all) !== undefined && { rounds: devRoundCount(all) }),
           ...devRound,
           ...(all.lastFixMs !== undefined && { lastFixMs: all.lastFixMs }),
           ...(all.prevFixMs !== undefined && { prevFixMs: all.prevFixMs }),
-          ...(ownContext.tokens !== undefined && {
-            context: {
-              tokens: ownContext.tokens,
-              ...(ownContext.percent !== undefined && { percent: Math.round(ownContext.percent) }),
-            },
-          }),
+          ...(devContext !== undefined && { context: devContext }),
         }
 
         // The tree a snapshot taken now would hold, cached per directory for the poll
@@ -2972,10 +3276,11 @@ export const register: Register = on => {
         })
         const exists = (path: string | undefined) =>
           path === undefined ? Promise.resolve(false) : $.fs.stat(path).then(() => true, () => false)
+        // Each row's checkout, while that exists
+        const wheres = await Promise.all(rows.map(async ({ path }) => ((await exists(path)) ? path : undefined)))
         const shown = await Promise.all(
-          rows.map(async ({ commit, nothingNew, path }): Promise<Snapshot | undefined> => {
-            // Its checkout, while that exists
-            const where = (await exists(path)) ? path : undefined
+          rows.map(async ({ commit, nothingNew, path }, i): Promise<Snapshot | undefined> => {
+            const where = wheres[i]
             // A gone checkout gives no row, as nothing there tells whether the work moved on
             if (where === undefined && path !== undefined) return undefined
             // New changes are those past the snapshot sent
@@ -3007,6 +3312,7 @@ export const register: Register = on => {
           reviewers: isPriced ? reviewers : reviewers.map(unpriced),
           developer: isPriced ? developer : unpriced(developer),
           snapshots,
+          reviewFile: openingOf(file.path, wheres),
           ...(ownCost?.hasUnknownPrice === true && { hasUnknownPrice: true }),
           ...(!isPriced && { hasNoCost: true }),
           ...(statuses !== undefined && { statuses, severities, categories, uncounted }),
@@ -3277,7 +3583,7 @@ export const register: Register = on => {
     }
     const now = await $.clock.now()
     const {
-      reviewers, developer, snapshots, error, hasUnknownPrice, hasNoCost,
+      reviewers, developer, snapshots, reviewFile, error, hasUnknownPrice, hasNoCost,
       isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume,
     } = await read($, board)
     const nudges = await read($, nudged)
@@ -3440,10 +3746,11 @@ export const register: Register = on => {
     // DEV's row, first, gives its reports as its rounds, what it does in the round under way,
     // fixing or listening, and since when,
     // and its fixings as a reviewer's rounds:
-    // while fixing, how long it has fixed so far and how long its last fixing took,
-    // and while listening, how long its last fixing took, and the one before it,
-    // each from a round's first result that found something to the next round's start,
-    // a launch with no task out, or a pause, less the time between its turns with no task out.
+    // while a round's fixing goes on, fixing or listening,
+    // how long it has fixed so far and how long its last fixing took,
+    // else how long its last fixing took, and the one before it,
+    // each the time of its turns from a round's first result that found something
+    // to the next round's start, a launch on a full review with no task out, or a pause.
     const timeCell = (ms: number | undefined) => (ms === undefined ? '' : elapsedInTwoUnits(ms))
     const atCell = (ms: number | undefined) => (ms === undefined ? '' : shortDateTime(ms, now))
     // The rounds' totals: their tokens,
@@ -3466,10 +3773,10 @@ export const register: Register = on => {
                 developer.rounds !== undefined ? String(developer.rounds) : '',
                 developer.state ?? '',
                 atCell(developer.since),
-                ...(developer.state === 'fixing'
+                ...(developer.fixMs !== undefined
                   ? [
                       timeCell(
-                        developer.fixSince === undefined ? developer.fixMs : Math.max(0, now - developer.fixSince),
+                        developer.fixMs + (developer.fixSince === undefined ? 0 : Math.max(0, now - developer.fixSince)),
                       ),
                       timeCell(developer.lastFixMs),
                     ]
@@ -3486,7 +3793,11 @@ export const register: Register = on => {
           // busy with no task out, talking since a message went to it,
           // else finishing its last task since it ended;
           // paused since a pause took its task;
-          // finished since its last round ended; else the state alone.
+          // failed once its run failed;
+          // finished since its last round ended,
+          // or with no time for an adopted one whose rounds ended before with no time given;
+          // else ready, as one that has not ended a round yet,
+          // such as one whose only round was withdrawn.
           const [state, at] =
             nudgedAt(one) !== undefined
               ? ['nudging', nudgedAt(one)]
@@ -3496,9 +3807,11 @@ export const register: Register = on => {
                   ? [one.isTalking ? 'talking' : 'finishing', one.since]
                   : one.pausedAt !== undefined
                     ? ['paused', one.pausedAt]
-                    : one.status === 'idle' && one.lastRoundAt !== undefined
-                      ? ['finished', one.lastRoundAt]
-                      : [one.status, undefined]
+                    : one.status === 'failed'
+                      ? ['failed', undefined]
+                      : one.lastRoundAt !== undefined
+                        ? ['finished', one.lastRoundAt]
+                        : [one.hasRoundsBefore === true ? 'finished' : 'ready', undefined]
           return [
             one.label,
             String(one.rounds),
@@ -3682,6 +3995,18 @@ export const register: Register = on => {
                 </Text>
               )
             })}
+          </Box>
+        )}
+        {reviewFile !== undefined && <Text> </Text>}
+        {reviewFile !== undefined && (
+          // Its labels as the tables' headers draw, and its paths dim, as the tables' rows
+          <Box flexDirection="column" overflowX="scroll">
+            <Text>
+              DIR   <Text dimColor>{reviewFile.dir}</Text>
+            </Text>
+            <Text>
+              FILE  <Text dimColor>{reviewFile.file}</Text>
+            </Text>
           </Box>
         )}
         {error !== undefined && <Text> </Text>}

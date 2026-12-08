@@ -49,6 +49,8 @@ export type Reviewer = {
   lastSeverities?: Record<string, number>
   // When its last round finished, by its result, in milliseconds since the epoch
   lastRoundAt?: number
+  // Whether it ended rounds before its adoption, as its state file's `before` gives them
+  hasRoundsBefore?: boolean
   // How long its round under way ran so far, a withdrawn one no task went on with yet included,
   // else its last round, and how long the round before that one took, in milliseconds,
   // each from when its clock started to its result, with what it ran before a withdrawal
@@ -82,8 +84,9 @@ export type Reviewer = {
 export type Tokens = { input: number; output: number; cost?: number }
 
 // How full a session's context window is: the input tokens its last response was answered over,
-// and their share of the window in whole percent, when the window is known
-export type Context = { tokens: number; percent?: number }
+// and their share of the window in whole percent, when the window is known,
+// or the engine's estimate of them before a first response, as after a compaction
+export type Context = { tokens: number; percent?: number; isEstimate?: boolean }
 
 // The fixing session, which the pane calls the developer:
 // the model and the effort it last ran with,
@@ -105,17 +108,14 @@ export type Developer = {
   // less those withdrawn, but for one whose late check came back before the next round began,
   // and one withdrawn that no round went on with yet, which counts as the one under way;
   // what it does in the round under way and since when,
-  // as fixing once a result of the round found something, from the first such result,
-  // until the next round starts, a reviewer is launched with no task out, or the review pauses,
-  // or listening otherwise, as the row shows it neither idle nor paused;
-  // while fixing with a task out or during its turns,
-  // when its fixing's clock would have started had no gap between its turns stopped it,
-  // from which the pane works out how long it has fixed,
-  // and while fixing between its turns with no task out,
-  // how long that fixing ran up to its last turn's end;
+  // as fixing during its turns once a result of the round found something,
+  // until the next round starts, a reviewer is launched on a full review with no task out,
+  // or the review pauses, or listening otherwise, as the row shows it neither idle nor paused;
+  // while the round's fixing goes on, how long its turns that ended since that result took,
+  // and during a turn, when that turn's fixing started, from which the pane adds the time since;
   // and how long its last fixing took, and the one before it,
-  // each from a round's first result that found something to the next round's start,
-  // a launch with no task out, or a pause, less the time between its turns with no task out
+  // each the time of its turns from a round's first result that found something
+  // to the next round's start, a launch on a full review with no task out, or a pause
   rounds?: number
   state?: 'fixing' | 'listening'
   since?: number
@@ -158,6 +158,9 @@ export type Board = {
   reviewers: Reviewer[]
   developer?: Developer
   snapshots: Snapshot[]
+  // Where to open the review file from, and its path there,
+  // as the review-file skill's command to open it gives them
+  reviewFile?: { dir: string; file: string }
   // Whether this session's cost took in a model of no known price at another model's rates,
   // the note `/cost` prints
   hasUnknownPrice?: boolean
@@ -237,6 +240,10 @@ declare module 'claude-code' {
       // so that its row shows it nudging since then,
       // while it is busy, or idle with its task out, and the review runs
       nudged: Shaped<Record<string, number>>
+      // When the turn of this session's that this process last noted in the rounds started,
+      // in milliseconds since the epoch, or 0 before one,
+      // so that a turn whose process ended before the turn did counts no fixing
+      notedTurn: Shaped<number>
     }
   }
 }
