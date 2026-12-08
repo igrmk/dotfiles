@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Install or upgrade mpv's upstream build in /Applications/mpv.app.
+set -euo pipefail
+
+# Kacper Michajłow's key, which signs mpv's releases
+key=DE537FA4CD83E657227D6461D6CA75F6505F42A5
+app=/Applications/mpv.app
+bin=$app/Contents/MacOS/mpv
+
+# Start mpv by its real path, as through a symlink it can't find its bundled Vulkan driver
+mkdir -p "$HOME/.local/bin"
+rm -f "$HOME/.local/bin/mpv"
+cat > "$HOME/.local/bin/mpv" <<EOF
+#!/bin/sh
+exec "$bin" "\$@"
+EOF
+chmod +x "$HOME/.local/bin/mpv"
+
+release=$(curl -fsSL https://api.github.com/repos/mpv-player/mpv/releases/latest)
+tag=$(jq -r .tag_name <<<"$release")
+version=${tag#v}
+if [[ $("$bin" --version 2>/dev/null) == "mpv $tag "* ]]; then
+	echo "mpv $version already installed"
+	exit
+fi
+
+# Take the build for the newest macOS version up to this one,
+# and for Apple Silicon even under Rosetta, where uname -m says x86_64
+if [[ $(sysctl -n hw.optional.arm64 2>/dev/null) == 1 ]]; then
+	arch=arm
+else
+	arch=intel
+fi
+macos=$(sw_vers -productVersion)
+file=$(jq -r --arg arch "$arch" --argjson major "${macos%%.*}" '
+	[.assets[].name | capture("^(?<name>mpv-.+-macos-(?<os>[0-9]+)-\($arch)\\.zip)$")
+		| select((.os | tonumber) <= $major)]
+	| max_by(.os | tonumber) | .name // empty' <<<"$release")
+if [ -z "$file" ]; then
+	echo "mpv $version has no build for macOS $macos on $arch" >&2
+	exit 1
+fi
+url=https://github.com/mpv-player/mpv/releases/download/$tag/$file
+
+# Unpack next to the app, so moving it in place is a rename
+tmp=$(mktemp -d "$app.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+# Download with curl, which sets no quarantine flag, so Gatekeeper lets the ad-hoc signed app open
+curl -fsSL "$url" -o "$tmp/$file"
+curl -fsSL "$url.asc" -o "$tmp/$file.asc"
+
+# Verify against the pinned key alone, whatever else the key file holds
+export GNUPGHOME=$tmp/gnupg
+install -d -m 700 "$GNUPGHOME"
+curl -fsSL https://github.com/kasper93.gpg | gpg --quiet --import
+gpg --export "$key" > "$tmp/key.gpg"
+status=$(gpgv --status-fd 1 --keyring "$tmp/key.gpg" "$tmp/$file.asc" "$tmp/$file")
+# Require the pinned key's own unrevoked signature, as the export takes any key that carries it
+if ! grep -q "^\[GNUPG:\] VALIDSIG .* $key\$" <<<"$status" ||
+	grep -q '^\[GNUPG:\] REVKEYSIG ' <<<"$status"; then
+	echo "$file has no valid signature by $key" >&2
+	exit 1
+fi
+
+unzip -q "$tmp/$file" mpv.tar.gz -d "$tmp"
+tar -xzf "$tmp/mpv.tar.gz" -C "$tmp"
+new=$tmp/mpv.app/Contents/MacOS/mpv
+# Refuse a build for a newer macOS release, which runs from a shell but won't open as an app
+minos=$(vtool -show-build "$new" | awk '$1 == "minos" { print $2; exit }')
+if [[ $(printf '%s\n' "$minos" "$macos" | sort -V | head -n 1) != "$minos" ]]; then
+	echo "$file needs macOS $minos" >&2
+	exit 1
+fi
+# Run the new build before replacing the old, to check that it is the release's
+if [[ $("$new" --version) != "mpv $tag "* ]]; then
+	echo "$file holds no mpv $version" >&2
+	exit 1
+fi
+rm -rf "$app"
+mv "$tmp/mpv.app" "$app"
+
+echo "Installed mpv $version"

@@ -52,6 +52,7 @@ formulae=(
 	gitui
 	glances
 	gnu-sed
+	gnupg
 	golangci-lint
 	graphviz
 	grep
@@ -192,7 +193,6 @@ casks=(
 	rar
 	shotcut
 	skim
-	stolendata-mpv
 	veracrypt
 	vlc
 	weasis
