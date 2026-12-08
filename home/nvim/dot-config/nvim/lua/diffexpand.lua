@@ -56,6 +56,8 @@ local diffed_anchors = {}
 local diffed_tick = setmetatable({}, { __index = function() return {} end })
 -- The maps set on each buffer, to delete when no pane shows it.
 local mapped = {}
+-- The buffers hidden while 'diffopt' had hiddenoff, which Neovim took out of its diff then.
+local hidden_off = {}
 -- The namespace of the key callback and of the extmark that follows a pressed line.
 local ns = vim.api.nvim_create_namespace('diffexpand')
 
@@ -85,9 +87,22 @@ local function has_diffopt(item) return vim.list_contains(vim.split(vim.o.diffop
 -- but none unless 'diffopt' has anchor, as Neovim uses 'diffanchors' only then.
 local function diffanchors(buf) return has_diffopt('anchor') and vim.fn.getbufvar(buf, '&diffanchors') or '' end
 
--- The tab's diff buffers, in order.
+-- Whether a pane's window shows a file outside the diff while the pane's buffer stays loaded,
+-- which Neovim keeps in its diff unless 'diffopt' had hiddenoff when the buffer was hidden,
+-- and the pane keeps its runs for the buffer's return.
+local function away(win)
+    local s = state[win]
+    return s and s.buf ~= vim.api.nvim_win_get_buf(win) and not vim.wo[win].diff
+        and vim.api.nvim_buf_is_loaded(s.buf) and not hidden_off[s.buf]
+end
+
+-- The tab's diff buffers, in order, with those of the panes away.
 local function diff_bufs(tab)
-    return vim.fn.uniq(vim.fn.sort(vim.tbl_map(vim.api.nvim_win_get_buf, diff_wins(tab)), 'n'))
+    local bufs = vim.tbl_map(vim.api.nvim_win_get_buf, diff_wins(tab))
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab or 0)) do
+        if away(win) then table.insert(bufs, state[win].buf) end
+    end
+    return vim.fn.uniq(vim.fn.sort(bufs, 'n'))
 end
 
 -- Each of the tab's diff buffers with what fn gives for it, one per line.
@@ -113,15 +128,24 @@ end
 -- Whether Neovim diffs an edit by itself, where an external diff does only on :diffupdate.
 local function internal() return has_diffopt('internal') and vim.o.diffexpr == '' end
 
+-- The items of 'diffopt' that change the diff,
+-- leaving out those that set only how the panes open, close and show.
+local function diff_items()
+    local shows = { 'closeoff', 'filler', 'foldcolumn', 'followwrap', 'hiddenoff', 'horizontal', 'inline', 'vertical' }
+    return table.concat(vim.tbl_filter(function(item) return not vim.list_contains(shows, item:match('^[^:]*')) end,
+        vim.split(vim.o.diffopt, ',')), ',')
+end
+
 local function record(win)
     local buf, tab = vim.api.nvim_win_get_buf(win), vim.api.nvim_win_get_tabpage(win)
     -- An external diff takes an edit in only on :diffupdate, but a change of line count at once.
     return { buf = buf, tick = internal() and vim.b[buf].changedtick or diffed_tick[tab][buf],
         lines = vim.api.nvim_buf_line_count(buf), anchors = diffed_anchors[tab],
         -- What the runs depend on besides the text and the lines of the marks that anchor the diff:
-        -- 'diffopt', the tab's diff buffers and their 'diffanchors'.
+        -- the items of 'diffopt' that change the diff,
+        -- the tab's diff buffers and their 'diffanchors'.
         -- Neovim diffs again itself when any of them changes.
-        key = vim.o.diffopt .. '\n' .. per_buf(tab, diffanchors) }
+        key = diff_items() .. '\n' .. per_buf(tab, diffanchors) }
 end
 
 -- Whether a window has a record that still fits its buffer, text and diff,
@@ -974,15 +998,15 @@ end
 -- What diffexpand sets 'foldtext' to, which tells apart the windows that have its folds.
 local foldtext = "v:lua.require'diffexpand'.foldtext()"
 
--- Leave a window as it was before diffexpand folded it,
--- with diff folds when it is left alone in diff mode or when 'diffopt' ignores blank lines.
+-- Give a window's buffer back its own folds and 'foldtext', as before diffexpand folded it,
+-- or diff folds when it is left alone in diff mode or when 'diffopt' ignores blank lines.
 -- A lone pane's diff folds show none once no other buffer is in the diff.
 -- A window that has switched to another buffer keeps that buffer's folds and options,
 -- unless they are diffexpand's, taken over from the buffer.
 -- A pane whose 'foldtext' the user changed keeps it, and loses diffexpand's folds.
 -- A pane keeps the folds that the user made after a zE, which leaves no run folded as laid out,
 -- unless an edit has moved the folds since.
-local function release(win, diff_folds)
+local function give_back(win, diff_folds)
     local buf, ours = vim.api.nvim_win_get_buf(win), vim.wo[win][0].foldtext == foldtext
     local mine = state[win] and state[win].buf == buf
     local zapped = mine and state[win].lines == vim.api.nvim_buf_line_count(buf) and with_folds(win, function()
@@ -992,6 +1016,23 @@ local function release(win, diff_folds)
         end)
     end)
     if mine or ours then
+        -- The lines shown, which stay shown on diff folds, as Neovim's keep a fold that za opened,
+        -- but for a run too short to fold, which shows only as diffexpand leaves it whole.
+        local whole = {}
+        for i, l in ipairs(mine and state[win].layout or {}) do
+            local r = state[win].runs[i]
+            if not l.open and not l.starts[1] and l.size > 0 and r and l.first == r.first and l.last == r.last then
+                for line = l.first, l.last do whole[line] = true end
+            end
+        end
+        local shown = diff_folds and vim.wo[win].foldmethod == 'manual' and with_folds(win, function()
+            local lines, l = {}, 1
+            while l <= vim.fn.line('$') do
+                if vim.fn.foldclosed(l) == -1 and not whole[l] then table.insert(lines, l) end
+                l = math.max(vim.fn.foldclosedend(l), l) + 1
+            end
+            return lines
+        end)
         if vim.wo[win].foldmethod == 'manual' and not zapped then
             -- zE would pull a cursor past the end of its line, as in Insert mode, back onto it.
             local views, back = save_views({ win }), visual_meanwhile()
@@ -999,12 +1040,27 @@ local function release(win, diff_folds)
             back()
             restore_views(views)
         end
-        -- Setting 'foldmethod' computes the folds again, which closes what a motion opened.
-        if diff_folds and vim.wo[win].foldmethod ~= 'diff' then setl(win, 'foldmethod', 'diff') end
+        -- Setting 'foldmethod' computes the folds again, which closes what a motion opened,
+        -- so open again each fold over a line that showed, keeping the view.
+        if diff_folds and vim.wo[win].foldmethod ~= 'diff' then
+            local views = save_views({ win })
+            setl(win, 'foldmethod', 'diff')
+            with_folds(win, function()
+                for _, l in ipairs(shown or {}) do
+                    if vim.fn.foldclosed(l) ~= -1 then vim.cmd(l .. 'foldopen') end
+                end
+            end)
+            restore_views(views)
+        end
         -- A window that took diffexpand's 'foldtext' over from its buffer
         -- takes the one the buffer had when its pane folded, else the global one.
         if ours then setl(win, 'foldtext', mine and own[win] or own_buf[buf] or vim.go.foldtext) end
     end
+end
+
+-- Leave a window as it was before diffexpand folded it, and forget it.
+local function release(win, diff_folds)
+    give_back(win, diff_folds)
     forget(win)
 end
 
@@ -1057,17 +1113,24 @@ end
 
 -- Fold the runs of a diff that is new or whose text, options or buffers changed,
 -- take in a window split from a pane, release the panes that left the diff or are left alone in it,
+-- but for a pane showing a file outside the diff, which keeps its runs,
 -- and leave alone the panes another plugin folds by hand.
 function on_diff_updated()
     for win in pairs(vim.tbl_extend('force', state, plain)) do
         if not vim.api.nvim_win_is_valid(win) then forget(win) end
     end
     for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
-        local by_buf, wins = {}, {}
+        local by_buf, wins, aways = {}, {}, {}
         for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
             local s = state[win]
+            if away(win) then
+                -- A pane away keeps its runs for its buffer's return, as Neovim keeps its folds,
+                -- but the file it shows takes back what it took over from diffexpand,
+                -- as from a pane that showed it last.
+                if vim.wo[win][0].foldtext == foldtext then give_back(win) end
+                table.insert(aways, win)
             -- A pane that left the diff, or that the user set to other folds, as Neovim keeps them.
-            if s and (not vim.wo[win].diff or not ({ manual = true, diff = true })[vim.wo[win].foldmethod]) then
+            elseif s and (not vim.wo[win].diff or not ({ manual = true, diff = true })[vim.wo[win].foldmethod]) then
                 release(win)
             elseif s and s.buf ~= vim.api.nvim_win_get_buf(win) then
                 -- Another buffer in the window, as Diffview puts there, starts over.
@@ -1132,6 +1195,8 @@ function on_diff_updated()
             local views, back, bound = save_views(wins), visual_meanwhile(), {}
             for _, win in ipairs(edit and wins or {}) do bound[win] = vim.wo[win].cursorbind end
             vim.iter(pairs(bound)):each(function(win) setl(win, 'cursorbind', false) end)
+            -- The runs folded afresh no longer fit a pane away, so its buffer's return folds again.
+            for _, win in ipairs(aways) do state[win].tick = -1 end
             refold(wins, {})
             vim.iter(pairs(bound)):each(function(win, on) setl(win, 'cursorbind', on) end)
             for _, win in ipairs(held) do
@@ -1225,11 +1290,14 @@ function M.setup(opts)
     -- so fold such a window with the panes, or outside a diff, give it its own options back.
     au('BufWinEnter', function()
         local s = state[vim.api.nvim_get_current_win()]
-        if vim.wo[0][0].foldtext ~= foldtext or (s and s.buf == vim.api.nvim_get_current_buf()) then return end
-        -- A pane waits for the update, as Diffview shows a file before it turns 'diff' on.
+        if vim.wo[0][0].foldtext ~= foldtext then return end
+        -- A pane waits for the update, as Diffview shows a file before it turns 'diff' on,
+        -- and a pane's buffer shown again folds afresh only if its diff changed meanwhile.
         if s or vim.wo.diff then return later() end
         release(vim.api.nvim_get_current_win())
     end)
+    -- Note whether Neovim takes a buffer out of its diff as it is hidden.
+    au('BufHidden', function(args) hidden_off[args.buf] = has_diffopt('hiddenoff') or nil end)
     -- A new 'langmap' changes the keys typed for the fold keys, so map the panes' buffers again.
     au('OptionSet', function()
         for _, buf in ipairs(vim.tbl_keys(mapped)) do
