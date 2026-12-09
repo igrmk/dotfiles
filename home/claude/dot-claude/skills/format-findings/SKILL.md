@@ -59,6 +59,10 @@ Every rendered finding carries every field:
   style or a small simplification.
   Mark a judgment call after it, e.g. `(style, minor, judgment call)`,
   and a finding that its review found only plausible so too, e.g. `(correctness, major, plausible)`.
+  When none of them fits a finding, give it the closest,
+  and report as another finding that this list lacks a severity for it.
+- When a finding has something to say that no field holds, as the format forgot a field for it,
+  put it in the closest field, and report as another finding that the format lacks that field.
 - The failure scenario is concrete: inputs, state, then the outcome.
   A measured figure goes there, with where it was measured.
 - `Fix:` names the one change that resolves it.

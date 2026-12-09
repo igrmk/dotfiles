@@ -23,6 +23,13 @@ Whenever a message to a reviewer needs an answer, ask it to answer in its report
 and not to open that report with "Result for snapshot",
 which the `autoreview` plugin takes for the task's result.
 Don't guess why a reviewer does something: ask it, even when the user asks you why.
+When unsure of anything about the work, such as whether or how to change it,
+ask the reviewers before deciding, unless the review is paused,
+as they know the work as well as this session does,
+and their answers cost less than a round that checks a wrong change:
+put the question without leaning to an answer, and ask each once it has no task out,
+as a message to a reviewer at work reaches the run under way,
+which ends with its task's result and leaves the question unanswered.
 To withdraw a task, as when the user pauses the review,
 send each reviewer that has it a message whose first line is "Withdraw snapshot <commit>.",
 or for several repositories "Withdraw snapshots <commit>, <commit>.",
@@ -361,8 +368,11 @@ End your turn with the result of each task as your report, even when nothing is 
 opening with the line "Result for snapshot <commit>.",
 or for a task of several repositories "Result for snapshots <commit>, <commit>.",
 and open no other report so.
-Load the review-file skill and write each finding in the layout it gives a finding in its file,
-with its heading, as ### A12. <summary>, and its fields, its category and severity among them.
+Render each finding per the format-findings skill, as ## A12. <summary> (<category>, <severity>),
+with its category from that skill's list:
+correctness, robustness, efficiency, simplification, consistency, style, test-coverage or docs,
+and its severity critical, major or minor, as that skill defines them,
+with a judgment call or plausible mark after it where that skill calls for one.
 Report every finding without checking whether another reviewer has raised it,
 as the fixing session spots such duplicates and picks the better fix.
 When a message asks you something rather than giving a task, answer it as your report,

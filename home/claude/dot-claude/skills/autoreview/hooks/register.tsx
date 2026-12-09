@@ -110,10 +110,13 @@ const NAME = /^rw-[a-z]$/
 // and empty for a heading on the file's last line
 const FINDING = /^### (([A-Z]+)\d+)\.([^\n]*)(?=\n?([^\n]*))/gm
 // A finding's severity, in its `- Severity:` field, as `- Severity: major`,
-// or before a judgment call, as `- Severity: minor, judgment call`, per the review-file skill
+// or before a judgment call or plausible mark,
+// as `- Severity: minor, judgment call` or `- Severity: major, plausible`,
+// per the review-file skill
 const SEVERITY_FIELD = /^- Severity: (critical|major|minor)(?:,[^\n]*)?\s*$/m
 // A finding's severity, after its category at the end of its heading, as `(correctness, major)`,
-// or before a judgment call, as `(style, minor, judgment call)`,
+// or before a judgment call or plausible mark,
+// as `(style, minor, judgment call)` or `(correctness, major, plausible)`,
 // as the format-findings skill gives it in a reply, and as older review files did
 const SEVERITY = /, (critical|major|minor)(?:, [^()]*)?\)\s*$/
 // The severities, worst first,
