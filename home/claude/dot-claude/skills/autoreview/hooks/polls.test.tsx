@@ -1,0 +1,946 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { AgentInfo, On } from 'claude-code'
+
+import { noteResultIn, noteSentIn } from './register'
+import type { Stats } from './register'
+import type { Board } from '../types'
+
+// The polls, which a session.start runs,
+// over files, a store, git's answers and the review atom of the test's own
+const M = 60000
+const REVIEW = '/repo/.claude/reviews/x.review'
+const STATS = '/repo/.claude/reviews/x.stats.json'
+const SETTINGS = '/repo/.claude/reviews/x.settings.json'
+const Y_REVIEW = '/repo/.claude/reviews/y.review'
+const Y_SETTINGS = '/repo/.claude/reviews/y.settings.json'
+const START = { cwd: '/repo', surface: 'terminal', isInteractive: true } as const
+
+// Files of the test's own, which the plugin stats, reads, lists, writes, moves and deletes,
+// and the review the plugin names, from the one given, as it last set it,
+// and git's answers to the other commands, by their arguments, as `git` gives them,
+// else a failure,
+// with the paths whose stats fail other than as missing, in `failing`,
+// and those whose look works and whose read fails, in `unreadable`,
+// and every review the plugin named, the last one last, in `named`,
+// and every board it wrote, the last one last, in `boards`
+function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => string | undefined = () => undefined) {
+  const failing = new Set<string>()
+  const unreadable = new Set<string>()
+  const files = new Map<string, { text: string; mtimeMs: number }>()
+  const named = [review]
+  const boards: Board[] = []
+  let version = 1
+  let tick = 0
+  const put = (path: string, text: string) => files.set(path, { text, mtimeMs: (tick += 1) })
+  on('state.get', ($, e, next) =>
+    (e as { key?: string }).key === 'review'
+      ? { value: { value: { shape: 'review-1', value: named.at(-1) }, version } }
+      : next(e),
+  )
+  on('state.set', ($, e, next) => {
+    const set = e as unknown as { key?: string; value?: { value?: unknown } }
+    if (set.key === 'board') boards.push(set.value?.value as Board)
+    if (set.key !== 'review') return next(e)
+    named.push(String(set.value?.value ?? ''))
+    version += 1
+    return { value: { isSet: true as const, version } }
+  })
+  on('fs.stat', ($, e) => {
+    if (failing.has(e.path)) return { deny: `stat ${e.path} failed: EIO` }
+    const file = files.get(e.path)
+    return file === undefined
+      ? { deny: `stat ${e.path} failed: ENOENT` }
+      : { value: { kind: 'file' as const, size: file.text.length, mtimeMs: file.mtimeMs, isLink: false } }
+  })
+  on('fs.read', ($, e) => {
+    if (unreadable.has(e.path)) return { deny: `read ${e.path} failed: EIO` }
+    const file = files.get(e.path)
+    return file === undefined ? { deny: `read ${e.path} failed: ENOENT` } : { value: file.text }
+  })
+  on('fs.list', ($, e) => ({
+    value: [...files].flatMap(([path, file]) => {
+      const name = path.slice(e.path.length + 1)
+      if (!path.startsWith(`${e.path}/`) || name.includes('/')) return []
+      return [{ name, kind: 'file' as const, size: file.text.length, mtimeMs: file.mtimeMs, isLink: false }]
+    }),
+  }))
+  on('fs.write', ($, e) => {
+    put(e.path, String(e.text))
+    return { value: undefined }
+  })
+  on('process.run', ($, e) => {
+    const [command, from = '', to = ''] = e.argv
+    const ran = (exitCode: number, stdout = '') => ({
+      value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    })
+    if (command === 'rm') {
+      files.delete(e.argv.at(-1) ?? '')
+      return ran(0)
+    }
+    if (command === 'mv') {
+      const file = files.get(from)
+      if (file === undefined) return ran(1)
+      files.delete(from)
+      put(to, file.text)
+      return ran(0)
+    }
+    const out = git(e.argv)
+    return out === undefined ? ran(1) : ran(0, out)
+  })
+  // A store of the test's own, empty at the start
+  const store = new Map<string, string>()
+  on('store.get', ($, e) => ({ value: store.get(e.key) }))
+  on('store.set', ($, e) => {
+    store.set(e.key, String(e.value))
+    return { value: undefined }
+  })
+  on('store.delete', ($, e) => {
+    store.delete(e.key)
+    return { value: undefined }
+  })
+  // Each call's permission check allows it
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  on('tool.run', () => ({ result: 'done' }))
+  return { files, put, failing, unreadable, named, boards }
+}
+
+// git's answers in the work's checkout, /work, whose HEAD is a commit past the snapshot:
+// the snapshot script's status of a tree with no changes and the tree a snapshot taken now holds,
+// the snapshot's tree, which is another, and HEAD's commit, the snapshot's and its parent's
+function workAt(snapshot: string, head: string) {
+  return (argv: readonly string[]): string | undefined => {
+    const [command = '', ...args] = argv
+    if (command.endsWith('/snapshot')) return args[0] === 'status' ? '/work\0## main\0' : 'tree-now'
+    if (command !== 'git' || args[0] !== 'rev-parse') return undefined
+    if (args[1] === `${snapshot}^{tree}`) return 'tree-then'
+    if (args[1] === 'HEAD') return [head, snapshot, 'f'.repeat(40)].join('\n')
+    return undefined
+  }
+}
+
+// The rest of an engine that a session.start, and so the polls, run against, with no panes,
+// the agents given, the session's usage that `usage` gives for the arguments of its read,
+// and the repository's root given, if any
+type Rest = {
+  agents?: AgentInfo[]
+  usage?: (args: { breakdown?: string } | undefined) => object
+  root?: string
+}
+function started(on: On, { agents = [], usage, root }: Rest = {}) {
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: false as const, reason: 'the test draws no pane' } }))
+  on('env.get', () => ({ value: '/home/u' }))
+  on('session.start', () => ({ cwd: '/repo' }))
+  on('session.usage', (_, e) => ({
+    value: (usage?.(e as { breakdown?: string } | undefined) ?? {
+      startedAt: 0,
+      context: { window: 200000 },
+      rateLimits: [],
+    }) as never,
+  }))
+  on('session.repo', () => ({ value: root === undefined ? null : { root, remote: null, internal: false, name: null } }))
+  on('agent.list', () => ({ value: agents }))
+  on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
+  on('session.id', () => ({ value: 's' }))
+}
+
+// A reviewer's agent, of ID `${name's letter}1`, as the agent list gives it while it runs
+const running = (name: string): AgentInfo => ({
+  id: `${name.slice(-1)}1`, description: name, type: 'autoreview:reviewer', status: 'running', kind: 'local_agent',
+  taskStatus: 'running', label: name, startTime: 0, cwd: '/repo', tokenCount: 0, tokenSamples: [], hasRow: true,
+})
+
+// The names of the reviewers of the last board
+const namesOf = (boards: Board[]) => boards.at(-1)?.reviewers.map(one => one.name)
+
+// The notices the plugin sends this session, each of which enters
+function noticesOf(on: On) {
+  const notices: string[] = []
+  on('prompt.submit', ($, e) => {
+    notices.push(e.text)
+    return { text: e.text }
+  })
+  return notices
+}
+
+// The settings file of a review, which gives a devSession and reviewers of agents `${letter}1`
+const settingsOf = (devSession: string, names: string[], more: object = {}) =>
+  JSON.stringify({ devSession, reviewers: names.map(name => ({ name, agent: `${name.slice(-1)}1` })), ...more })
+
+// Write a file by the main loop's Write call
+async function write($: Engine, path: string): Promise<void> {
+  await $.tool.call({ tool: 'Write', file_path: path, content: '{}', tool_use_id: `toolu_${path}` } as never)
+}
+
+// Launch a reviewer with its first task, in its worktree as given, which no git checks here
+async function launch($: Engine, name: string, task: string): Promise<void> {
+  await $.agent.spawn({
+    tool_use_id: `toolu_${name}`,
+    prompt: `This is a reviewer for the fixing session.\n\n${task}\nThe review file is ${REVIEW}.`,
+    description: name,
+    subagentType: 'autoreview:reviewer',
+    provider: { plugin: 'engine', tier: 'core' },
+    parentModel: 'claude-opus-5-5',
+    background: true,
+    fork: false,
+    cwd: `/repo/.claude/worktrees/x-${name}`,
+  })
+}
+
+// Commits, and the messages of the autoreview skill about a commit:
+// a full review's task and a check's of a snapshot in a checkout, a pause, and a result
+const [A, B, C, D, E] = ['a', 'b', 'c', 'd', 'e'].map(letter => letter.repeat(40)) as [
+  string, string, string, string, string,
+]
+const review = (commit: string, where = '/repo') =>
+  `Snapshot ${commit}: run /code-review on this report.\n${where}: ${commit}`
+const report = (commit: string, where = '/repo') =>
+  `Snapshot ${commit}: run /check-fixes on this report.\n${where}: ${commit}`
+const pause = (commit: string) => `Pause the task at snapshot ${commit}.\n\nStop working on it.`
+const result = (commit: string) => `Result for snapshot ${commit}.\n\nNothing left.`
+
+// Note in the stats a message this session sent a reviewer of agent `${letter}1` at a time,
+// or the reviewer's result
+const sentIn = (all: Stats, name: string, text: string, at: number) =>
+  noteSentIn(all, name, `${name.slice(-1)}1`, text, at, false, undefined)
+const resultIn = (all: Stats, name: string, text: string, at: number) =>
+  noteResultIn(all, name, `${name.slice(-1)}1`, text, at, false)
+
+// Send a reviewer a message by the main loop's SendMessage call
+let sends = 0
+async function send($: Engine, to: string, message: string): Promise<void> {
+  await $.tool.call({ tool: 'SendMessage', to, message, tool_use_id: `toolu_send${(sends += 1)}` } as never)
+}
+
+// End a turn of a reviewer of agent `${letter}1` with its answer, for the reason given,
+// or of the main loop with no name
+async function turnEnd($: Engine, name: string | undefined, answer: string, reason = 'answer'): Promise<void> {
+  await $.turn.complete({
+    answer, durationMs: M, isAborted: reason === 'aborted', turnId: 't1', reason,
+    ...(name !== undefined && { agentId: `${name.slice(-1)}1` }),
+  } as never)
+}
+
+test("a poll that finds the settings file gone deletes the ended review's stats file", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { files, put } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(files.has(STATS)).toBe(true)
+  // The review ends, which deletes its settings file
+  files.delete(SETTINGS)
+  await clock.advance(M)
+  expect(files.has(STATS)).toBe(false)
+})
+
+test("a review of a colleague's MR is marked by the review-human skill's sentence in its review file's header", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, unreadable, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  // The sentence quoted in a finding marks nothing
+  put(REVIEW, [
+    '# Review', '',
+    '### A1. A finding', '- Status: open', '- Severity: minor', '- Category: docs',
+    '- Details: The review-human skill writes "Each open finding is one comment to paste on its anchor line."', '',
+  ].join('\n'))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.isHumanReview).toBeUndefined()
+  // The header's sentence marks the review, wrapped over lines after a heading quoted in a fence
+  const human = [
+    '# Review of MR !12', '',
+    'A finding is laid out as:', '', '```', '### A1. `src/a.ts:3`', '```', '',
+    'Each open finding is one comment', 'to paste on its anchor line.', '',
+    '### A1. `src/a.ts:3`', '- Status: open', '',
+  ].join('\n')
+  put(REVIEW, human)
+  await clock.advance(M)
+  expect(boards.at(-1)?.isHumanReview).toBe(true)
+  // A review file that does not read keeps the mark
+  unreadable.add(REVIEW)
+  put(REVIEW, human)
+  await clock.advance(M)
+  expect(boards.at(-1)?.isHumanReview).toBe(true)
+})
+
+test("DEV's row gives the engine's local estimate of its context before its first response", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  const breakdowns: string[] = []
+  started(on, {
+    usage: args => {
+      if (args?.breakdown !== undefined) breakdowns.push(args.breakdown)
+      const breakdown = args?.breakdown === undefined ? {} : { breakdown: { totalTokens: 50000 } }
+      return { startedAt: 0, context: { window: 200000, ...breakdown }, rateLimits: [] }
+    },
+  })
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.developer?.context).toEqual({ tokens: 50000, percent: 25, isEstimate: true })
+  // An estimate that sends no request
+  expect([...new Set(breakdowns)]).toEqual(['summary'])
+})
+
+test('a report that launches carried starts a round once every reviewer holds it, from the earliest launch', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { files, put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a', 'rw-b']))
+  put(REVIEW, '# Review\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  on('agent.spawn', ($, e) => ({ model: 'claude-opus-5-5', agentId: `${e.description.slice(-1)}1` }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  // A launch that rw-b alone holds starts none
+  await launch($, 'rw-b', report(C))
+  await clock.advance(M)
+  expect(JSON.parse(files.get(STATS)?.text ?? '{}').reports).toBeUndefined()
+  // rw-a's launch with the same report starts it, from rw-b's
+  await launch($, 'rw-a', report(C))
+  await clock.advance(M)
+  const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
+  expect([stats.reports, stats.roundAt / M]).toEqual([1, 541])
+  expect(boards.at(-1)?.developer?.rounds).toBe(1)
+})
+
+test('a report that a launch carries starts no round while another reviewer holds it only paused', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { files, put } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a', 'rw-b']))
+  put(REVIEW, '# Review\n')
+  // rw-b's report, which started a round, is paused, which takes the round back
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-b', report(C), 500 * M)
+  sentIn(all, 'rw-b', pause(C), 510 * M)
+  put(STATS, JSON.stringify(all))
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'a1' }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  await launch($, 'rw-a', report(C))
+  await clock.advance(M)
+  const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
+  expect(stats.roundSnapshots).toBeUndefined()
+  expect(stats.reports).toBe(0)
+})
+
+test('a snapshot whose checkout is gone gets no row, as nothing there tells whether the work moved on', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on, REVIEW, workAt(C, E))
+  put('/work', '')
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  // The newest task names a checkout that is there and one that is gone
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', `Snapshots ${C}, ${D}: run /code-review on this report.\n/work: ${C}\n/gone: ${D}`, 500 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.snapshots.map(one => one.commit)).toEqual([C])
+})
+
+test('the work moving past the snapshot brings no notice while this session waits on the user within its turn', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, REVIEW, workAt(C, E))
+  const notices = noticesOf(on)
+  put('/work', '')
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  // rw-a's task at the snapshot ended, and a commit moved the work past it
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(C, '/work'), 400 * M)
+  resultIn(all, 'rw-a', result(C), 410 * M)
+  put(STATS, JSON.stringify(all))
+  on('turn.start', () => ({ turnId: 't' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('session.state', ($, e) => ({ status: e.status }))
+  started(on)
+  await $.session.start(START)
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
+  await clock.advance(10 * M)
+  expect(notices).toEqual([])
+  // Once the turn ends, the notice goes after its wait
+  await $.session.state({ status: 'busy' })
+  await $.turn.complete({ answer: 'done', durationMs: 10 * M, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10 * M)
+  expect(notices).toHaveLength(1)
+  expect(notices[0]).toMatch(`The work has moved from snapshot ${C.slice(0, 8)} to ${E.slice(0, 8)} with no task out`)
+})
+
+test('the work moving past the snapshot brings a notice while the reviewers hold only paused tasks', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, REVIEW, workAt(C, E))
+  const notices = noticesOf(on)
+  put('/work', '')
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  // rw-a's task at the snapshot is dropped, which pauses it, and a commit moved the work past it
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(C, '/work'), 400 * M)
+  sentIn(all, 'rw-a', `Drop the task at snapshot ${C}.\n\nStop working on it.`, 410 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(10 * M)
+  expect(notices).toHaveLength(1)
+  expect(notices[0]).toMatch(`The work has moved from snapshot ${C.slice(0, 8)} to ${E.slice(0, 8)} with no task out`)
+})
+
+test('a review file that leaves findings out brings one notice, not while this session waits on the user within its turn', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, REVIEW)
+  const notices = noticesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n\n### A1. No status\n- Category: docs\n- Severity: minor\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  on('turn.start', () => ({ turnId: 't' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('session.state', ($, e) => ({ status: e.status }))
+  started(on)
+  await $.session.start(START)
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
+  await clock.advance(10 * M)
+  expect(notices).toEqual([])
+  // Once the turn ends, the notice goes a minute later, and once for the same lacks
+  await $.session.state({ status: 'busy' })
+  await $.turn.complete({ answer: 'done', durationMs: 10 * M, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(3 * M)
+  expect(notices).toHaveLength(1)
+  expect(notices[0]).toMatch(
+    "leaves findings out of the Autoreview Findings pane's counts: A1 has no `- Status:` field under its heading",
+  )
+  await clock.advance(10 * M)
+  expect(notices).toHaveLength(1)
+})
+
+test('a review file that leaves findings out brings no notice while the review is paused', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, REVIEW)
+  const notices = noticesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n\n### A1. No status\n- Category: docs\n- Severity: minor\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(10 * M)
+  expect(notices).toEqual([])
+})
+
+test('a lacks notice that does not enter goes again a minute later, and once it enters, no more', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, REVIEW)
+  const notices: string[] = []
+  on('prompt.submit', ($, e) => {
+    notices.push(e.text)
+    return notices.length === 1 ? { drop: 'a Stop stands' } : { text: e.text }
+  })
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n\n### A1. No status\n- Category: docs\n- Severity: minor\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(90000)
+  expect(notices).toHaveLength(1)
+  await clock.advance(90000)
+  expect(notices).toHaveLength(2)
+  await clock.advance(10 * M)
+  expect(notices).toHaveLength(2)
+})
+
+test('a failed look at the review this session names anew shows none of the rows of the one named before', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, failing, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(namesOf(boards)).toEqual(['rw-a'])
+  // Another session takes the review, and this session writes the settings file of its next one,
+  // at which the look then fails
+  put(SETTINGS, settingsOf('other', ['rw-a']))
+  put(Y_SETTINGS, settingsOf('s', ['rw-b']))
+  put(Y_REVIEW, '# Review\n')
+  failing.add(Y_SETTINGS)
+  await write($, Y_SETTINGS)
+  await clock.advance(M)
+  expect(namesOf(boards)).toEqual([])
+})
+
+test('a review that another session took and this session took back shows none of its old rows while its look fails', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, failing, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(namesOf(boards)).toEqual(['rw-a'])
+  // Another session takes the review, which this session then forgets
+  put(SETTINGS, settingsOf('other', ['rw-a']))
+  await clock.advance(M)
+  expect(namesOf(boards)).toEqual([])
+  // This session takes the review back with a new reviewer,
+  // and the look at its settings file fails
+  put(SETTINGS, settingsOf('s', ['rw-b']))
+  failing.add(SETTINGS)
+  await write($, SETTINGS)
+  await clock.advance(M)
+  expect(namesOf(boards)).toEqual([])
+})
+
+test("a later review of an ended review's file reports its own stats file that does not parse, from when it did", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { files, put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  put(STATS, '{ "reviewers": {}, }')
+  started(on)
+  await $.session.start(START)
+  await clock.advance(2 * M)
+  expect(boards.at(-1)?.error?.text).toBe(`${STATS} does not parse`)
+  // The review ends
+  files.delete(SETTINGS)
+  await clock.advance(M)
+  expect(boards.at(-1)?.error).toBeUndefined()
+  // A later review of the file starts, with a stats file half written
+  const startedAt = clock.now()
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(STATS, '{ "reviewers": ')
+  await write($, SETTINGS)
+  await clock.advance(2 * M)
+  expect(boards.at(-1)?.error?.text).toBe(`${STATS} does not parse`)
+  expect(boards.at(-1)?.error?.since).toBeGreaterThanOrEqual(startedAt)
+})
+
+test("a reviewer's row holding only a paused task shows what that task's round spent", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  // A round that took 200 tokens of input, then one paused after 400
+  const agent = { input: 100, output: 10, cost: 1, parent: '' }
+  const all: Stats = { reviewers: {}, agents: { a1: agent } }
+  sentIn(all, 'rw-a', review(A), 400 * M)
+  Object.assign(agent, { input: 300, output: 30, cost: 2 })
+  resultIn(all, 'rw-a', result(A), 410 * M)
+  sentIn(all, 'rw-a', report(B), 500 * M)
+  Object.assign(agent, { input: 700, output: 70, cost: 5 })
+  sentIn(all, 'rw-a', pause(B), 530 * M)
+  // What the reviewer spends after the pause goes on the paused task too
+  Object.assign(agent, { input: 750, output: 75, cost: 6 })
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]?.roundTokens).toEqual({ input: 450, output: 45 })
+})
+
+test("a reviewer's row holding only paused tasks shows it paused since the latest of their pauses", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  // A task under way and one queued behind it, paused one after the other
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(A), 500 * M)
+  sentIn(all, 'rw-a', report(B), 505 * M)
+  sentIn(all, 'rw-a', pause(A), 520 * M)
+  sentIn(all, 'rw-a', pause(B), 530 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]?.pausedAt).toBe(530 * M)
+})
+
+test("a reviewer's row holding no task in a paused review shows no pause", async ($, on) => {
+  const clock = mock.clock(on, { now: 440 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(A), 400 * M)
+  resultIn(all, 'rw-a', result(A), 430 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]).toMatchObject({ name: 'rw-a' })
+  expect(boards.at(-1)?.reviewers[0]?.pausedAt).toBeUndefined()
+})
+
+test("a reviewer's row shows the paused round of a task that ran, not of one paused while queued", async ($, on) => {
+  const clock = mock.clock(on, { now: 180 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  // A runs from 100m, B and C queue behind it, a pause names B alone,
+  // A's result starts C, and C runs 30m before its pause
+  const agent = { input: 100, output: 0, cost: 0, parent: '' }
+  const all: Stats = { reviewers: {}, agents: { a1: agent } }
+  sentIn(all, 'rw-a', review(A), 100 * M)
+  sentIn(all, 'rw-a', report(B), 110 * M)
+  sentIn(all, 'rw-a', report(C), 120 * M)
+  sentIn(all, 'rw-a', pause(B), 130 * M)
+  Object.assign(agent, { input: 200 })
+  resultIn(all, 'rw-a', result(A), 140 * M)
+  Object.assign(agent, { input: 605 })
+  sentIn(all, 'rw-a', pause(C), 170 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]).toMatchObject({
+    roundMs: 30 * M,
+    prevRoundMs: 40 * M,
+    roundTokens: { input: 405, output: 0 },
+  })
+})
+
+for (const [order, first, second] of [
+  ['the task queued first', B, A],
+  ['the task under way first', A, B],
+] as const) {
+  test(`a reviewer's row shows the round a paused task's own result ended, with ${order} paused`, async ($, on) => {
+    const clock = mock.clock(on, { now: 470 * M })
+    const { put, boards } = filesOf(on)
+    put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+    put(REVIEW, '# Review\n')
+    // A runs from 400m with B queued, both are paused at 430m,
+    // and A's result, finished before its pause reached it, shows B never ran
+    const agent = { input: 100, output: 0, cost: 0, parent: '' }
+    const all: Stats = { reviewers: {}, agents: { a1: agent } }
+    sentIn(all, 'rw-a', review(A), 400 * M)
+    sentIn(all, 'rw-a', report(B), 410 * M)
+    Object.assign(agent, { input: 200 })
+    sentIn(all, 'rw-a', pause(first), 430 * M)
+    sentIn(all, 'rw-a', pause(second), 430 * M)
+    Object.assign(agent, { input: 300 })
+    resultIn(all, 'rw-a', result(A), 460 * M)
+    put(STATS, JSON.stringify(all))
+    started(on)
+    await $.session.start(START)
+    await clock.advance(M)
+    expect(boards.at(-1)?.reviewers[0]).toMatchObject({ roundMs: 60 * M, roundTokens: { input: 200, output: 0 } })
+  })
+}
+
+test("a reviewer's row counts every paused task's time before its pause in its round and its total", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  // The task under way runs 20m to its pause, and the one behind it runs 10m from then to its own
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(A), 500 * M)
+  sentIn(all, 'rw-a', report(B), 505 * M)
+  sentIn(all, 'rw-a', pause(A), 520 * M)
+  sentIn(all, 'rw-a', pause(B), 530 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]).toMatchObject({ totalMs: 30 * M, roundMs: 30 * M })
+})
+
+test("a reviewer's row holding only a paused task shows it idle, not failed, once a run that failed leaves the agent list", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(A), 500 * M)
+  sentIn(all, 'rw-a', pause(A), 530 * M)
+  put(STATS, JSON.stringify(all))
+  on('turn.complete', () => ({ text: 'done' }))
+  started(on)
+  await $.session.start(START)
+  // Its run ends interrupted, with no report, and its agent is gone from the agent list
+  await turnEnd($, 'rw-a', 'Stopped.', 'aborted')
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]?.status).toBe('idle')
+})
+
+test("DEV's row listens from its last turn's end while the reviewers hold only paused tasks", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(A), 500 * M)
+  sentIn(all, 'rw-a', pause(A), 530 * M)
+  put(STATS, JSON.stringify(all))
+  on('turn.start', () => ({ turnId: 't' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  started(on)
+  await $.session.start(START)
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  await clock.advance(M)
+  await turnEnd($, undefined, 'done')
+  await clock.advance(M)
+  expect(boards.at(-1)?.developer).toMatchObject({ state: 'listening', since: 541 * M })
+})
+
+test("DEV's row listens from the send of the oldest task out, not of an earlier task paused since", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a', 'rw-b']))
+  put(REVIEW, '# Review\n')
+  // rw-a's full review starts the round, rw-b gets the same task later, and rw-a's is paused
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(A), 500 * M)
+  sentIn(all, 'rw-b', review(A), 510 * M)
+  sentIn(all, 'rw-a', pause(A), 520 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.developer).toMatchObject({ state: 'listening', since: 510 * M })
+})
+
+test("a reviewer's row times the round of a task it goes on with from before that task's pause", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  // 30m of the round before the pause, and the task sent again 5m after it
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(A), 500 * M)
+  sentIn(all, 'rw-a', pause(A), 530 * M)
+  sentIn(all, 'rw-a', review(A), 535 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]).toMatchObject({
+    task: 'reviewing',
+    since: 535 * M,
+    roundAt: 500 * M,
+    roundSince: 505 * M,
+    roundMs: 36 * M,
+    totalMs: 36 * M,
+  })
+})
+
+test("a reviewer's row counts what the task under way took in with what it spent since its start", async ($, on) => {
+  const clock = mock.clock(on, { now: 210 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  // A spends 300 tokens of input before its pause at 130,
+  // and C goes on with it at 200 and spends 100
+  const agent = { input: 100, output: 10, cost: 1, parent: '' }
+  const all: Stats = { reviewers: {}, agents: { a1: agent } }
+  sentIn(all, 'rw-a', review(A), 100 * M)
+  Object.assign(agent, { input: 400, output: 40, cost: 2 })
+  sentIn(all, 'rw-a', pause(A), 130 * M)
+  sentIn(all, 'rw-a', report(C), 200 * M)
+  Object.assign(agent, { input: 500, output: 50, cost: 3 })
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]?.roundTokens).toEqual({ input: 400, output: 40 })
+})
+
+test("a reviewer's row holding only a paused task and no result counts what it spent after the pause", async ($, on) => {
+  const clock = mock.clock(on, { now: 450 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  // A ran 30m and spent 100 tokens of input before its pause at 430,
+  // and the reviewer spent 50 more since, as it had no result after the pause
+  const paused = {
+    snapshots: [A],
+    kind: 'reviewing' as const,
+    at: 400 * M,
+    pausedAt: 430 * M,
+    roundAt: 400 * M,
+    msBeforePause: 30 * M,
+    spentBeforePause: { input: 100, output: 10, cost: 1 },
+  }
+  const all: Stats = {
+    reviewers: {
+      'rw-a': {
+        tasks: [paused],
+        rounds: 1,
+        startedAt: 400 * M,
+        lastPauseAt: 430 * M,
+        freeTotal: { input: 300, output: 30, cost: 2 },
+      },
+    },
+    agents: { a1: { input: 350, output: 35, cost: 3, parent: '' } },
+  }
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]?.roundTokens).toEqual({ input: 150, output: 15 })
+})
+
+test("a reviewer's row holding a paused task, idle after a result, counts no idle tokens", async ($, on) => {
+  const clock = mock.clock(on, { now: 450 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  // A spends 200 tokens of input before its pause at 430, and B's result at 440 leaves no task out
+  const agent = { input: 100, output: 10, cost: 1, parent: '' }
+  const all: Stats = { reviewers: {}, agents: { a1: agent } }
+  sentIn(all, 'rw-a', review(A), 400 * M)
+  sentIn(all, 'rw-a', report(B), 410 * M)
+  Object.assign(agent, { input: 300, output: 30, cost: 2 })
+  sentIn(all, 'rw-a', pause(A), 430 * M)
+  Object.assign(agent, { input: 350, output: 35, cost: 3 })
+  resultIn(all, 'rw-a', result(B), 440 * M)
+  Object.assign(agent, { input: 360, output: 36, cost: 4 })
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]).toMatchObject({ roundMs: 30 * M, roundTokens: { input: 200, output: 20 } })
+})
+
+test("a reviewer's row holding only a task paused while queued shows the round that task took in", async ($, on) => {
+  const clock = mock.clock(on, { now: 450 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  // A runs 20 minutes and spends 200 tokens of input before its pause, which starts B,
+  // C goes on with A behind B and is paused while queued, and B's round takes 10 minutes and 50
+  const agent = { input: 100, output: 0, cost: 0, parent: '' }
+  const all: Stats = { reviewers: {}, agents: { a1: agent } }
+  sentIn(all, 'rw-a', review(A), 400 * M)
+  sentIn(all, 'rw-a', report(B), 405 * M)
+  Object.assign(agent, { input: 300 })
+  sentIn(all, 'rw-a', pause(A), 420 * M)
+  sentIn(all, 'rw-a', report(C), 425 * M)
+  sentIn(all, 'rw-a', pause(C), 426 * M)
+  Object.assign(agent, { input: 350 })
+  resultIn(all, 'rw-a', result(B), 430 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]).toMatchObject({
+    roundMs: 20 * M,
+    prevRoundMs: 10 * M,
+    roundTokens: { input: 200, output: 0 },
+  })
+})
+
+test("a reviewer's row holding a paused task that went on with another shows the round of both", async ($, on) => {
+  const clock = mock.clock(on, { now: 450 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  // A runs 30m and spends 200 tokens of input before its pause,
+  // and B goes on with it for 5m and 50, with 10 more after B's pause
+  const agent = { input: 100, output: 10, cost: 1, parent: '' }
+  const all: Stats = { reviewers: {}, agents: { a1: agent } }
+  sentIn(all, 'rw-a', review(A), 400 * M)
+  Object.assign(agent, { input: 300, output: 30, cost: 2 })
+  sentIn(all, 'rw-a', pause(A), 430 * M)
+  sentIn(all, 'rw-a', report(B), 435 * M)
+  Object.assign(agent, { input: 350, output: 35, cost: 3 })
+  sentIn(all, 'rw-a', pause(B), 440 * M)
+  Object.assign(agent, { input: 360, output: 36, cost: 4 })
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]).toMatchObject({ roundMs: 35 * M, roundTokens: { input: 260, output: 26 } })
+})
+
+test("a reviewer's row times a task queued behind another from the result that ended the other", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  // A check sent while a full review was under way, which a result ended 15m later
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(A), 500 * M)
+  sentIn(all, 'rw-a', report(B), 505 * M)
+  resultIn(all, 'rw-a', result(A), 520 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.reviewers[0]).toMatchObject({ task: 'verifying', since: 520 * M, roundSince: 520 * M })
+})
+
+test("a busy reviewer's row with no task out is talking only after a talk that came since its last result", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a', 'rw-b']))
+  put(REVIEW, '# Review\n')
+  // rw-a was talked to before its last result, and rw-b after it
+  const all: Stats = { reviewers: {} }
+  for (const name of ['rw-a', 'rw-b']) {
+    sentIn(all, name, review(A), 500 * M)
+    resultIn(all, name, result(A), 520 * M)
+  }
+  Object.assign(all.reviewers['rw-a'] ?? {}, { talkedAt: 510 * M })
+  Object.assign(all.reviewers['rw-b'] ?? {}, { talkedAt: 530 * M })
+  put(STATS, JSON.stringify(all))
+  started(on, { agents: [running('rw-a'), running('rw-b')] })
+  await $.session.start(START)
+  await clock.advance(M)
+  const [a, b] = boards.at(-1)?.reviewers ?? []
+  expect(a).toMatchObject({ status: 'busy', since: 520 * M })
+  expect(a?.isTalking).toBeUndefined()
+  expect(b).toMatchObject({ status: 'busy', isTalking: true, since: 530 * M })
+})
+
+test("a session takes its own review from the review folder, not another session's listed before it", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, named, boards } = filesOf(on, '')
+  put(Y_SETTINGS, settingsOf('other', ['rw-b']))
+  put(Y_REVIEW, '# Review\n')
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  started(on, { root: '/repo' })
+  await $.session.start(START)
+  await clock.advance(2 * M)
+  expect(named).not.toContain(Y_REVIEW)
+  expect(namesOf(boards)).toEqual(['rw-a'])
+})
+
+test("a pause that moves a quiet reviewer's clock starts its quiet notices over, though its tasks went in one millisecond", { timeoutMs: 30000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on)
+  const notices = noticesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  on('turn.start', () => ({ turnId: 't' }))
+  started(on, { agents: [running('rw-a')] })
+  await $.session.start(START)
+  await clock.advance(M)
+  // Two tasks in one millisecond, and rw-a starts its turn on the first, then does nothing more
+  await send($, 'rw-a', review(A))
+  await send($, 'rw-a', report(B))
+  await $.turn.start({ text: 'go', turnId: 'a', agentId: 'a1' } as never)
+  await clock.advance(11 * M)
+  expect(notices).toHaveLength(1)
+  // The first task's pause starts the second's clock, from which the next notice comes QUIET_MS on,
+  // not at the due the first notice doubled
+  await send($, 'rw-a', pause(A))
+  await clock.advance(9 * M)
+  expect(notices).toHaveLength(1)
+  await clock.advance(2 * M)
+  expect(notices).toHaveLength(2)
+  expect(notices[1]).toMatch(/^rw-a has been verifying, with nothing done by it or its subagents for 10m/)
+})

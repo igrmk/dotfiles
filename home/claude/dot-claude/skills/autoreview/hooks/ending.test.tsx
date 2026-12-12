@@ -1,22 +1,34 @@
 import { expect, test } from 'claude-code/testing'
-import { forgetEnded, roundsOf, writeRounds } from './register'
+import { forgetEnded, statsOf, writeStats } from './register'
 
-// The rounds file of a review that ends, over files and a store of the test's own
-type Engine = Parameters<typeof roundsOf>[0]
+// The stats file of a review that ends, over files and a store of the test's own
+type Engine = Parameters<typeof statsOf>[0]
 
 function fake() {
   const files = new Map<string, { text: string; mtimeMs: number }>()
   const store = new Set<string>()
   let clock = 0
-  // A gate the next `mv` waits at, while the test holds it
+  // A gate the next `mv` waits at, while the test holds it, and whether an `mv` reached it,
+  // and one that the reads of a review file wait at, and how many reached it
   let gate: Promise<void> | undefined
+  let readGate: Promise<void> | undefined
+  const reached = { isAtGate: false, reads: 0 }
   const put = (path: string, text: string) => files.set(path, { text, mtimeMs: (clock += 1) })
-  const missing = (path: string) => Promise.reject(new Error(`${path} is gone`))
+  // Paths whose look fails as on an I/O error, which says nothing of whether they are there
+  const failing = new Set<string>()
+  const missing = (path: string) => Promise.reject(new Error(`stat ${path} failed: ENOENT`))
   const $ = {
     fs: {
-      read: async (path: string) => files.get(path)?.text ?? missing(path),
+      read: async (path: string) => {
+        if (path.endsWith('.review') && readGate !== undefined) {
+          reached.reads += 1
+          await readGate
+        }
+        return files.get(path)?.text ?? missing(path)
+      },
       write: async (path: string, text: string) => void put(path, text),
       stat: async (path: string) => {
+        if (failing.has(path)) return Promise.reject(new Error(`stat ${path} failed: EIO`))
         const file = files.get(path)
         return file === undefined ? missing(path) : { size: file.text.length, mtimeMs: file.mtimeMs }
       },
@@ -28,7 +40,10 @@ function fake() {
           files.delete(to)
           return { exitCode: 0 }
         }
-        if (command === 'mv') await gate
+        if (command === 'mv' && gate !== undefined) {
+          reached.isAtGate = true
+          await gate
+        }
         const file = files.get(from)
         if (command !== 'mv' || file === undefined) return { exitCode: 1 }
         files.delete(from)
@@ -48,53 +63,69 @@ function fake() {
       release()
     }
   }
-  return { $, files, put, store, hold }
+  const holdReads = () => {
+    let release = () => {}
+    readGate = new Promise(resolve => (release = resolve))
+    return () => {
+      readGate = undefined
+      release()
+    }
+  }
+  return { $, files, put, store, hold, holdReads, failing, reached }
 }
 
-// A review under way, with its state file and its rounds file
+// A review under way, with its settings file and its stats file
 async function underWay(name: string) {
-  const { $, files, put, store, hold } = fake()
+  const { $, files, put, store, hold, failing, reached } = fake()
   const review = `/repo/.claude/reviews/${name}.review`
-  const state = review.replace(/\.review$/, '.state.json')
-  const rounds = review.replace(/\.review$/, '.rounds.json')
-  put(state, '{}')
-  put(rounds, JSON.stringify({ reviewers: {}, highest: {} }))
-  const all = await roundsOf($, review)
-  all.highest = { A: 1 }
-  await writeRounds($)
-  return { $, files, put, store, hold, review, state, rounds }
+  const settings = review.replace(/\.review$/, '.settings.json')
+  const stats = review.replace(/\.review$/, '.stats.json')
+  put(settings, '{}')
+  put(stats, JSON.stringify({ reviewers: {} }))
+  const all = await statsOf($, review)
+  all.roundAt = 1
+  await writeStats($)
+  return { $, files, put, store, hold, failing, reached, review, settings, stats }
 }
 
-test('a step after the end deletes the files makes no rounds file anew', async () => {
-  const { $, files, review, state, rounds } = await underWay('end')
-  expect(JSON.parse(files.get(rounds)?.text ?? '{}').highest).toEqual({ A: 1 })
-  files.delete(state)
-  files.delete(rounds)
-  // The end's own turn goes on: its steps read the rounds and write them
-  ;(await roundsOf($, review)).highest = { A: 2 }
-  await writeRounds($)
-  expect(files.has(rounds)).toBe(false)
+test('a failed look at the settings file is no end, so the stats are still written', async () => {
+  const { $, files, failing, review, settings, stats } = await underWay('failed')
+  failing.add(settings)
+  ;(await statsOf($, review)).roundAt = 2
+  await writeStats($)
+  expect(JSON.parse(files.get(stats)?.text ?? '{}').roundAt).toBe(2)
 })
 
-test('a later review of an ended review\'s file starts with no rounds of the ended one', async () => {
-  const { $, files, review, state, rounds } = await underWay('again')
-  files.delete(state)
-  files.delete(rounds)
-  ;(await roundsOf($, review)).highest = { A: 2 }
-  // The poll finds the state file gone, and a later add writes it anew
-  await forgetEnded($, review)
-  files.set(state, { text: '{}', mtimeMs: 100 })
-  expect(await roundsOf($, review)).toEqual({ reviewers: {}, highest: {} })
+test('a step after the end deletes the files makes no stats file anew', async () => {
+  const { $, files, review, settings, stats } = await underWay('end')
+  expect(JSON.parse(files.get(stats)?.text ?? '{}').roundAt).toBe(1)
+  files.delete(settings)
+  files.delete(stats)
+  // The end's own turn goes on: its steps read the stats and write them
+  ;(await statsOf($, review)).roundAt = 2
+  await writeStats($)
+  expect(files.has(stats)).toBe(false)
 })
 
-test('the end deletes a rounds file that a write under way made anew', async () => {
-  const { $, files, put, review, state, rounds } = await underWay('late')
-  files.delete(state)
-  files.delete(rounds)
-  // A write that checked the state file before the end deleted it moves its file in after
-  put(rounds, JSON.stringify({ reviewers: { 'rw-a': { pending: [], freedAt: 0, rounds: 8 } }, highest: {} }))
+test('a later review of an ended review\'s file starts with no stats of the ended one', async () => {
+  const { $, files, review, settings, stats } = await underWay('again')
+  files.delete(settings)
+  files.delete(stats)
+  ;(await statsOf($, review)).roundAt = 2
+  // The poll finds the settings file gone, and a later add writes it anew
   await forgetEnded($, review)
-  expect(files.has(rounds)).toBe(false)
+  files.set(settings, { text: '{}', mtimeMs: 100 })
+  expect(await statsOf($, review)).toEqual({ reviewers: {} })
+})
+
+test('the end deletes a stats file that a write under way made anew', async () => {
+  const { $, files, put, review, settings, stats } = await underWay('late')
+  files.delete(settings)
+  files.delete(stats)
+  // A write that checked the settings file before the end deleted it moves its file in after
+  put(stats, JSON.stringify({ reviewers: { 'rw-a': { tasks: [], rounds: 8 } } }))
+  await forgetEnded($, review)
+  expect(files.has(stats)).toBe(false)
 })
 
 test('the end deletes the store\'s keys of the ended review and keeps another review\'s', async () => {
@@ -111,15 +142,15 @@ test('the end deletes the store\'s keys of the ended review and keeps another re
   expect([...store].sort()).toEqual([...keysOf(other), 'review:session'].sort())
 })
 
-test('a hook that reads an ended review\'s rounds while the poll forgets it holds them nowhere', async () => {
-  const { $, files, review, state, rounds } = await underWay('race')
-  files.delete(state)
-  files.delete(rounds)
+test('a hook that reads an ended review\'s stats while the poll forgets it holds them nowhere', async () => {
+  const { $, files, review, settings, stats } = await underWay('race')
+  files.delete(settings)
+  files.delete(stats)
   await forgetEnded($, review)
-  // A hook that found the review still known reads its rounds and adds to them
-  ;(await roundsOf($, review)).highest = { A: 3 }
-  files.set(state, { text: '{}', mtimeMs: 100 })
-  expect(await roundsOf($, review)).toEqual({ reviewers: {}, highest: {} })
+  // A hook that found the review still known reads its stats and adds to them
+  ;(await statsOf($, review)).roundAt = 3
+  files.set(settings, { text: '{}', mtimeMs: 100 })
+  expect(await statsOf($, review)).toEqual({ reviewers: {} })
 })
 
 // Let every step that waits on nothing else run
@@ -127,29 +158,66 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 100; i += 1) await Promise.resolve()
 }
 
-test('the end deletes the rounds file after a write whose move was under way', async () => {
-  const { $, files, hold, review, state, rounds } = await underWay('held')
-  // A write passes its check of the state file, and its move waits
+test('the end deletes the stats file after a write whose move was under way', async () => {
+  const { $, files, hold, reached, review, settings, stats } = await underWay('held')
+  // A write passes its check of the settings file, and its move waits
   const release = hold()
-  ;(await roundsOf($, review)).highest = { A: 4 }
-  const writing = writeRounds($)
+  ;(await statsOf($, review)).roundAt = 4
+  const writing = writeStats($)
   await settle()
-  files.delete(state)
-  files.delete(rounds)
+  expect(reached.isAtGate).toBe(true)
+  files.delete(settings)
+  files.delete(stats)
   // The end's delete waits for that write, rather than going first and leaving its file
   const forgetting = forgetEnded($, review)
   await settle()
   release()
   await Promise.all([writing, forgetting])
-  expect(files.has(rounds)).toBe(false)
+  expect(files.has(stats)).toBe(false)
 })
 
-test('a new review with no rounds file yet holds its rounds and writes the file', async () => {
+test('a new review with no stats file yet holds its stats and writes the file', async () => {
   const { $, files, put } = fake()
   const review = '/repo/.claude/reviews/new.review'
-  const rounds = review.replace(/\.review$/, '.rounds.json')
-  put(review.replace(/\.review$/, '.state.json'), '{}')
-  ;(await roundsOf($, review)).highest = { A: 1 }
-  await writeRounds($)
-  expect(JSON.parse(files.get(rounds)?.text ?? '{}').highest).toEqual({ A: 1 })
+  const stats = review.replace(/\.review$/, '.stats.json')
+  put(review.replace(/\.review$/, '.settings.json'), '{}')
+  ;(await statsOf($, review)).roundAt = 1
+  await writeStats($)
+  expect(JSON.parse(files.get(stats)?.text ?? '{}').roundAt).toBe(1)
+})
+
+test('a call made while a new stats file reads the review file gets the same stats', async () => {
+  const { $, files, put, holdReads, reached } = fake()
+  const review = '/repo/.claude/reviews/race.review'
+  put(review.replace(/\.review$/, '.settings.json'), '{}')
+  put(review, '### A1. One\n- Round: 3\n')
+  const settle = async () => {
+    for (let i = 0; i < 100; i++) await Promise.resolve()
+  }
+  const release = holdReads()
+  const first = statsOf($, review)
+  await settle()
+  const second = statsOf($, review)
+  await settle()
+  expect(reached.reads).toBe(2)
+  release()
+  const [one, other] = await Promise.all([first, second])
+  expect(one).toBe(other)
+  one.roundAt = 9
+  await writeStats($)
+  expect(JSON.parse(files.get(review.replace(/\.review$/, '.stats.json'))?.text ?? '{}')).toMatchObject({
+    reports: 4,
+    roundAt: 9,
+  })
+})
+
+test('a later review of a file whose findings carry rounds counts on past them', async () => {
+  const { $, files, put, review, settings, stats } = await underWay('rounds')
+  // A round in a fence, as a quoted layout, counts as none
+  put(review, '### A1. One\n- Round: 0\n\n### A2. Two\n- Round: 7\n\n```\n- Round: 99\n```\n')
+  files.delete(settings)
+  files.delete(stats)
+  await forgetEnded($, review)
+  put(settings, '{}')
+  expect((await statsOf($, review)).reports).toBe(8)
 })

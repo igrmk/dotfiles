@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
 
@@ -40,6 +40,47 @@ test('outside the fullscreen renderer, every launch of the first refused one\'s 
   expect((await $.agent.spawn(launch)).deny).toMatch(FULLSCREEN_ONLY)
   expect((await $.agent.spawn({ ...launch, description: 'rw-b' })).deny).toMatch(FULLSCREEN_ONLY)
   await $.turn.start({ text: 'stay', turnId: 't2' })
+  expect((await $.agent.spawn(launch)).deny).toMatch(/first task lacks/)
+})
+
+test('outside the fullscreen renderer, a launch once the user answers a question in the refused turn is not refused for it', async (...args) => {
+  const [$, on] = args
+  // A clock, without which the subagent's question tests nothing,
+  // as the plugin's tool.call hook that notes an agent's tools then fails in noteActive for it,
+  // and the engine skips the AskUserQuestion hook
+  mock.clock(on, { now: 540 * 60000 })
+  on('agent.list', () => ({ value: [] }))
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
+  on('session.state', ($, e) => ({ status: e.status }))
+  // The user dismisses q0, a hook refuses q3, and the user answers any other
+  on('tool.call', (_, e) =>
+    e.tool_use_id === 'q0'
+      ? { result: 'dismissed', isError: true }
+      : e.tool_use_id === 'q3'
+        ? { deny: 'refused' }
+        : { result: 'answered' },
+  )
+  await $.turn.start({ text: 'add', turnId: 't1' })
+  await drawBand(args, false)
+  // A question answered before the first refusal, as one on the review's target, lifts nothing
+  await $.tool.call({ tool: 'AskUserQuestion', input: { questions: [] }, tool_use_id: 'qt' } as never)
+  expect((await $.agent.spawn(launch)).deny).toMatch(FULLSCREEN_ONLY)
+  // A wait in the turn answers nothing about the renderer, an MCP server's input request included
+  for (const waitingFor of ['permission prompt', 'sandbox request', 'dialog open', 'input needed'] as const) {
+    await $.session.state({ status: 'waiting', waitingFor })
+    await $.session.state({ status: 'busy' })
+    expect((await $.agent.spawn(launch)).deny).toMatch(FULLSCREEN_ONLY)
+  }
+  // A question the user dismisses, one a hook refuses, or a subagent's, as a fork's,
+  // answers nothing about the renderer either
+  for (const call of [{ tool_use_id: 'q0' }, { tool_use_id: 'q3' }, { tool_use_id: 'q4', agentId: 'sub1' }]) {
+    await $.tool.call({ tool: 'AskUserQuestion', input: { questions: [] }, ...call } as never)
+    expect((await $.agent.spawn(launch)).deny).toMatch(FULLSCREEN_ONLY)
+  }
+  // The user answers the question whether to switch first, and picks staying
+  await $.tool.call({ tool: 'AskUserQuestion', input: { questions: [] }, tool_use_id: 'q1' } as never)
+  expect((await $.agent.spawn(launch)).deny).toMatch(/first task lacks/)
+  await $.turn.start({ text: 'go on', turnId: 't2' })
   expect((await $.agent.spawn(launch)).deny).toMatch(/first task lacks/)
 })
 

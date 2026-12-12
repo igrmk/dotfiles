@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { countsOf, fieldsOf, lacksNotice, lacksStep, newFindingsOf } from './register'
+import { assessedIn, countsOf, fieldsOf, lacksNotice, lacksStep, newFindingsOf } from './register'
 
 // A review file's findings, as the review-file skill lays them out, under its header
 const file = (...findings: string[]) => `# Review of the work\n\n## Status\n\nNothing left.\n\n## Findings\n\n${findings.join('\n\n')}\n`
@@ -33,6 +33,7 @@ test('countsOf counts the findings by status, severity and category, each by let
     severities: { critical: { A: 1 }, minor: { A: 1, B: 1 }, major: { B: 1, XTY: 1 } },
     categories: { correctness: { A: 1 }, docs: { A: 1, B: 1 }, style: { B: 1 }, robustness: { XTY: 1 } },
     uncounted: [],
+    ratedAs: { A1: 'critical', A2: 'minor', B1: 'major', B2: 'minor', XTY1: 'major' },
   })
 })
 
@@ -43,6 +44,7 @@ test('countsOf reads the category and severity at the end of the heading of an o
     severities: { major: { A: 1 } },
     categories: { correctness: { A: 1 } },
     uncounted: [],
+    ratedAs: { A1: 'major' },
   })
 })
 
@@ -108,6 +110,7 @@ test('countsOf counts a comment for an MR by its status alone, as it has no rati
     severities: {},
     categories: {},
     uncounted: [],
+    ratedAs: {},
   })
 })
 
@@ -128,41 +131,55 @@ test('countsOf takes a heading indented in a field for no heading at all', () =>
 // A reviewer's result, opening with its result line, then its findings
 const result = (...findings: string[]) => `Result for snapshot c95922fd.\n\nThe fixes hold.\n\n${findings.join('\n\n')}\n`
 
-test('newFindingsOf counts the new findings of its own letter by severity, and raises every letter', () => {
-  const { found, highest, given } = newFindingsOf(
+test('newFindingsOf counts the new findings of its own letter by severity, and moves its last finding on', () => {
+  const { found, last, given } = newFindingsOf(
     result(
       finding('A7', 'open', 'docs', 'minor'),
       finding('A8', 'open', 'correctness', 'major'),
       finding('A9', 'open', 'docs', 'minor, judgment call'),
-      // Older than A's highest, so not new
+      // Older than A's last finding, so not new
       finding('A5', 'open', 'docs', 'critical'),
       // Another reviewer's, so not A's
       finding('B12', 'open', 'docs', 'critical'),
       // An outside finding, of no reviewer's letter
       finding('XTY3', 'open', 'docs', 'critical'),
     ),
-    { A: 6, B: 10 },
+    6,
     'A',
   )
   expect(found).toEqual({ minor: 2, major: 1 })
-  expect(highest).toEqual({ A: 9, B: 12 })
+  expect(last).toBe(9)
   expect(given).toBe(6)
 })
 
-test('newFindingsOf counts a new finding with no severity of the list as unrated', () => {
-  const { found } = newFindingsOf(result(finding('A7', 'open', 'docs', 'severe'), '### A8. No fields'), {}, 'A')
-  expect(found).toEqual({ unrated: 2 })
+test('newFindingsOf counts a new finding with no severity of the list as unrated, and gives its ID', () => {
+  const body = result(finding('A7', 'open', 'docs', 'severe'), '### A8. No fields', finding('A9', 'open', 'docs', 'minor'))
+  const { found, unrated } = newFindingsOf(body, undefined, 'A')
+  expect(found).toEqual({ unrated: 2, minor: 1 })
+  expect(unrated).toEqual(['A7', 'A8'])
+})
+
+test('assessedIn counts the unrated findings under the severities the review file gives them', () => {
+  const counts = { minor: 1, unrated: 2 }
+  expect(assessedIn(counts, ['A7', 'A8'], { A7: 'major', A8: 'minor' })).toEqual({ minor: 2, major: 1 })
+})
+
+test('assessedIn keeps the counts while the review file gives an unrated finding no severity', () => {
+  const counts = { minor: 1, unrated: 2 }
+  expect(assessedIn(counts, ['A7', 'A8'], { A7: 'major' })).toEqual(counts)
+  // Counts kept from before the IDs were kept name none
+  expect(assessedIn(counts, undefined, { A7: 'major', A8: 'minor' })).toEqual(counts)
 })
 
 test('newFindingsOf counts a finding once however often the result heads it', () => {
   const twice = result(finding('A7', 'open', 'docs', 'minor'), finding('A7', 'open', 'docs', 'minor'))
-  expect(newFindingsOf(twice, { A: 6 }, 'A').found).toEqual({ minor: 1 })
+  expect(newFindingsOf(twice, 6, 'A').found).toEqual({ minor: 1 })
 })
 
 test('newFindingsOf reads a heading of two hashes or a colon, and none in a code fence', () => {
   const { found } = newFindingsOf(
     result('## A7: Two hashes (docs, minor)', '### A8. A period (style, major)', '```\n### A9. Quoted (docs, critical)\n```'),
-    {},
+    undefined,
     'A',
   )
   expect(found).toEqual({ minor: 1, major: 1 })
@@ -171,20 +188,20 @@ test('newFindingsOf reads a heading of two hashes or a colon, and none in a code
 test('newFindingsOf reads a severity with a mark after it at a heading\'s end', () => {
   const { found } = newFindingsOf(
     result('## A7. A rewording (style, minor, judgment call)', '## A8. A race (correctness, major, plausible)'),
-    {},
+    undefined,
     'A',
   )
   expect(found).toEqual({ minor: 1, major: 1 })
 })
 
 test('newFindingsOf counts nothing as new for a session with no letter', () => {
-  const { found, highest } = newFindingsOf(result(finding('A7', 'open', 'docs', 'minor')), {}, undefined)
+  const { found, last } = newFindingsOf(result(finding('A7', 'open', 'docs', 'minor')), undefined, undefined)
   expect(found).toEqual({})
-  expect(highest).toEqual({ A: 7 })
+  expect(last).toBeUndefined()
 })
 
-test('newFindingsOf counts a finding numbered as its letter\'s highest as no new one', () => {
-  expect(newFindingsOf(result(finding('A6', 'open', 'docs', 'minor')), { A: 6 }, 'A').found).toEqual({})
+test('newFindingsOf counts a finding numbered as its last finding as no new one', () => {
+  expect(newFindingsOf(result(finding('A6', 'open', 'docs', 'minor')), 6, 'A').found).toEqual({})
 })
 
 test('lacksNotice names what the review file leaves out and asks for the fix', () => {

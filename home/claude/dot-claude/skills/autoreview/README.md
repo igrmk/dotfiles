@@ -37,5 +37,6 @@ What it costs:
 - Claude Code refuses to switch renderers with `/tui` while a reviewer runs,
   and the Cockpit works only in its fullscreen renderer,
   so in another renderer, the plugin refuses the first reviewers' launches until the next turn,
+  or until the user answers a question of the AskUserQuestion tool in that turn,
   for the user to switch first, as later the user can switch only while no reviewer runs,
-  as after a round that leaves nothing or once a pause has had every reviewer drop its task.
+  as after a round that leaves nothing or once every reviewer has paused its task.

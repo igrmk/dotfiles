@@ -13,24 +13,24 @@ export type Reviewer = {
   // and idle otherwise, as between its turns,
   // and once it ended or the list dropped it, as a message goes on with it then
   status: 'busy' | 'failed' | 'idle'
-  // The task whose result it has not handed back yet, unless withdrawn,
+  // The task under way, whose result it has not handed back yet, unless paused,
   // while it is busy on it, or idle with it out, as when its turn ended with no result:
   // a first review, or a check of what was updated since, fixes and other changes alike.
   // A row neither busy nor idle leaves it out.
   task?: 'reviewing' | 'verifying'
   // When it started on that task, or busy with no task out,
   // when the message that started its talk went to it, else when it started finishing:
-  // when its last task ended, by its result or its withdrawal, in milliseconds since the epoch
+  // when its last task ended, by its result or its pause, in milliseconds since the epoch
   since?: number
-  // While on that task, when its round began, before any withdrawal that cut it short,
-  // and when its round's clock would have started had no withdrawal stopped it,
+  // While on that task, when its round began, before any pause that cut it short,
+  // and when its round's clock would have started had no pause stopped it,
   // from which the pane works out how long the round has run, in milliseconds since the epoch
   roundAt?: number
   roundSince?: number
   // While busy with no task out, whether a message went to it
-  // since its last result or withdrawal, so that it talks rather than finishes its last task
+  // since its last result or pause, so that it talks rather than finishes its last task
   isTalking?: boolean
-  // When it started, as its entry in the state file gives it, else when it got its first task,
+  // When it started, as its entry in the settings file gives it, else when it got its first task,
   // in milliseconds since the epoch
   startedAt?: number
   // The model it last ran with, else the one it was started with, such as `Opus 5.5`,
@@ -38,29 +38,34 @@ export type Reviewer = {
   model?: string
   effort?: string
   // How many tasks it was given, first reviews and checks alike,
-  // less those withdrawn, but for one whose late result came back before the task sent next,
-  // and one withdrawn that no task went on with yet, which counts as the one under way
+  // with a paused task and the task sent next, which goes on with it, as one
   rounds: number
-  // How many new findings its last result gave of each severity, as `{ critical: 1, minor: 3 }`,
-  // those that carry its letter numbered past the highest its earlier results gave that letter,
+  // How many new findings the results of its last round gave of each severity,
+  // as `{ critical: 1, minor: 3 }`,
+  // those that carry its letter numbered past its last finding,
   // and as `unrated` those with no severity of the list,
   // in their `- Severity:` fields or at their headings' end,
-  // for which the rounds table shows no counts
+  // which the rounds table counts under the severities the review file gives them,
+  // and shows no counts while the review file gives any of them no severity
   lastSeverities?: Record<string, number>
-  // When its last round finished, by its result, in milliseconds since the epoch
-  lastRoundAt?: number
-  // Whether it ended rounds before its adoption, as its state file's `before` gives them
-  hasRoundsBefore?: boolean
-  // How long its round under way ran so far, a withdrawn one no task went on with yet included,
+  // When its last result that counted in a round came, in milliseconds since the epoch
+  lastResultAt?: number
+  // How long its round under way ran so far, else the paused one's while no task is out,
   // else its last round, and how long the round before that one took, in milliseconds,
-  // each from when its clock started to its result, with what it ran before a withdrawal
+  // each from when its clock started to its result,
+  // with what the paused tasks in it ran, each before its pause and on to its late result
   roundMs?: number
   prevRoundMs?: number
   // How long all its rounds took, in milliseconds, each from when its clock started to its result,
-  // the round under way so far included, and a round a withdrawal cut short
+  // the round under way so far included, and what its paused tasks ran
   totalMs?: number
   // The tokens it and its subagents used while the review was known,
-  // and in its round under way, else in its last one, from when its clock started to its result,
+  // and in its round under way, else the paused one's while no task is out, else its last one,
+  // from when its clock started to its result,
+  // or, once the round goes on with paused tasks,
+  // from when the reviewer was last freed of the task under way,
+  // unless it was idle since a result that left it no task out,
+  // with what the paused tasks in it spent, each before its pause and on to its late result,
   // with their cost, as for Tokens
   tokens?: Tokens
   roundTokens?: Tokens
@@ -68,8 +73,8 @@ export type Reviewer = {
   subagents?: number
   // How full its context window is, as its last response reported it
   context?: Context
-  // When a pause of the review took its task, in milliseconds since the epoch,
-  // while the review stays paused and it is idle with no task out
+  // When a pause of the review took its last task out, in milliseconds since the epoch,
+  // while the review stays paused and it is idle, holding only paused tasks
   pausedAt?: number
 }
 
@@ -106,15 +111,18 @@ export type Developer = {
   // Its rounds: the reports it sent, one per round, as a /check-fixes task at a new snapshot,
   // or again at the round's snapshot to a reviewer that answered a task of the round,
   // less those withdrawn, but for one whose late check came back before the next round began,
-  // and one withdrawn that no round went on with yet, which counts as the one under way;
+  // and one withdrawn that no round went on with yet, which counts as the one under way,
+  // counted on in a later review of a file from one past the highest `- Round:` the file holds;
   // what it does in the round under way and since when,
-  // as fixing during its turns once a result of the round found something,
+  // as fixing during its turns, but for its waits on the user within them,
+  // once a result of the round found something other than a question for the user,
   // until the next round starts, a reviewer is launched on a full review with no task out,
   // or the review pauses, or listening otherwise, as the row shows it neither idle nor paused;
-  // while the round's fixing goes on, how long its turns that ended since that result took,
-  // and during a turn, when that turn's fixing started, from which the pane adds the time since;
+  // while the round's fixing goes on, how long its fixing that ended since that result took,
+  // and while it fixes, when that fixing started, from which the pane adds the time since;
   // and how long its last fixing took, and the one before it,
-  // each the time of its turns from a round's first result that found something
+  // each the time of its turns but for its waits on the user within them,
+  // from a round's first result that found something other than a question for the user
   // to the next round's start, a launch on a full review with no task out, or a pause
   rounds?: number
   state?: 'fixing' | 'listening'
@@ -134,7 +142,7 @@ export type Usage = {
 }
 
 // A repository of the review, with its snapshot, as the last task the fixing session sent names it,
-// in its checkout: the one the state file's nothingNewAt names, as after a merge,
+// in its checkout: the one the settings file's nothingNewAt names, as after a merge,
 // else the worktree the task names with its snapshot
 export type Snapshot = {
   // The repository, by the name of its main worktree's folder,
@@ -146,7 +154,7 @@ export type Snapshot = {
   // Its snapshot in that task
   commit: string
   // Whether a snapshot taken now in its checkout would hold a tree other than that commit's,
-  // and other than that of the state file's snapshot of a change with nothing new to review,
+  // and other than that of the settings file's snapshot of a change with nothing new to review,
   // when the file gives one;
   // absent when it is not known, as while the pane first works it out, which isChecking says,
   // when git fails at it, or when no checkout is named, by nothingNewAt or the task
@@ -193,19 +201,19 @@ export type Board = {
   // by the sentence the review-human skill puts in its header,
   // for which the findings table shows the posted column, as it does once a finding is Posted
   isHumanReview?: boolean
-  // Whether the state file says the review is paused
+  // Whether the settings file says the review is paused
   isPaused?: boolean
   // The window whose start lifts the review's pause at its limit, as `five_hour`,
-  // while the state file says the review is paused so
+  // while the settings file says the review is paused so
   pausedWindow?: string
   // The shares of the plan's weekly and 5-hour usage at which the review pauses, in percent,
-  // as the state file gives them
+  // as the settings file gives them
   weekLimit?: number
   fiveHourLimit?: number
-  // Whether the review's pause at each window's limit lifts by itself, as the state file says
+  // Whether the review's pause at each window's limit lifts by itself, as the settings file says
   autoresume?: { week: boolean; fiveHour: boolean }
   // A failure that keeps the rows from being current,
-  // such as a poll that failed or a state file that does not parse,
+  // such as a poll that failed or a settings file that does not parse,
   // and when it began, in milliseconds since the epoch
   error?: { text: string; since: number }
 }
@@ -221,30 +229,37 @@ declare module 'claude-code' {
       // Whether the user closed the findings pane by hand,
       // so that it stays closed until `/autoreview-findings`
       findingsClosed: Shaped<boolean>
-      // The path of this session's review file, whose state file lists this session's ID
-      // and reviewers,
-      // as a write, a message, a launch or a command of its own named it or its state file,
+      // The panes by their IDs in the order this plugin found them placed,
+      // which the tabs follow
+      placedOrder: Shaped<string[]>
+      // The path of this session's review file,
+      // whose settings file gives this session's ID as `devSession` and holds a reviewer,
+      // as a write, a message, a launch or a command of its own named it or its settings file,
       // as the store recalled it after a restart, or as found in the repository's review folder;
-      // empty until then, and again once the state file lacks this session or every reviewer,
-      // or the review file or the state file is gone
+      // empty until then, and again once the settings file gives another session's ID
+      // or holds no reviewer,
+      // or the review file or the settings file is gone
       review: Shaped<string>
       // Whether the Cockpit shows tokens as input and output,
       // with each agent's estimated cost beside them, or the estimated costs in their place
       unit: Shaped<'tokens' | 'dollars'>
       // The main loop's turn in which the plugin refused this session's first launch of a reviewer
       // outside Claude Code's fullscreen renderer, by its ID, '' for one before any turn,
-      // as it refuses every other launch of that turn too; null until then
+      // as it refuses every other launch of that turn too,
+      // until the user answers a question of the AskUserQuestion tool in it,
+      // per its tool.call hook, which then adds ` answered` after the ID; null until then
       rendererRefusedIn: Shaped<string | null>
       // For each reviewer told of as quiet, by name: when its tree last did anything then,
       // which marks its quiet stretch, and how long quiet it is to be before the next notice
       quietTold: Shaped<Record<string, { activeAt: number; due: number }>>
       // When this session first nudged each reviewer, by name,
-      // in milliseconds since the epoch, with a message that opens "Go on.",
-      // until its turn ends with a report, or a task or a withdrawal goes to it,
+      // in milliseconds since the epoch,
+      // with a message that opens "Go on." or "Stop your background runs.",
+      // until its turn ends with a report, or a task, a pause or a drop goes to it,
       // so that its row shows it nudging since then,
       // while it is busy, or idle with its task out, and the review runs
       nudged: Shaped<Record<string, number>>
-      // When the turn of this session's that this process last noted in the rounds started,
+      // When the turn of this session's that this process last noted in the stats started,
       // in milliseconds since the epoch, or 0 before one,
       // so that a turn whose process ended before the turn did counts no fixing
       notedTurn: Shaped<number>

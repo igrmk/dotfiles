@@ -44,7 +44,9 @@ check that first and most closely, and still check the rest.
 ## Check each finding
 
 Of a review file, read only the findings the request names
-and those its "Status" section lists as Open, Question, Disputed or Posted,
+and those whose `- Status:` field is open, question, disputed or posted,
+which `grep -n -i -E '^- Status: (open|question|disputed|posted)[[:space:]]*$'` finds,
+in any case, as a file in an older layout capitalizes its statuses,
 as a long review holds more findings than a context does.
 For every finding that is not Declined or Accepted,
 that the request names, that is still Open, Question, Disputed or Posted,

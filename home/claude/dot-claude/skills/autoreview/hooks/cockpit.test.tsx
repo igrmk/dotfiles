@@ -12,7 +12,7 @@ const tokens = { input: 1000, output: 200, cost: 1.5 }
 const reviewer = (label: string, status: string) => ({
   label, name: `rw-${label.toLowerCase()}`, status, task: 'verifying', since: now - 6e4,
   roundAt: now - 6e4, roundSince: now - 6e4, startedAt: now - 9e7, model: 'Opus 5.5', effort: 'max',
-  rounds: 37, lastRoundAt: now - 1e6, roundMs: 1e5, prevRoundMs: 2e5, totalMs: 9e6,
+  rounds: 37, lastResultAt: now - 1e6, roundMs: 1e5, prevRoundMs: 2e5, totalMs: 9e6,
   lastSeverities: { critical: 1, minor: 12 },
   tokens, roundTokens: tokens, subagents: 1, context: { percent: 34 },
 })
@@ -80,7 +80,7 @@ async function drawn(
   on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
   on('state.get', (_, e) => {
     const key = JSON.stringify(e)
-    if (key.includes('"board"')) return { value: { value: { shape: 'board-58', value: board }, version: 1 } }
+    if (key.includes('"board"')) return { value: { value: { shape: 'board-60', value: board }, version: 1 } }
     if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: usageNow }, version: 1 } }
     if (key.includes('"unit"')) return { value: { value: { shape: 'unit-1', value: unit }, version: 1 } }
     return { value: { value: undefined, version: 0 } }
@@ -170,8 +170,8 @@ test('the rounds table shows no counts for a round with an unrated finding', asy
 })
 
 // The rounds table totals the reviewers' round tokens, or their costs,
-// and their last results' new findings,
-// the findings left blank while one of those is unrated, as each row's are
+// and their last results' new findings, summed over the rows that show counts,
+// and left blank while none does
 const roundsTotal = (lines: string[]) =>
   lines.slice(lines.findIndex(line => line.startsWith('ROUND'))).find(line => line.startsWith('total'))
 
@@ -220,8 +220,7 @@ test('the findings pane names uncounted findings and draws the error', async (..
 
 // Both tables keep every column, with 0 where it has no findings, and fill 82 columns,
 // as the rounds table does, with the spare columns in the label's,
-// so that no gap between the columns' names passes two spaces,
-// but for the posted column, which shows once a finding is Posted or for a review of an MR
+// and the posted column shows once a finding is Posted or for a review of an MR
 const POSTED = 'FINDINGS ┊ open  quest  disput  fixed accept declin posted ┊ crit  maj  min ┊  all'
 const UNPOSTED = 'FINDINGS    ┊ open  quest  disput  fixed  accept  declin ┊ crit   maj   min ┊  all'
 for (const [name, board, heading] of [
@@ -272,19 +271,15 @@ for (const [state, developer] of [
   })
 }
 
-// A new reviewer, one whose only round was withdrawn, and one adopted with rounds ended before
-for (const [state, rounds, isAdopted] of [
-  ['ready', 0, false],
-  ['ready', 1, false],
-  ['finished', 3, true],
+// A new reviewer, and one with rounds whose last result's time is not known,
+// as one adopted with rounds ended before
+for (const [state, rounds] of [
+  ['ready', 0],
+  ['finished', 3],
 ] as const) {
-  test(`a reviewer with no task out and no round ended here shows as ${state} after ${rounds} rounds`, async (...args) => {
-    const { task: _task, lastRoundAt: _at, roundAt: _roundAt, roundSince: _since, ...rest } = BOARD.reviewers[1]!
-    const reviewers = [
-      BOARD.reviewers[0],
-      { ...rest, status: 'idle', rounds, ...(isAdopted && { hasRoundsBefore: true }) },
-      BOARD.reviewers[2],
-    ]
+  test(`a reviewer with no task out and no last result's time shows as ${state} after ${rounds} rounds`, async (...args) => {
+    const { task: _task, lastResultAt: _at, roundAt: _roundAt, roundSince: _since, ...rest } = BOARD.reviewers[1]!
+    const reviewers = [BOARD.reviewers[0], { ...rest, status: 'idle', rounds }, BOARD.reviewers[2]]
     const lines = await drawn(args, { ...BOARD, reviewers }, COCKPIT, 82)
     const row = lines.slice(lines.findIndex(line => line.startsWith('ROUND'))).find(line => line.startsWith('B '))
     expect(row).toMatch(new RegExp(`^B +${rounds} +${state} `))
@@ -376,6 +371,7 @@ const SINGLE = {
 test('with one reviewer, the Cockpit totals the agents but not the rounds', async (...args) => {
   // The agents table sums DEV's row and A's, and the rounds table A's alone
   const lines = await drawn(args, SINGLE, COCKPIT, 82)
+  expect(lines.some(line => line.startsWith('ROUND'))).toBe(true)
   expect(lines.filter(line => line.startsWith('total'))).toHaveLength(1)
   expect(roundsTotal(lines)).toBeUndefined()
 })

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { checkLimits } from './register'
+import { checkLimits, forgetEnded } from './register'
 import type { LimitFile, LimitIo } from './register'
 
 // The usage limits' notices against a store and a prompt of the test's own,
@@ -116,12 +116,23 @@ test('a 5-hour pause that took the weekly pause\'s place tells the weekly pause 
 })
 
 test('a window that reaches its limit during the other window\'s pause tells its notice all the same', async () => {
-  // The session then writes "Paused." for it, per the skill's "Usage limits" section
+  // The session then sets `paused` to that window's, or to `"user"` with `pausedBy`,
+  // per the skill's "Usage limits" section
   const { sent, check } = fake()
   await check({ fiveHourLimit: 90 }, [week(50), fiveHour(95)])
   const paused = { weekLimit: 80, fiveHourLimit: 90, isPaused: true, pausedWindow: 'five_hour' }
   await check(paused, [week(85), fiveHour(96)], now + 1000)
   expect(sent).toEqual([pause('5-hour', 95, 90), pause('weekly', 85, 80)])
+})
+
+test('a window reached while the other\'s notice has entered, before its pause is written, takes its place', async () => {
+  // The session has the 5-hour notice but has not yet written its pause
+  // when the week reaches its limit
+  const { store, check } = fake()
+  const limits = { weekLimit: 80, fiveHourLimit: 90 }
+  await check(limits, [week(50), fiveHour(95)])
+  await check(limits, [week(85), fiveHour(96)], now + 1000)
+  expect(store.get(`seven_dayTookFrom:${path}`)).toBe(`five_hour:80:${Math.round((now + 72 * HOUR) / HOUR)}`)
 })
 
 test('a poll that finds the review paused ends the link of the notice that paused it', async () => {
@@ -147,4 +158,20 @@ test('a limit kept during the user\'s pause, which the user resumed past, stays 
   await check(paused, [week(85), fiveHour(96)], now + 3000)
   await check(paused, [week(85), fiveHour(2, now + 6 * HOUR)], now + 2 * HOUR)
   expect(sent).toEqual([pause('5-hour', 95, 90), ANEW])
+})
+
+test('a notice that enters after the review ended stores none of its keys', async () => {
+  const { io, store, check } = fake()
+  let enter: (() => void) | undefined
+  io.submit = () => new Promise(resolve => (enter = () => resolve(true)))
+  const checked = check({ weekLimit: 80 }, [week(81)])
+  while (enter === undefined) await Promise.resolve()
+  const engine = {
+    store: { delete: async () => ({ isDeleted: true, version: 0 }) },
+    process: { run: async () => ({ exitCode: 0 }) },
+  } as unknown as Parameters<typeof forgetEnded>[0]
+  await forgetEnded(engine, path)
+  enter()
+  await checked
+  expect([...store.keys()].filter(key => key.includes('LimitTold'))).toEqual([])
 })

@@ -1,32 +1,29 @@
 import { expect, test } from 'claude-code/testing'
 import {
-  beforeIn,
   devRoundCount,
   devStateOf,
   forgetStaleTurnIn,
   noteResultIn,
   noteSentIn,
-  reviewerRoundCount,
   turnEndIn,
   turnLateIn,
   turnNoteOf,
   turnStartIn,
-  withBefore,
 } from './register'
-import type { Rounds } from './register'
+import type { Stats } from './register'
 
 // A reviewer's rounds as the tasks, withdrawals and results the fixing session passes note them
 const A = 'aaaaaaa1'
 const B = 'bbbbbbb2'
-const empty = (): Rounds => ({ reviewers: {}, highest: {} })
+const empty = (): Stats => ({ reviewers: {} })
 const task = (commit: string, skill = 'check-fixes') => `Snapshot ${commit}: run /${skill} on this report.\n/repo: ${commit}`
-const withdrawal = (commit: string) => `Withdraw snapshot ${commit}.\n\nDrop the task.`
+const withdrawal = (commit: string, verb = 'Drop') => `${verb} the task at snapshot ${commit}.\n\nStop working on it.`
 const finding = (id: string, severity: string) =>
   `### ${id}. A summary\n- Status: open\n- Category: docs\n- Severity: ${severity}\n- Path: home/a.ts:1`
 const result = (commit: string, ...findings: string[]) =>
   `Result for snapshot ${commit}.\n\n${findings.length === 0 ? 'Nothing left.' : findings.join('\n\n')}`
-const sent = (all: Rounds, text: string, at: number) => noteSentIn(all, 'rw-a', undefined, text, at, false, undefined)
-const answered = (all: Rounds, text: string, at: number, isPaused = false) =>
+const sent = (all: Stats, text: string, at: number) => noteSentIn(all, 'rw-a', undefined, text, at, false, undefined)
+const answered = (all: Stats, text: string, at: number, isPaused = false) =>
   noteResultIn(all, 'rw-a', undefined, text, at, isPaused)
 
 test('a task starts a round, and its result ends it with its time and its new findings', () => {
@@ -34,17 +31,27 @@ test('a task starts a round, and its result ends it with its time and its new fi
   sent(all, task(A, 'code-review'), 1000)
   answered(all, result(A, finding('A1', 'major'), finding('A2', 'minor')), 61000)
   expect(all.reviewers['rw-a']).toMatchObject({
-    pending: [],
+    tasks: [],
     rounds: 1,
     lastRoundMs: 60000,
     lastSeverities: { major: 1, minor: 1 },
     lastLeft: 2,
     lastSnapshots: [A],
-    freedAt: 61000,
+    lastResultAt: 61000,
   })
-  expect(all.highest).toEqual({ A: 2 })
+  expect(all.reviewers['rw-a']?.lastFinding).toBe(2)
   // The result found something, so its fixing starts
   expect(all.firstResultAt).toBe(61000)
+})
+
+test('a result keeps the IDs of its unrated findings until a result with none', () => {
+  const all = empty()
+  sent(all, task(A, 'code-review'), 1000)
+  answered(all, result(A, finding('A1', 'major'), finding('A2', 'severe')), 61000)
+  expect(all.reviewers['rw-a']).toMatchObject({ lastSeverities: { major: 1, unrated: 1 }, lastUnrated: ['A2'] })
+  sent(all, task(B), 62000)
+  answered(all, result(B, finding('A3', 'minor')), 63000)
+  expect(all.reviewers['rw-a']?.lastUnrated).toBeUndefined()
 })
 
 test('a result that finds nothing, or comes while the review is paused, starts no fixing', () => {
@@ -57,6 +64,16 @@ test('a result that finds nothing, or comes while the review is paused, starts n
     answered(all, text, 61000, isPaused)
     expect(all.firstResultAt).toBeUndefined()
   }
+})
+
+test('a result that gives only questions for the user starts no fixing', () => {
+  const all = empty()
+  sent(all, task(A), 1000)
+  noteResultIn(all, 'rw-a', undefined, result(A, finding('B240', 'minor')), 61000, false, new Set(['B240']))
+  expect(all.firstResultAt).toBeUndefined()
+  sent(all, task(B), 61500)
+  noteResultIn(all, 'rw-a', undefined, result(B, finding('B240', 'minor'), finding('B241', 'minor')), 62000, false, new Set(['B240']))
+  expect(all.firstResultAt).toBe(62000)
 })
 
 test('the fixing counts only this session\'s turns since the round\'s first finding', () => {
@@ -92,16 +109,21 @@ test('a turn queued after another counts the other\'s fixing up to its own start
   expect(all.fixedMs).toBe(50000)
 })
 
-test('the task sent after a withdrawal goes on with the withdrawn task\'s round', () => {
+test('the task sent after a pause goes on with the paused task\'s round', () => {
   const all = empty()
   sent(all, task(A), 1000)
-  sent(all, withdrawal(A), 31000)
-  expect(all.reviewers['rw-a']).toMatchObject({ pending: [], rounds: 0, withdrawnAt: 31000 })
+  sent(all, withdrawal(A, 'Pause'), 31000)
+  expect(all.reviewers['rw-a']).toMatchObject({ rounds: 1, lastPauseAt: 31000 })
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([{ snapshots: [A], pausedAt: 31000, msBeforePause: 30000, roundAt: 1000 }])
+  expect(all.reviewers['rw-a']?.tasks[0]?.start).toBeUndefined()
   sent(all, task(B), 100000)
-  expect(all.reviewers['rw-a']?.pending[0]).toMatchObject({ snapshots: [B], carriedMs: 30000, roundAt: 1000 })
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([
+    { snapshots: [B], at: 100000, taken: [{ snapshots: [A], msBeforePause: 30000, roundAt: 1000 }] },
+  ])
+  expect(all.reviewers['rw-a']?.tasks[0]?.pausedAt).toBeUndefined()
   answered(all, result(B), 160000)
-  // 30 s before the withdrawal, and 60 s from the task sent again to its result
-  expect(all.reviewers['rw-a']).toMatchObject({ rounds: 1, lastRoundMs: 90000, lastSnapshots: [B] })
+  // 30 s before the pause, and 60 s from the task sent again to its result
+  expect(all.reviewers['rw-a']).toMatchObject({ tasks: [], rounds: 1, lastRoundMs: 90000, lastSnapshots: [B] })
 })
 
 test('a late result of a withdrawn report ends its round and gives the report back', () => {
@@ -112,8 +134,7 @@ test('a late result of a withdrawn report ends its round and gives the report ba
   expect([all.reports, all.withdrawnReport, all.roundSnapshots]).toEqual([0, [A], undefined])
   // The reviewer finished the task before the withdrawal reached it
   answered(all, result(A), 41000)
-  expect(all.reviewers['rw-a']).toMatchObject({ rounds: 1, lastRoundMs: 40000, lastSnapshots: [A] })
-  expect(all.reviewers['rw-a']?.carried).toBeUndefined()
+  expect(all.reviewers['rw-a']).toMatchObject({ tasks: [], rounds: 1, lastRoundMs: 40000, lastSnapshots: [A] })
   expect([all.reports, all.roundIsReport, all.roundSnapshots]).toEqual([1, true, [A]])
 })
 
@@ -122,7 +143,7 @@ test('a result ends the oldest task it names, with the tasks out before it', () 
   sent(all, task(A), 1000)
   sent(all, task(B), 2000)
   answered(all, result(B), 61000)
-  expect(all.reviewers['rw-a']).toMatchObject({ pending: [], rounds: 2, lastSnapshots: [B] })
+  expect(all.reviewers['rw-a']).toMatchObject({ tasks: [], rounds: 2, lastSnapshots: [B] })
 })
 
 test('a late first review at a withdrawn report\'s snapshot gives the report back no more than a check does', () => {
@@ -139,16 +160,104 @@ test('a late first review at a withdrawn report\'s snapshot gives the report bac
   expect(all.reports).toBe(1)
 })
 
-test('a withdrawn round and report that nothing went on with yet count as the ones under way', () => {
+test('a paused round and a withdrawn report that nothing went on with yet count as the ones under way', () => {
   const all = empty()
   expect(devRoundCount(all)).toBeUndefined()
   sent(all, task(A), 1000)
   sent(all, withdrawal(A), 31000)
-  expect([all.reviewers['rw-a']?.rounds, reviewerRoundCount(all.reviewers['rw-a'])]).toEqual([0, 1])
-  expect([all.reports, devRoundCount(all)]).toEqual([0, 1])
+  expect([all.reviewers['rw-a']?.rounds, all.reports, devRoundCount(all)]).toEqual([1, 0, 1])
   // The task sent again goes on with them, and counts once
   sent(all, task(A), 40000)
-  expect([reviewerRoundCount(all.reviewers['rw-a']), devRoundCount(all)]).toEqual([1, 1])
+  expect([all.reviewers['rw-a']?.rounds, devRoundCount(all)]).toEqual([1, 1])
+})
+
+test('a pause of the task under way starts the next task out, whose result ends its round alone', () => {
+  const all = empty()
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(B), 2000)
+  sent(all, withdrawal(A, 'Pause'), 31000)
+  const one = all.reviewers['rw-a']
+  expect(one?.tasks).toMatchObject([
+    { snapshots: [A], pausedAt: 31000, msBeforePause: 30000, roundAt: 1000 },
+    { snapshots: [B], start: { input: 0, output: 0, cost: 0 } },
+  ])
+  expect([one?.rounds, one?.lastPauseAt]).toEqual([2, 31000])
+  // B ran from the pause, and A stays paused
+  answered(all, result(B), 61000)
+  expect(one).toMatchObject({ rounds: 2, lastRoundMs: 30000, lastSnapshots: [B] })
+  expect(one?.tasks).toMatchObject([{ snapshots: [A], pausedAt: 31000 }])
+})
+
+test('a pause of a task behind the one under way leaves that one running', () => {
+  const all = empty()
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(B), 2000)
+  sent(all, withdrawal(B, 'Pause'), 31000)
+  const one = all.reviewers['rw-a']
+  expect(one?.tasks).toMatchObject([{ snapshots: [A] }, { snapshots: [B], pausedAt: 31000 }])
+  expect([one?.tasks[1]?.msBeforePause, one?.lastPauseAt]).toEqual([undefined, undefined])
+  answered(all, result(A), 61000)
+  expect(one).toMatchObject({ rounds: 2, lastRoundMs: 60000, lastSnapshots: [A] })
+  // The task sent next goes on with the paused one, as a round it counts already
+  sent(all, task(B), 70000)
+  expect(one?.tasks).toMatchObject([{ snapshots: [B], at: 70000, start: { input: 0, output: 0, cost: 0 } }])
+  expect([one?.tasks[0]?.pausedAt, one?.rounds]).toEqual([undefined, 2])
+})
+
+test("a pause that names a task's snapshots in several repositories pauses that task", () => {
+  const all = empty()
+  sent(all, `Snapshots ${A}, ${B}: run /code-review on this report.\n/repo: ${A}\n/other: ${B}`, 1000)
+  sent(all, `Pause the task at snapshots ${A}, ${B}.\n\nStop working on it.`, 31000)
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([{ snapshots: [A, B], pausedAt: 31000, msBeforePause: 30000 }])
+})
+
+test('a task sent while two are paused goes on with both, each keeping its own record, as the newest task sent', () => {
+  const all = empty()
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(B), 2000)
+  sent(all, withdrawal(A, 'Pause'), 31000)
+  sent(all, withdrawal(B, 'Pause'), 31000)
+  const one = all.reviewers['rw-a']
+  expect(one?.tasks.map(task => task.pausedAt)).toEqual([31000, 31000])
+  const C = 'ccccccc3'
+  sent(all, task(C), 40000)
+  expect(one?.tasks).toMatchObject([
+    {
+      snapshots: [C],
+      at: 40000,
+      taken: [
+        { snapshots: [A], at: 1000, roundAt: 1000, msBeforePause: 30000 },
+        { snapshots: [B], at: 2000, roundAt: 31000, msBeforePause: 0 },
+      ],
+    },
+  ])
+  expect([one?.tasks.length, one?.tasks[0]?.pausedAt, one?.tasks[0]?.msBeforePause]).toEqual([1, undefined, undefined])
+  expect(one?.rounds).toBe(2)
+})
+
+test("a paused round's tokens count from its start on, and its late result starts the next task out", () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 10, cost: 1, parent: '' } } }
+  const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at, false, undefined)
+  // Sent again after its pause, it goes on with what A spent before the pause and from the pause on
+  sentBy(task(A, 'code-review'), 1000)
+  spend(120)
+  sentBy(withdrawal(A, 'Pause'), 31000)
+  spend(150)
+  sentBy(task(B), 40000)
+  expect(all.reviewers['rw-a']?.tasks[0]).toMatchObject({
+    start: { input: 120, output: 10, cost: 1 },
+    taken: [{ snapshots: [A], spentBeforePause: { input: 20, output: 0, cost: 0 } }],
+  })
+  // Paused again with a task behind it, which starts then,
+  // and its late result starts that task anew
+  sentBy(task(A), 41000)
+  sentBy(withdrawal(B, 'Pause'), 50000)
+  expect(all.reviewers['rw-a']?.tasks[1]?.start).toEqual({ input: 150, output: 10, cost: 1 })
+  spend(170)
+  noteResultIn(all, 'rw-a', 'a1', result(B), 55000, false)
+  expect(all.reviewers['rw-a']?.lastRoundTotal).toEqual({ input: 70, output: 0, cost: 0 })
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([{ snapshots: [A], start: { input: 170, output: 10, cost: 1 } }])
 })
 
 test('a fixing that ends keeps the one before it as the previous', () => {
@@ -166,7 +275,7 @@ test('a fixing that ends keeps the one before it as the previous', () => {
 })
 
 // What DEV's row says, at no task out and no result yet unless given
-const devState = (all: Rounds, facts: Partial<Parameters<typeof devStateOf>[1]> = {}) =>
+const devState = (all: Stats, facts: Partial<Parameters<typeof devStateOf>[1]> = {}) =>
   devStateOf(all, { isTaskOut: false, sentAt: 0, oldestOutAt: Infinity, listenedAt: 0, ...facts })
 
 test('DEV fixes during its turns once the round found something, and listens between them', () => {
@@ -289,27 +398,6 @@ test('a turn that ends as it starts counts nothing and leaves no start', () => {
   expect([all.fixedMs, all.turnAt]).toEqual([0, undefined])
 })
 
-test('an adopted reviewer\'s row shows its rounds from before until it has its own', () => {
-  const before = {
-    rounds: 5, ms: 6881395, input: 100, output: 20, cost: 1.5,
-    lastMs: 59376, lastAt: 1000000, prevMs: 53366, lastSeverities: {},
-  }
-  const none = { input: 0, output: 0, cost: 0 }
-  type Facts = Parameters<typeof withBefore>[0]
-  // Before a round of its own: its last round's time, when it ended, and the one before it
-  expect(withBefore({ rounds: 0, totals: none }, before)).toEqual({
-    rounds: 5, hasRoundsBefore: true, totalMs: 6881395, totals: { input: 100, output: 20, cost: 1.5 },
-    roundMs: 59376, prevRoundMs: 53366, lastRoundAt: 1000000, lastSeverities: {},
-  })
-  // After its first round: its own, with the last round from before as the one before it
-  const first = withBefore<Facts>({ rounds: 1, totals: none, roundMs: 1000, lastRoundAt: 2000000 }, before)
-  expect([first.rounds, first.roundMs, first.prevRoundMs, first.lastRoundAt]).toEqual([6, 1000, 59376, 2000000])
-  // After its second: its own two
-  const second = withBefore<Facts>({ rounds: 2, totals: none, roundMs: 1000, prevRoundMs: 3000 }, before)
-  expect([second.roundMs, second.prevRoundMs]).toEqual([1000, 3000])
-  expect(withBefore({ rounds: 1, totals: none }, undefined)).toEqual({ rounds: 1, totals: none })
-})
-
 test('a launch on a full review with no task out ends the fixing, and one on a check does not', () => {
   for (const [skill, isEnded] of [
     ['check-fixes', false],
@@ -319,15 +407,1361 @@ test('a launch on a full review with no task out ends the fixing, and one on a c
     sent(all, task(A, 'code-review'), 1000)
     answered(all, result(A, finding('A1', 'major')), 61000)
     // A reviewer adopted, or added, while this session fixes
-    const state = { reviewers: [{ name: 'rw-a' }, { name: 'rw-b' }] } as Parameters<typeof noteSentIn>[6]
-    noteSentIn(all, 'rw-b', undefined, task(B, skill), 90000, true, state)
+    const settings = { reviewers: [{ name: 'rw-a' }, { name: 'rw-b' }] } as Parameters<typeof noteSentIn>[6]
+    noteSentIn(all, 'rw-b', undefined, task(B, skill), 90000, true, settings)
     expect([all.firstResultAt === undefined, all.lastFixMs !== undefined]).toEqual([isEnded, isEnded])
   }
 })
 
-test('a state file\'s before gives its last round\'s end and the round before, as numbers only', () => {
-  const read = beforeIn({ rounds: 5, ms: 6881395, lastMs: 59376, lastAt: 1000000, prevMs: 53366 })
-  expect([read?.lastMs, read?.lastAt, read?.prevMs]).toEqual([59376, 1000000, 53366])
-  const odd = beforeIn({ rounds: 5, ms: 1, lastAt: '1000000', prevMs: null })
-  expect([odd?.lastAt, odd?.prevMs]).toEqual([undefined, undefined])
+test('the end of a turn stays in the stats, for the DEV row to listen from after a reload', () => {
+  const all = empty()
+  turnStartIn(all, 1000)
+  turnEndIn(all, 5000, 1000)
+  expect(all.turnEndAt).toBe(5000)
+})
+
+test('a task sent while two are paused takes in both rounds, which no later round counts again', () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at, false, undefined)
+  const C = 'ccccccc3'
+  const D = 'ddddddd4'
+  // Two tasks paused one after the other, the second starting at the first one's pause
+  sentBy(task(A, 'code-review'), 1000)
+  sentBy(task(B), 2000)
+  spend(200)
+  sentBy(withdrawal(A, 'Pause'), 3000)
+  spend(300)
+  sentBy(withdrawal(B, 'Pause'), 4000)
+  // C goes on with both, from the first one's start, with the time each ran before its pause
+  sentBy(task(C), 5000)
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([
+    {
+      snapshots: [C],
+      taken: [
+        { snapshots: [A], roundAt: 1000, msBeforePause: 2000 },
+        { snapshots: [B], roundAt: 3000, msBeforePause: 1000 },
+      ],
+    },
+  ])
+  spend(400)
+  noteResultIn(all, 'rw-a', 'a1', result(C), 6000, false)
+  expect(all.reviewers['rw-a']?.lastRoundTotal?.input).toBe(300)
+  expect(all.reviewers['rw-a']?.lastRoundMs).toBe(4000)
+  // D starts a round of its own, which counts only what it spends
+  spend(450)
+  sentBy(task(D), 7000)
+  spend(500)
+  noteResultIn(all, 'rw-a', 'a1', result(D), 8000, false)
+  expect(all.reviewers['rw-a']?.lastRoundTotal?.input).toBe(50)
+  expect(all.reviewers['rw-a']?.lastRoundMs).toBe(1000)
+  expect(all.reviewers['rw-a']?.totalMs).toBe(5000)
+})
+
+test('a task sent goes on with the round of a paused task that ran, not of one paused while queued', () => {
+  const M = 60000
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at * M, false, undefined)
+  const resultBy = (text: string, at: number) => noteResultIn(all, 'rw-a', 'a1', text, at * M, false)
+  const C = 'ccccccc3'
+  const D = 'ddddddd4'
+  // A runs from minute 100, B and C queue behind it, and a pause names B alone
+  sentBy(task(A, 'code-review'), 100)
+  sentBy(task(B), 110)
+  sentBy(task(C), 120)
+  sentBy(withdrawal(B, 'Pause'), 130)
+  // A's result starts C, which runs 30 minutes before its pause
+  spend(200)
+  resultBy(result(A), 140)
+  spend(605)
+  sentBy(withdrawal(C, 'Pause'), 170)
+  // D goes on with both, in C's round, which began at A's result, with what C ran and spent
+  sentBy(task(D), 200)
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([
+    {
+      snapshots: [D],
+      start: { input: 605 },
+      taken: [
+        { snapshots: [B] },
+        { snapshots: [C], roundAt: 140 * M, msBeforePause: 30 * M, spentBeforePause: { input: 405 } },
+      ],
+    },
+  ])
+  spend(655)
+  resultBy(result(D), 220)
+  expect(all.reviewers['rw-a']).toMatchObject({
+    lastRoundMs: 50 * M,
+    totalMs: 90 * M,
+    lastRoundTotal: { input: 455 },
+  })
+})
+
+test("a paused task's late result after a task went on with it counts in that task's round, without ending it", () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at, false, undefined)
+  const resultBy = (text: string, at: number) => noteResultIn(all, 'rw-a', 'a1', text, at, false)
+  const C = 'ccccccc3'
+  // A runs from 1000 to its pause at 3000, and B, queued behind it, from then to its pause at 4000
+  sentBy(task(A, 'code-review'), 1000)
+  sentBy(task(B), 2000)
+  spend(200)
+  sentBy(withdrawal(A, 'Pause'), 3000)
+  spend(300)
+  sentBy(withdrawal(B, 'Pause'), 4000)
+  // C goes on with both, and A's result comes after it, as when the user resumed before it came
+  sentBy(task(C), 5000)
+  spend(350)
+  resultBy(result(A, finding('A9', 'major'), finding('A10', 'severe')), 5500)
+  const one = all.reviewers['rw-a']
+  expect(one?.tasks.map(task => task.snapshots)).toEqual([[C]])
+  expect([one?.lastResultAt, one?.rounds, all.firstResultAt]).toEqual([5500, 2, 5500])
+  // C's result ends the round, with the time and tokens of all three,
+  // as the reviewer was on A till its result, and the findings of both results
+  spend(400)
+  resultBy(result(C, finding('A11', 'minor')), 6000)
+  expect(one).toMatchObject({
+    tasks: [],
+    lastRoundMs: 5000,
+    totalMs: 5000,
+    lastRoundTotal: { input: 300 },
+    lastSeverities: { major: 1, unrated: 1, minor: 1 },
+    lastUnrated: ['A10'],
+  })
+})
+
+test('a task that goes on with a paused task that went on with others counts the late results of all of them', () => {
+  const all = empty()
+  const C = 'ccccccc3'
+  const D = 'ddddddd4'
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(B), 2000)
+  sent(all, withdrawal(A, 'Pause'), 3000)
+  sent(all, withdrawal(B, 'Pause'), 4000)
+  // C goes on with A and B, A's result comes, and C is paused before D goes on with it
+  sent(all, task(C), 5000)
+  answered(all, result(A, finding('A9', 'major')), 5500)
+  sent(all, withdrawal(C, 'Pause'), 6000)
+  sent(all, task(D), 7000)
+  // B's result comes late too, and D's result ends the round with the findings of all three
+  answered(all, result(B, finding('A10', 'minor')), 7500)
+  answered(all, result(D, finding('A11', 'minor')), 8000)
+  expect(all.reviewers['rw-a']).toMatchObject({ tasks: [], lastSeverities: { major: 1, minor: 2 } })
+})
+
+test('a task that goes on with two paused tasks that each went on with others counts the late results of both', () => {
+  const all = empty()
+  const [C, D, E, F] = ['ccccccc3', 'ddddddd4', 'eeeeeee5', 'fffffff6']
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(B), 2000)
+  sent(all, withdrawal(A, 'Pause'), 3000)
+  sent(all, withdrawal(B, 'Pause'), 4000)
+  // C goes on with A and B, and E, queued behind C, with D, dropped while queued
+  sent(all, task(C), 5000)
+  sent(all, task(D), 5100)
+  sent(all, withdrawal(D), 5200)
+  sent(all, task(E), 5300)
+  // A's result counts in C's round, and D's in E's
+  answered(all, result(A, finding('A9', 'major')), 5500)
+  answered(all, result(D, finding('A10', 'minor')), 5600)
+  // F goes on with C and E, paused at once,
+  // and its result ends the round with the findings of all three
+  sent(all, withdrawal(C, 'Pause'), 6000)
+  sent(all, withdrawal(E, 'Pause'), 6000)
+  sent(all, task(F), 7000)
+  answered(all, result(F, finding('A11', 'minor')), 8000)
+  expect(all.reviewers['rw-a']).toMatchObject({ tasks: [], lastSeverities: { major: 1, minor: 2 } })
+})
+
+test("a task queued behind another takes in a dropped task's time and tokens, and those to its late result", () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at, false, undefined)
+  const resultBy = (text: string, at: number) => noteResultIn(all, 'rw-a', 'a1', text, at, false)
+  const [X, C] = [B, 'ccccccc3']
+  // A runs from 1000 to its drop at 3000, and X, queued since 2000, runs from then
+  sentBy(task(A, 'code-review'), 1000)
+  sentBy(task(X), 2000)
+  spend(200)
+  sentBy(withdrawal(A), 3000)
+  // C goes on with A behind X, and A's result shows the reviewer was on A, not X, till it came
+  sentBy(task(C), 4000)
+  spend(250)
+  resultBy(result(A, finding('A9', 'major')), 4500)
+  const one = all.reviewers['rw-a']
+  expect(one?.tasks).toMatchObject([
+    { snapshots: [X], start: { input: 250 } },
+    {
+      snapshots: [C],
+      taken: [{ snapshots: [A], roundAt: 1000, msBeforePause: 3500, spentBeforePause: { input: 150 } }],
+    },
+  ])
+  spend(300)
+  resultBy(result(X), 5000)
+  expect(one).toMatchObject({ lastRoundMs: 500, lastRoundTotal: { input: 50 } })
+  spend(400)
+  resultBy(result(C, finding('A10', 'minor')), 6000)
+  expect(one).toMatchObject({
+    tasks: [],
+    lastRoundMs: 4500,
+    totalMs: 5000,
+    lastRoundTotal: { input: 250 },
+    lastSeverities: { major: 1, minor: 1 },
+  })
+})
+
+test("a paused task's late result counts its time since the pause, though no task was out then", () => {
+  const M = 60000
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at * M, false, undefined)
+  const resultBy = (text: string, at: number) => noteResultIn(all, 'rw-a', 'a1', text, at * M, false)
+  const C = 'ccccccc3'
+  // A runs from 400 with B queued, a pause names both at 430, and C goes on with both at 500
+  sentBy(task(A, 'code-review'), 400)
+  sentBy(task(B), 410)
+  spend(200)
+  sentBy(`Pause the task at snapshots ${A}, ${B}.\n\nStop working on it.`, 430)
+  spend(300)
+  sentBy(task(C), 500)
+  // A's result at 501 shows the reviewer was on A till then, as one at 499 would
+  resultBy(result(A), 501)
+  spend(400)
+  resultBy(result(C), 520)
+  expect(all.reviewers['rw-a']).toMatchObject({
+    lastRoundMs: 120 * M,
+    totalMs: 120 * M,
+    lastRoundTotal: { input: 300 },
+  })
+})
+
+test("a late result of a task paused while queued gives the task that went on with it its round's start", () => {
+  const M = 60000
+  const all = empty()
+  const [Y, C] = ['ddddddd4', 'ccccccc3']
+  // Y runs from 390 with A queued from 400, a pause names A at 430, and Y's result comes at 440
+  sent(all, task(Y, 'code-review'), 390 * M)
+  sent(all, task(A), 400 * M)
+  sent(all, withdrawal(A, 'Pause'), 430 * M)
+  answered(all, result(Y), 440 * M)
+  // Y's result left no task out, so the reviewer was idle till C woke it, going on with A at 500,
+  // and A's result at 505 shows the reviewer was on A since then
+  sent(all, task(C), 500 * M)
+  answered(all, result(A), 505 * M)
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([
+    { snapshots: [C], taken: [{ snapshots: [A], roundAt: 500 * M, msBeforePause: 5 * M }] },
+  ])
+  answered(all, result(C), 520 * M)
+  expect(all.reviewers['rw-a']).toMatchObject({ lastRoundMs: 20 * M, totalMs: 70 * M })
+})
+
+test("a late result before any task ended counts from the first task's start", () => {
+  const M = 60000
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at * M, false, undefined)
+  const resultBy = (text: string, at: number) => noteResultIn(all, 'rw-a', 'a1', text, at * M, false)
+  const [U, H] = ['ddddddd4', 'ccccccc3']
+  // U runs from 100 with A queued, a pause names A, and H goes on with A behind U
+  sentBy(task(U, 'code-review'), 100)
+  sentBy(task(A), 110)
+  sentBy(withdrawal(A, 'Pause'), 120)
+  sentBy(task(H), 130)
+  spend(200)
+  resultBy(result(A), 140)
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([
+    { snapshots: [U], start: { input: 200 } },
+    {
+      snapshots: [H],
+      taken: [{ snapshots: [A], roundAt: 100 * M, msBeforePause: 40 * M, spentBeforePause: { input: 100 } }],
+    },
+  ])
+  resultBy(result(U), 150)
+  resultBy(result(H), 160)
+  expect(all.reviewers['rw-a']).toMatchObject({ lastRoundMs: 50 * M, totalMs: 60 * M })
+})
+
+test("a paused task's own late result counts what the paused tasks after it ran, as they had not run", () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at, false, undefined)
+  const resultBy = (text: string, at: number) => noteResultIn(all, 'rw-a', 'a1', text, at, false)
+  const C = 'ccccccc3'
+  // A runs from 1000 to its pause at 3000, and B, queued behind it, from then to its pause at 4000
+  sentBy(task(A, 'code-review'), 1000)
+  sentBy(task(B), 2000)
+  spend(200)
+  sentBy(withdrawal(A, 'Pause'), 3000)
+  spend(300)
+  sentBy(withdrawal(B, 'Pause'), 4000)
+  // A's result shows the reviewer was on A till it came, so B's round has not begun
+  spend(350)
+  resultBy(result(A), 4900)
+  const one = all.reviewers['rw-a']
+  expect(one).toMatchObject({ lastRoundMs: 3900, lastRoundTotal: { input: 250 } })
+  expect(one?.tasks.map(task => [task.roundAt, task.msBeforePause, task.spentBeforePause])).toEqual([
+    [undefined, undefined, undefined],
+  ])
+  // C goes on with B, and its round counts only what it ran and spent
+  sentBy(task(C), 5000)
+  spend(400)
+  resultBy(result(C), 6000)
+  expect(one).toMatchObject({ lastRoundMs: 1000, totalMs: 4900, lastRoundTotal: { input: 50 } })
+})
+
+test("a paused task's late result and another's own result count no span twice", () => {
+  const M = 60000
+  const all = empty()
+  const [P, H] = [B, 'ccccccc3']
+  // A runs from 100 with P queued, A's pause starts P,
+  // H goes on with A behind P, and P's pause starts H
+  sent(all, task(A, 'code-review'), 100 * M)
+  sent(all, task(P), 110 * M)
+  sent(all, withdrawal(A, 'Pause'), 120 * M)
+  sent(all, task(H), 130 * M)
+  sent(all, withdrawal(P, 'Pause'), 140 * M)
+  // A's late result, then P's own, which P finished before its pause reached it, then H's
+  // A's result shows the reviewer was on A till 150, so P ran from then to its own result
+  answered(all, result(A), 150 * M)
+  answered(all, result(P), 160 * M)
+  expect(all.reviewers['rw-a']?.lastRoundMs).toBe(10 * M)
+  answered(all, result(H), 180 * M)
+  expect(all.reviewers['rw-a']).toMatchObject({ lastRoundMs: 70 * M, totalMs: 80 * M })
+})
+
+test("a dropped task's own late result ends its round with the late results it took in", () => {
+  const all = empty()
+  const C = 'ccccccc3'
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(B), 2000)
+  sent(all, withdrawal(A, 'Pause'), 3000)
+  sent(all, withdrawal(B, 'Pause'), 4000)
+  // C goes on with A and B and is dropped, then A's result comes, and C's own
+  sent(all, task(C), 5000)
+  sent(all, withdrawal(C), 5500)
+  answered(all, result(A, finding('A9', 'major')), 5800)
+  answered(all, result(C, finding('A10', 'minor')), 6000)
+  expect(all.reviewers['rw-a']).toMatchObject({ tasks: [], lastRoundMs: 5000, lastSeverities: { major: 1, minor: 1 } })
+})
+
+test('a result that ends several tasks counts the late results that each of them took in', () => {
+  const all = empty()
+  const [C, D] = ['ccccccc3', 'ddddddd4']
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(B), 2000)
+  sent(all, withdrawal(A, 'Pause'), 3000)
+  sent(all, withdrawal(B, 'Pause'), 4000)
+  // C goes on with A and B, D queues behind it, A's result comes, and D's result ends C and D
+  sent(all, task(C), 5000)
+  sent(all, task(D), 5200)
+  answered(all, result(A, finding('A9', 'major')), 5500)
+  answered(all, result(D, finding('A10', 'minor')), 6000)
+  expect(all.reviewers['rw-a']).toMatchObject({ tasks: [], lastRoundMs: 5000, lastSeverities: { major: 1, minor: 1 } })
+})
+
+test("a paused task's late result answers its snapshot, so a report at the round's snapshot starts no round", () => {
+  const all = empty()
+  const C = 'ccccccc3'
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, withdrawal(A, 'Pause'), 2000)
+  // C, at a new snapshot, starts a round and goes on with A, whose result comes after it
+  sent(all, task(C, 'code-review'), 3000)
+  answered(all, result(A, finding('A9', 'major')), 3500)
+  sent(all, task(C), 4000)
+  expect([all.reports, all.roundAt]).toEqual([undefined, 3000])
+})
+
+test('a task that goes on with two paused tasks holding rounds takes the earlier round', () => {
+  const all = empty()
+  const [X, C, D] = [B, 'ccccccc3', 'ddddddd4']
+  // A runs from 1000 to its drop at 3000, X, queued since 2000, runs from then,
+  // and C goes on with A behind X
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(X), 2000)
+  sent(all, withdrawal(A), 3000)
+  sent(all, task(C), 4000)
+  // X is paused, C runs on from then to its pause, and D goes on with both, each with its own run
+  sent(all, withdrawal(X, 'Pause'), 5000)
+  sent(all, withdrawal(C, 'Pause'), 6000)
+  sent(all, task(D), 7000)
+  const taken = all.reviewers['rw-a']?.tasks[0]?.taken ?? []
+  expect(taken.map(task => [task.snapshots[0], task.roundAt, task.msBeforePause])).toEqual([
+    [X, 3000, 2000],
+    [C, 5000, 1000],
+    [A, 1000, 2000],
+  ])
+  answered(all, result(D), 8000)
+  expect(all.reviewers['rw-a']?.lastRoundMs).toBe(6000)
+})
+
+test('a task that went on with two paused tasks and was paused itself keeps their round at the next resume', () => {
+  const all = empty()
+  const C = 'ccccccc3'
+  const D = 'ddddddd4'
+  const E = 'eeeeeee5'
+  // A runs 300 ms before it and B, queued behind it, are paused at once
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(B), 1100)
+  sent(all, withdrawal(A, 'Pause'), 1300)
+  sent(all, withdrawal(B, 'Pause'), 1300)
+  // C goes on with both and runs 200 ms before its own pause, D goes on with C and runs 200 ms
+  sent(all, task(C), 2000)
+  sent(all, withdrawal(C, 'Pause'), 2200)
+  sent(all, task(D), 3000)
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([
+    {
+      snapshots: [D],
+      taken: [
+        { snapshots: [C], roundAt: 2000, msBeforePause: 200 },
+        { snapshots: [A], roundAt: 1000, msBeforePause: 300 },
+        { snapshots: [B], msBeforePause: 0 },
+      ],
+    },
+  ])
+  answered(all, result(D), 3200)
+  expect(all.reviewers['rw-a']?.lastRoundMs).toBe(700)
+  sent(all, task(E), 4000)
+  answered(all, result(E), 4200)
+  expect(all.reviewers['rw-a']?.totalMs).toBe(900)
+})
+
+test("a task paused twice keeps its round's start and adds its time before each pause", () => {
+  const all = empty()
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, withdrawal(A, 'Pause'), 11000)
+  sent(all, task(B), 20000)
+  sent(all, withdrawal(B, 'Pause'), 25000)
+  expect(all.reviewers['rw-a']?.tasks).toMatchObject([
+    {
+      snapshots: [B],
+      roundAt: 20000,
+      msBeforePause: 5000,
+      taken: [{ snapshots: [A], roundAt: 1000, msBeforePause: 10000 }],
+    },
+  ])
+  const C = 'ccccccc3'
+  sent(all, task(C), 30000)
+  answered(all, result(C), 40000)
+  expect(all.reviewers['rw-a']?.lastRoundMs).toBe(25000)
+})
+
+test('a pause that names two tasks pauses both', () => {
+  const all = empty()
+  sent(all, task(A, 'code-review'), 1000)
+  sent(all, task(B), 2000)
+  sent(all, `Pause the task at snapshots ${A}, ${B}.\n\nStop working on it.`, 3000)
+  expect(all.reviewers['rw-a']?.tasks.map(task => task.pausedAt)).toEqual([3000, 3000])
+})
+
+test("only the first task out starts its round's tokens at its send, and the next one at the result", () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at, false, undefined)
+  sentBy(task(A, 'code-review'), 1000)
+  Object.assign(all.agents?.a1 ?? {}, { input: 150 })
+  sentBy(task(B), 2000)
+  expect(all.reviewers['rw-a']?.tasks.map(task => task.start?.input)).toEqual([100, undefined])
+  Object.assign(all.agents?.a1 ?? {}, { input: 180 })
+  noteResultIn(all, 'rw-a', 'a1', result(A), 3000, false)
+  expect(all.reviewers['rw-a']?.tasks.map(task => task.start?.input)).toEqual([180])
+})
+
+test('a result starts the next task out, past a paused task before it, whose round then counts its tokens', () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+  const sentBy = (text: string, at: number) => noteSentIn(all, 'rw-a', 'a1', text, at, false, undefined)
+  const Z = 'ddddddd4'
+  // A is under way with B and Z queued behind it, and a pause names B alone
+  sentBy(task(A, 'code-review'), 1000)
+  sentBy(task(B), 2000)
+  sentBy(task(Z), 3000)
+  sentBy(withdrawal(B, 'Pause'), 3500)
+  spend(200)
+  noteResultIn(all, 'rw-a', 'a1', result(A), 4000, false)
+  spend(500)
+  noteResultIn(all, 'rw-a', 'a1', result(Z), 5000, false)
+  expect(all.reviewers['rw-a']).toMatchObject({ lastRoundMs: 1000, lastRoundTotal: { input: 300 } })
+})
+
+test("a result of a task with no token start leaves no tokens of an earlier round as its round's", () => {
+  const all: Stats = {
+    reviewers: {
+      'rw-a': { tasks: [{ snapshots: [A], kind: 'verifying', at: 1000 }], rounds: 1, lastRoundTotal: { input: 5, output: 0, cost: 0 } },
+    },
+  }
+  answered(all, result(A), 2000)
+  expect(all.reviewers['rw-a']?.lastRoundTotal).toBeUndefined()
+  // A late result of a paused task with no token start, as a queued one that a pause named
+  all.reviewers['rw-a'] = {
+    tasks: [{ snapshots: [B], kind: 'verifying', at: 3000, pausedAt: 4000 }],
+    rounds: 2,
+    lastRoundTotal: { input: 5, output: 0, cost: 0 },
+  }
+  answered(all, result(B), 5000)
+  expect(all.reviewers['rw-a']?.lastRoundTotal).toBeUndefined()
+})
+
+test("a launch with an old agent's live context goes on with its paused task's round, tokens included", () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  noteSentIn(all, 'rw-a', 'a1', task(A), 1000, false, undefined)
+  Object.assign(all.agents?.a1 ?? {}, { input: 1100 })
+  noteSentIn(all, 'rw-a', 'a1', withdrawal(A, 'Pause'), 31000, false, undefined)
+  noteSentIn(all, 'rw-a', 'b1', task(B), 40000, true, { reviewers: [{ name: 'rw-a', agent: 'a1' }] }, 'a1')
+  ;(all.agents ??= {}).b1 = { input: 200, output: 0, cost: 0, parent: '' }
+  noteResultIn(all, 'rw-a', 'b1', result(B), 60000, false)
+  expect(all.reviewers['rw-a']?.lastRoundTotal?.input).toBe(1200)
+  expect(all.reviewers['rw-a']?.lastRoundMs).toBe(50000)
+})
+
+test("a launch with an old agent's live context under the old one's name keeps its rounds and takes its tree", () => {
+  const all: Stats = {
+    reviewers: { 'rw-a': { tasks: [], rounds: 5 } },
+    agents: { a1: { input: 100, output: 20, cost: 1, parent: '' }, a2: { input: 0, output: 0, cost: 0, parent: '' } },
+  }
+  noteSentIn(all, 'rw-a', 'a2', task(A), 2000, true, { reviewers: [{ name: 'rw-a', agent: 'a1' }] }, 'a1')
+  expect(all.agents?.a1?.parent).toBe('a2')
+  expect(all.reviewers['rw-a']?.rounds).toBe(6)
+  expect(all.reviewers['rw-a']?.tasks[0]?.start).toEqual({ input: 100, output: 20, cost: 1 })
+})
+
+// Reviewers' probes of the rounds' time and tokens,
+// each with the figures of a reviewer that works its tasks one at a time, in order,
+// so that a result shows the reviewer was on its task till then.
+// A step is when it went, in the unit given, what the reviewer's tree had spent by then,
+// and its message.
+type Step = [number, number, string]
+const [C, D, E, H, P, X, Y] = ['ccccccc3', 'ddddddd4', 'eeeeeee5', '1111111a', 'fffffff6', '0000000b', '9999999c']
+const pauseOf = (...commits: string[]) => `Pause the task at snapshots ${commits.join(', ')}.\n\nStop working on it.`
+
+// Play the steps to rw-a and return each round a result ended,
+// as its time in the unit and its input tokens
+function play(
+  steps: Step[],
+  unit: number,
+  all: Stats = { reviewers: {}, agents: { a1: { input: 0, output: 0, cost: 0, parent: '' } } },
+) {
+  const rounds: [number, number | undefined][] = []
+  for (const [at, input, text] of steps) {
+    Object.assign(all.agents?.a1 ?? {}, { input })
+    if (!text.startsWith('Result')) noteSentIn(all, 'rw-a', 'a1', text, at * unit, false, undefined)
+    else {
+      const held = all.reviewers['rw-a']?.tasks.length ?? 0
+      noteResultIn(all, 'rw-a', 'a1', text, at * unit, false)
+      const one = all.reviewers['rw-a']
+      if ((one?.tasks.length ?? 0) < held) rounds.push([(one?.lastRoundMs ?? 0) / unit, one?.lastRoundTotal?.input])
+    }
+  }
+  return rounds
+}
+const M = 60000
+// The tree's input tokens at a minute, rising by 10 a minute from 100 at minute 100
+const t = (minute: number) => (minute - 100) * 10 + 100
+
+test("a paused task's late result takes the run of a paused task sent after it, whose own result comes next", () => {
+  // A runs from 100 with P queued, A's pause starts P,
+  // H goes on with A behind P, and P's pause starts H
+  const start: Step[] = [
+    [100, t(100), task(A, 'code-review')],
+    [110, t(110), task(P)],
+    [120, t(120), withdrawal(A, 'Pause')],
+    [130, t(130), task(H)],
+    [140, t(140), withdrawal(P, 'Pause')],
+    [150, t(150), result(A)],
+  ]
+  expect(play([...start, [160, t(160), result(P)], [180, t(180), result(H)]], M)).toEqual([
+    [10, 100],
+    [70, 700],
+  ])
+  // With no result of P, H counts A's run, and Y, which goes on with P, its own
+  expect(play([...start, [180, t(180), result(H)], [190, t(190), task(Y)], [200, t(200), result(Y)]], M)).toEqual([
+    [80, 800],
+    [10, 100],
+  ])
+})
+
+test("a paused task's own late result takes the run of a paused task sent after it", () => {
+  expect(
+    play(
+      [
+        [100, t(100), task(A, 'code-review')],
+        [110, t(110), task(P)],
+        [120, t(120), withdrawal(A, 'Pause')],
+        [140, t(140), withdrawal(P, 'Pause')],
+        [150, t(150), result(A)],
+        [160, t(160), result(P)],
+        [165, t(165), task(H)],
+        [180, t(180), result(H)],
+      ],
+      M,
+    ),
+  ).toEqual([
+    [50, 500],
+    [10, 100],
+    [15, 150],
+  ])
+})
+
+for (const [label, pauses] of [
+  ['the task under way first', [withdrawal(A, 'Pause'), withdrawal(P, 'Pause')]],
+  ['the queued task first', [withdrawal(P, 'Pause'), withdrawal(A, 'Pause')]],
+  ['both in one message', [pauseOf(A, P)]],
+] as const) {
+  test(`the late results of two tasks a pause names, ${label}, count in the round that took both in`, () => {
+    const steps: Step[] = [
+      [100, t(100), task(A, 'code-review')],
+      [110, t(110), task(P)],
+      ...pauses.map((text): Step => [120, t(120), text]),
+      [130, t(130), task(H)],
+      [150, t(150), result(A)],
+      [160, t(160), result(P)],
+      [180, t(180), result(H)],
+    ]
+    expect(play(steps, M)).toEqual([[80, 800]])
+  })
+}
+
+test("a paused task's own late result leaves a paused task sent after it the round it took in", () => {
+  // A runs from 0 and is paused, so X runs, C goes on with A behind X,
+  // X is paused, so C runs, and C is paused
+  const start: Step[] = [
+    [0, 0, task(A, 'code-review')],
+    [10, 100, task(X)],
+    [30, 300, withdrawal(A, 'Pause')],
+    [40, 400, task(C)],
+    [50, 500, withdrawal(X, 'Pause')],
+  ]
+  expect(
+    play(
+      [...start, [60, 600, withdrawal(C, 'Pause')], [70, 700, result(X)], [80, 800, task(D)], [90, 900, result(D)]],
+      M,
+    ),
+  ).toEqual([
+    [40, 400],
+    // X's result left no task out, so D's round counts neither the time nor the tokens till D came
+    [40, 400],
+  ])
+  // With C left running, X's result starts C anew, and C keeps A's round
+  expect(play([...start, [70, 700, result(X)], [90, 900, result(C)]], M)).toEqual([
+    [40, 400],
+    [50, 500],
+  ])
+})
+
+test("a paused task's own late result after a result of the task behind it counts from that result", () => {
+  const steps: Step[] = [
+    [400, 100, task(A)],
+    [410, 150, task(B)],
+    [430, 200, withdrawal(A, 'Pause')],
+    [450, 300, result(B)],
+    [460, 350, result(A)],
+  ]
+  expect(play(steps, M)).toEqual([
+    [20, 100],
+    [40, 150],
+  ])
+})
+
+test('a stats file from before paused tasks kept their runs apart loads and counts their time', () => {
+  const all: Stats = {
+    reviewers: {
+      'rw-a': {
+        tasks: [
+          {
+            snapshots: [A],
+            kind: 'verifying',
+            at: 400 * M,
+            start: { input: 100, output: 0, cost: 0 },
+            roundAt: 400 * M,
+            msBeforePause: 30 * M,
+            pausedAt: 430 * M,
+          },
+        ],
+        rounds: 1,
+        startedAt: 400 * M,
+        lastPauseAt: 430 * M,
+      },
+    },
+    agents: { a1: { input: 0, output: 0, cost: 0, parent: '' } },
+  }
+  ;(all.reviewers['rw-a']?.tasks[0] as Record<string, unknown>).pausedSnapshots = [B]
+  expect(
+    play(
+      [
+        [500, 500, task(C)],
+        [520, 600, result(C)],
+      ],
+      M,
+      all,
+    ),
+  ).toEqual([[50, 100]])
+})
+
+test('a pause of a task out from a stats file of before the records keeps what that task took in', () => {
+  // C went on with paused tasks, and holds what they ran and spent as its own:
+  // 3000 ms and 200 tokens
+  const all: Stats = {
+    reviewers: {
+      'rw-a': {
+        tasks: [
+          {
+            snapshots: [C],
+            kind: 'verifying',
+            at: 5000,
+            start: { input: 300, output: 0, cost: 0 },
+            roundAt: 1000,
+            msBeforePause: 3000,
+            spentBeforePause: { input: 200, output: 0, cost: 0 },
+          },
+        ],
+        rounds: 2,
+        startedAt: 1000,
+        lastPauseAt: 4000,
+        freeTotal: { input: 300, output: 0, cost: 0 },
+      },
+    },
+    agents: { a1: { input: 400, output: 0, cost: 0, parent: '' } },
+  }
+  const steps: Step[] = [
+    [5500, 400, withdrawal(C, 'Pause')],
+    [6000, 400, task(E)],
+    [7000, 450, result(E)],
+  ]
+  expect(play(steps, 1, all)).toEqual([[4500, 350]])
+})
+
+test("a paused task's own result before any other result counts from the reviewer's first task", () => {
+  // The reviewer has no result yet, and A was paused while queued behind X
+  const all: Stats = {
+    reviewers: {
+      'rw-a': {
+        tasks: [
+          { snapshots: [X], kind: 'reviewing', at: 1000, start: { input: 100, output: 0, cost: 0 } },
+          { snapshots: [A], kind: 'verifying', at: 2000, pausedAt: 2500 },
+        ],
+        rounds: 2,
+        startedAt: 1000,
+      },
+    },
+    agents: { a1: { input: 200, output: 0, cost: 0, parent: '' } },
+  }
+  expect(play([[3000, 200, result(A)]], 1, all)).toEqual([[2000, 100]])
+})
+
+for (const isPausedAgain of [false, true]) {
+  const how = isPausedAgain ? 'with' : 'with no'
+  test(`a late result counts its task's run from its pause, ${how} pause after the resume`, () => {
+    // A runs from 400 with B queued, a pause names both at 430, and C goes on with both at 500
+    const start: Step[] = [
+      [400, t(400), task(A, 'code-review')],
+      [410, t(410), task(B)],
+      [430, t(430), pauseOf(A, B)],
+      [500, t(500), task(C)],
+    ]
+    const steps: Step[] = isPausedAgain
+      ? [
+          ...start,
+          [510, t(510), withdrawal(C, 'Pause')],
+          [515, t(515), result(A)],
+          [520, t(520), task(E)],
+          [530, t(530), result(E)],
+        ]
+      : [...start, [515, t(515), result(A)], [530, t(530), result(C)]]
+    // A's result with C paused leaves no task out,
+    // so E's round counts neither the time nor the tokens till E came
+    expect(play(steps, M)).toEqual([isPausedAgain ? [125, 1250] : [130, 1300]])
+  })
+}
+
+test("a late result counts its task's run from its pause, through the runs of tasks paused one at a time since", () => {
+  const start: Step[] = [
+    [400, t(400), task(A, 'code-review')],
+    [410, t(410), task(B)],
+    [430, t(430), withdrawal(A, 'Pause')],
+    [450, t(450), withdrawal(B, 'Pause')],
+    [500, t(500), task(C)],
+  ]
+  expect(
+    play(
+      [
+        ...start,
+        [510, t(510), withdrawal(C, 'Pause')],
+        [515, t(515), result(A)],
+        [520, t(520), task(E)],
+        [530, t(530), result(E)],
+      ],
+      M,
+    ),
+  ).toEqual([[125, 1250]])
+  // With a task queued behind C, which runs once C is paused and starts anew at A's result
+  const queued: Step[] = [
+    [505, t(505), task(D)],
+    [510, t(510), withdrawal(C, 'Pause')],
+    [515, t(515), result(A)],
+    [525, t(525), result(D)],
+  ]
+  expect(play([...start, ...queued, [530, t(530), task(E)], [540, t(540), result(E)]], M)).toEqual([
+    [10, 100],
+    // D's result leaves no task out, so E's round counts no tokens of the idle spell till E came
+    [125, 1250],
+  ])
+})
+
+test('a result that ends the task under way and one behind it counts the round that one took in', () => {
+  const steps: Step[] = [
+    [400, t(400), task(A, 'code-review')],
+    [410, t(410), task(D)],
+    [430, t(430), withdrawal(A, 'Pause')],
+    [500, t(500), task(C)],
+    [520, t(520), result(C)],
+  ]
+  expect(play(steps, M)).toEqual([[120, 1200]])
+  // The same with A dropped, in milliseconds
+  const dropped: Step[] = [
+    [1000, 100, task(A, 'code-review')],
+    [2000, 100, task(X)],
+    [3000, 200, withdrawal(A)],
+    [4000, 200, task(C)],
+    [6000, 400, result(C)],
+  ]
+  expect(play(dropped, 1)).toEqual([[5000, 300]])
+})
+
+test('a result that ends a task that went on with a paused task, and one behind it, counts what it took in', () => {
+  // A runs from 1000 to its pause at 2000, C goes on with A at 3000, and D queues behind C
+  const steps: Step[] = [
+    [1000, 100, task(A, 'code-review')],
+    [2000, 200, withdrawal(A, 'Pause')],
+    [3000, 200, task(C)],
+    [3500, 200, task(D)],
+    [4000, 300, result(D)],
+  ]
+  expect(play(steps, 1)).toEqual([[2000, 200]])
+})
+
+test('a task queued behind another counts the round of the paused task it went on with', () => {
+  const steps: Step[] = [
+    [100, 0, task(A, 'code-review')],
+    [110, 100, task(B)],
+    [130, 300, withdrawal(A, 'Pause')],
+    [140, 330, task(C)],
+    [160, 400, result(B)],
+    [180, 450, result(C)],
+  ]
+  expect(play(steps, M)).toEqual([
+    [30, 100],
+    [50, 350],
+  ])
+})
+
+test('a task that goes on with paused tasks counts the rounds of all of them and of those they went on with', () => {
+  const steps: Step[] = [
+    [100, 0, task(A, 'code-review')],
+    [110, 50, task(B)],
+    [120, 100, withdrawal(A)],
+    [130, 200, task(C)],
+    [140, 300, withdrawal(C, 'Pause')],
+    [150, 400, withdrawal(B, 'Pause')],
+    [200, 410, task(D)],
+    [220, 810, result(D)],
+  ]
+  expect(play(steps, M)).toEqual([[70, 810]])
+  // A paused while under way, which starts D,
+  // and D and C paused one after the other while under way
+  const pick: Step[] = [
+    [400, 100, task(A, 'code-review')],
+    [420, 100, task(D)],
+    [430, 130, withdrawal(A, 'Pause')],
+    [500, 130, task(C)],
+    [505, 205, withdrawal(D, 'Pause')],
+    [506, 206, withdrawal(C, 'Pause')],
+    [520, 206, task(E)],
+    [540, 226, result(E)],
+  ]
+  expect(play(pick, M)).toEqual([[126, 126]])
+})
+
+for (const first of [A, B]) {
+  const where = first === A ? 'after' : 'before'
+  test(`a paused task's own late result leaves a task paused with it, ${where} it, no run`, () => {
+    const second = first === A ? B : A
+    const steps: Step[] = [
+      [400, 100, task(A, 'code-review')],
+      [410, 100, task(B)],
+      [430, 200, withdrawal(first, 'Pause')],
+      [430, 200, withdrawal(second, 'Pause')],
+      [460, 300, result(A)],
+      [500, 300, task(C)],
+      [520, 400, result(C)],
+    ]
+    expect(play(steps, M)).toEqual([
+      [60, 200],
+      [20, 100],
+    ])
+  })
+}
+
+test("a paused task's own late result leaves a paused task sent before it its run", () => {
+  // X runs first and is paused, A runs on and is paused, A's result comes, and C goes on with X
+  const steps: Step[] = [
+    [1000, 100, task(X, 'code-review')],
+    [2000, 100, task(A)],
+    [3000, 200, withdrawal(X, 'Pause')],
+    [4000, 300, withdrawal(A, 'Pause')],
+    [4500, 350, result(A)],
+    [5000, 350, task(C)],
+    [6000, 400, result(C)],
+  ]
+  expect(play(steps, 1)).toEqual([
+    [1500, 150],
+    [3000, 150],
+  ])
+  // The same with other snapshots and the second task's result at 4900
+  const late: Step[] = [
+    [1000, 100, task(A, 'code-review')],
+    [2000, 100, task(B)],
+    [3000, 200, withdrawal(A, 'Pause')],
+    [4000, 300, withdrawal(B, 'Pause')],
+    [4900, 350, result(B)],
+    [5000, 350, task(C)],
+    [6000, 400, result(C)],
+  ]
+  expect(play(late, 1)).toEqual([
+    [1900, 150],
+    [3000, 150],
+  ])
+})
+
+test("a paused task's own late result leaves a paused task sent after it the round that task took in", () => {
+  // A is dropped under way, X runs on, D goes on with A behind X, and a pause names X and D
+  const start: Step[] = [
+    [1000, 100, task(A, 'code-review')],
+    [2000, 100, task(X)],
+    [3000, 200, withdrawal(A)],
+    [3500, 200, task(D)],
+  ]
+  expect(
+    play(
+      [...start, [4000, 300, pauseOf(X, D)], [4500, 350, result(X)], [5000, 350, task(E)], [6000, 400, result(E)]],
+      1,
+    ),
+  ).toEqual([
+    [1500, 150],
+    [3000, 150],
+  ])
+  // With D run and paused after X, a run that X's late result then takes as its own
+  const mixed: Step[] = [
+    [4000, 300, withdrawal(X, 'Pause')],
+    [4500, 350, withdrawal(D, 'Pause')],
+    [4800, 380, result(X)],
+  ]
+  expect(play([...start, ...mixed, [5000, 380, task(E)], [6000, 430, result(E)]], 1)).toEqual([
+    [1800, 180],
+    [3000, 150],
+  ])
+})
+
+for (const isPausedAgain of [false, true]) {
+  const how = isPausedAgain ? 'with' : 'with no'
+  test(`a late result counts its task's run from its pause, ${how} drop after the resume`, () => {
+    const start: Step[] = [
+      [1000, 100, task(A, 'code-review')],
+      [2000, 100, task(B)],
+      [3000, 200, withdrawal(A, 'Pause')],
+      [4000, 300, withdrawal(B, 'Pause')],
+      [5000, 300, task(C)],
+    ]
+    const again: Step[] = isPausedAgain
+      ? [
+          [5500, 350, withdrawal(C)],
+          [5600, 350, task(E)],
+        ]
+      : []
+    const steps: Step[] = [...start, ...again, [5800, 380, result(A)], [6000, 400, result(isPausedAgain ? E : C)]]
+    expect(play(steps, 1)).toEqual([[5000, 300]])
+  })
+}
+
+for (const isPaused of [false, true]) {
+  const how = isPaused ? 'though it goes on with a task paused while queued' : 'with no paused task'
+  test(`a task sent after an idle spell counts none of it, ${how}`, () => {
+    const paused: Step[] = isPaused
+      ? [
+          [2000, 100, task(A)],
+          [2500, 100, withdrawal(A, 'Pause')],
+        ]
+      : []
+    const steps: Step[] = [
+      [1000, 100, task(X, 'code-review')],
+      ...paused,
+      [3000, 200, result(X)],
+      [4000, 250, task(C)],
+      [5000, 300, result(C)],
+    ]
+    expect(play(steps, 1)).toEqual([
+      [2000, 100],
+      [1000, 50],
+    ])
+  })
+}
+
+test('a round sums the cost of what its paused task spent with its own', () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 10, cost: 1, parent: '' } } }
+  noteSentIn(all, 'rw-a', 'a1', task(A, 'code-review'), 1000, false, undefined)
+  Object.assign(all.agents?.a1 ?? {}, { input: 200, output: 20, cost: 3 })
+  noteSentIn(all, 'rw-a', 'a1', withdrawal(A, 'Pause'), 3000, false, undefined)
+  noteSentIn(all, 'rw-a', 'a1', task(C), 5000, false, undefined)
+  Object.assign(all.agents?.a1 ?? {}, { input: 300, output: 30, cost: 4 })
+  noteResultIn(all, 'rw-a', 'a1', result(C), 6000, false)
+  expect(all.reviewers['rw-a']?.lastRoundTotal).toEqual({ input: 200, output: 20, cost: 3 })
+})
+
+for (const how of [
+  'a launch under another name',
+  'a launch under the old name',
+  'a launch of a new agent',
+  'a message',
+]) {
+  test(`${how} that goes on with paused tasks counts what the reviewer's agent spent after the last pause`, () => {
+    const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+    const old = how === 'a launch under another name' ? 'rw-x' : 'rw-a'
+    const spend = (input: number) => Object.assign(all.agents?.a1 ?? {}, { input })
+    noteSentIn(all, old, 'a1', task(A, 'code-review'), 1000, false, undefined)
+    noteSentIn(all, old, 'a1', task(B), 2000, false, undefined)
+    spend(200)
+    noteSentIn(all, old, 'a1', withdrawal(A, 'Pause'), 3000, false, undefined)
+    spend(300)
+    noteSentIn(all, old, 'a1', withdrawal(B, 'Pause'), 4000, false, undefined)
+    spend(350)
+    if (how === 'a message') {
+      noteSentIn(all, 'rw-a', 'a1', task(C), 5000, false, undefined)
+      spend(550)
+      noteResultIn(all, 'rw-a', 'a1', result(C), 6000, false)
+    } else {
+      // A new agent takes in no tree,
+      // so what the old one spent after the last pause is not the reviewer's
+      const from = how === 'a launch of a new agent' ? undefined : 'a1'
+      noteSentIn(all, 'rw-a', 'b1', task(C), 5000, true, { reviewers: [{ name: old, agent: 'a1' }] }, from)
+      ;(all.agents ??= {}).b1 = { input: 200, output: 0, cost: 0, parent: '' }
+      noteResultIn(all, 'rw-a', 'b1', result(C), 6000, false)
+    }
+    const input = how === 'a launch of a new agent' ? 400 : 450
+    expect(all.reviewers['rw-a']).toMatchObject({ lastRoundMs: 4000, lastRoundTotal: { input } })
+  })
+}
+
+test('a late result of a task paused while queued counts its run from the pause of the task before it', () => {
+  // A runs from 400 with X and Y queued, a pause names X, then A, so Y runs from 430 to its pause
+  const steps: Step[] = [
+    [400, t(400), task(A, 'code-review')],
+    [410, t(410), task(X)],
+    [420, t(420), task(Y)],
+    [425, t(425), withdrawal(X, 'Pause')],
+    [430, t(430), withdrawal(A, 'Pause')],
+    [440, t(440), withdrawal(Y, 'Pause')],
+    [445, t(445), task(H)],
+    [450, t(450), result(X)],
+    [460, t(460), result(H)],
+  ]
+  expect(play(steps, M)).toEqual([[60, 600]])
+})
+
+test("a paused task's late result leaves the run of a task sent after it whose late result came first", () => {
+  // P runs from A's pause at 120 to its own at 140, and H and Y go on with A and P
+  const steps: Step[] = [
+    [100, t(100), task(A, 'code-review')],
+    [110, t(110), task(P)],
+    [120, t(120), withdrawal(A, 'Pause')],
+    [130, t(130), task(H)],
+    [140, t(140), withdrawal(P, 'Pause')],
+    [145, t(145), task(Y)],
+    [150, t(150), result(P)],
+    [160, t(160), result(A)],
+    [180, t(180), result(H)],
+    [190, t(190), result(Y)],
+  ]
+  expect(play(steps, M)).toEqual([
+    [50, 500],
+    [40, 400],
+  ])
+})
+
+test('a late result counts no time or tokens of the idle spell after a result that left no task out', () => {
+  // X's result at 3000 leaves only A, paused while queued, so the reviewer is idle till C wakes it
+  const steps: Step[] = [
+    [1000, 100, task(X, 'code-review')],
+    [2000, 100, task(A)],
+    [2500, 100, withdrawal(A, 'Pause')],
+    [3000, 200, result(X)],
+    [4000, 250, task(C)],
+    [4500, 300, result(A)],
+    [5000, 350, result(C)],
+  ]
+  expect(play(steps, 1)).toEqual([
+    [2000, 100],
+    [1000, 100],
+  ])
+})
+
+test("a paused task's own result after a result that ended every task counts from the next task sent", () => {
+  // H's result at 50 ends every task, X wakes the reviewer at 100, and A is paused while queued
+  const steps: Step[] = [
+    [10, 100, task(H, 'code-review')],
+    [50, 200, result(H)],
+    [100, 200, task(X)],
+    [110, 200, task(A)],
+    [120, 200, withdrawal(A, 'Pause')],
+    [160, 300, result(A)],
+    [180, 400, result(X)],
+  ]
+  expect(play(steps, M)).toEqual([
+    [40, 100],
+    [60, 100],
+    [20, 100],
+  ])
+})
+
+test("a paused task's late result after a result that ended every task counts from the next task sent", () => {
+  const steps: Step[] = [
+    [100, 100, task(H, 'code-review')],
+    [150, 200, result(H)],
+    [200, 200, task(X)],
+    [210, 200, task(A)],
+    [220, 200, withdrawal(A, 'Pause')],
+    [230, 200, task(C)],
+    [240, 300, result(A)],
+    [260, 400, result(X)],
+    [280, 500, result(C)],
+  ]
+  expect(play(steps, M)).toEqual([
+    [50, 100],
+    [20, 100],
+    [60, 200],
+  ])
+})
+
+test('a task that wakes the reviewer counts none of its idle spell, though it goes on with a task that ran', () => {
+  // A runs from 400 and is paused, so B runs, and B's result at 440 leaves no task out
+  const steps: Step[] = [
+    [400, t(400), task(A, 'code-review')],
+    [410, t(410), task(B)],
+    [430, t(430), withdrawal(A, 'Pause')],
+    [440, t(440), result(B)],
+    [500, t(500), task(C)],
+    [520, t(520), result(C)],
+  ]
+  expect(play(steps, M)).toEqual([
+    [10, 100],
+    [50, 500],
+  ])
+})
+
+test('a task sent after the pause of a task a result left out counts what the reviewer spent since the pause', () => {
+  // X's result at 120 leaves Y out, so the reviewer is awake though Y is paused at 130
+  const steps: Step[] = [
+    [100, t(100), task(X, 'code-review')],
+    [110, t(110), task(Y)],
+    [120, t(120), result(X)],
+    [130, t(130), withdrawal(Y, 'Pause')],
+    [200, t(200), task(C)],
+    [220, t(220), result(C)],
+  ]
+  expect(play(steps, M)).toEqual([
+    [20, 200],
+    [30, 1000],
+  ])
+})
+
+test('a late result after a launch of a new agent counts what the new agent spent', () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 100, output: 0, cost: 0, parent: '' } } }
+  noteSentIn(all, 'rw-a', 'a1', task(A, 'code-review'), 1000, false, undefined)
+  Object.assign(all.agents?.a1 ?? {}, { input: 200 })
+  noteSentIn(all, 'rw-a', 'a1', withdrawal(A, 'Pause'), 3000, false, undefined)
+  // B1 takes in no tree, so its round's tokens count from nothing
+  noteSentIn(all, 'rw-a', 'b1', task(C), 5000, true, { reviewers: [{ name: 'rw-a', agent: 'a1' }] }, undefined)
+  ;(all.agents ??= {}).b1 = { input: 50, output: 0, cost: 0, parent: '' }
+  noteResultIn(all, 'rw-a', 'b1', result(A), 5500, false)
+  Object.assign(all.agents.b1 ?? {}, { input: 80 })
+  noteResultIn(all, 'rw-a', 'b1', result(C), 6000, false)
+  expect(all.reviewers['rw-a']).toMatchObject({ lastRoundMs: 5000, lastRoundTotal: { input: 180 } })
+})
+
+// The second reviewer's sequences of a paused task's result beside a task that went on with others,
+// in minutes, with the tree's input tokens
+const [Q, R] = ['2222222d', '3333333e']
+
+test("a paused task's own result leaves the runs a task sent after it took in to the task that goes on with it", () => {
+  // Q runs from 100 with A queued, Q's pause at 120 starts A, E goes on with Q behind A,
+  // A's pause at 140 starts E, E is paused at 145, A's own result comes at 160,
+  // and R goes on with E
+  const steps: Step[] = [
+    [100, 100, task(Q, 'code-review')],
+    [105, 100, task(A)],
+    [120, 200, withdrawal(Q, 'Pause')],
+    [130, 300, task(E)],
+    [140, 400, withdrawal(A, 'Pause')],
+    [145, 500, withdrawal(E, 'Pause')],
+    [160, 600, result(A)],
+    [200, 600, task(R)],
+  ]
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 0, output: 0, cost: 0, parent: '' } } }
+  expect(play(steps, M, all)).toEqual([[40, 400]])
+  expect(all.reviewers['rw-a']?.tasks[0]?.taken?.map(task => task.roundAt)).toEqual([undefined, 100 * M])
+  expect(play([[220, 700, result(R)]], M, all)).toEqual([[40, 200]])
+  // The same with Q dropped, and one pause naming A, then E
+  const dropped: Step[] = [
+    [100, 0, task(Q)],
+    [105, 0, task(A)],
+    [120, 100, withdrawal(Q)],
+    [130, 100, task(E)],
+    [140, 200, pauseOf(A, E)],
+    [160, 300, result(A)],
+    [200, 300, task(R)],
+    [220, 400, result(R)],
+  ]
+  expect(play(dropped, M)).toEqual([
+    [40, 200],
+    [40, 200],
+  ])
+})
+
+test("a paused task's result takes back the run of a task sent after it from the task that goes on with that", () => {
+  // A runs from 100 with P queued, A's pause at 120 starts P, H goes on with A behind P,
+  // and P's pause at 140 starts H
+  const start: Step[] = [
+    [100, 0, task(A, 'code-review')],
+    [110, 0, task(P)],
+    [120, 100, withdrawal(A, 'Pause')],
+    [130, 200, task(H)],
+    [140, 200, withdrawal(P, 'Pause')],
+  ]
+  // A's late result at 150 says the reviewer was on A from 120,
+  // so R, which goes on with P, runs alone
+  const late: Step[] = [[150, 300, result(A)], [180, 400, result(H)], [200, 400, task(R)], [220, 500, result(R)]]
+  expect(play([...start, ...late], M)).toEqual([
+    [80, 400],
+    [20, 100],
+  ])
+  // With no H, A's own result takes the same span into A's round
+  const own: Step[] = [[150, 300, result(A)], [200, 300, task(R)], [220, 500, result(R)]]
+  expect(play([...start.filter(([, , text]) => text !== task(H)), ...own], M)).toEqual([
+    [50, 300],
+    [20, 200],
+  ])
+  // With P never paused, A's late result gives that span to H
+  const out: Step[] = [
+    [100, 0, task(A, 'code-review')],
+    [110, 0, task(P)],
+    [120, 100, withdrawal(A, 'Pause')],
+    [130, 200, task(H)],
+    [150, 300, result(A)],
+    [160, 350, result(P)],
+    [180, 400, result(H)],
+  ]
+  expect(play(out, M)).toEqual([
+    [10, 50],
+    [70, 350],
+  ])
+})
+
+test('a late result of a task paused the moment it started counts its run once', () => {
+  // A runs from 1000 to its drop at 3000, which starts B, dropped at once, and C goes on with both
+  const steps: Step[] = [
+    [1000, 100, task(A, 'code-review')],
+    [2000, 100, task(B)],
+    [3000, 300, withdrawal(A)],
+    [3000, 300, withdrawal(B)],
+    [4000, 300, task(C)],
+    [4500, 350, result(B)],
+    [5000, 400, result(C)],
+  ]
+  expect(play(steps, 1)).toEqual([[4000, 300]])
+})
+
+test('a late result after a result that left a task out counts from that result, though a task came since', () => {
+  // X's result at 3000 leaves B out, and C, sent at 3500, goes on with A, paused while queued
+  const steps: Step[] = [
+    [1000, 100, task(X, 'code-review')],
+    [2000, 200, task(A)],
+    [2100, 210, task(B)],
+    [2500, 250, withdrawal(A, 'Pause')],
+    [3000, 300, result(X)],
+    [3500, 350, task(C)],
+    [4000, 400, result(A)],
+    [4500, 450, result(B)],
+    [5000, 500, result(C)],
+  ]
+  expect(play(steps, 1)).toEqual([
+    [2000, 200],
+    [500, 50],
+    [1500, 150],
+  ])
+})
+
+test("a paused task's second late result adds its new findings to those of its first", () => {
+  // A and B are paused one after the other, C goes on with both, and two late results of A come
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 0, output: 0, cost: 0, parent: '' } } }
+  const steps: Step[] = [
+    [1000, 100, task(A, 'code-review')],
+    [2000, 100, task(B)],
+    [3000, 200, withdrawal(A, 'Pause')],
+    [4000, 300, withdrawal(B, 'Pause')],
+    [5000, 300, task(C)],
+    [5500, 350, result(A, finding('A9', 'major'))],
+    [5700, 350, result(A, finding('A9', 'major'), finding('A10', 'minor'))],
+    [6000, 400, result(C, finding('A11', 'minor'))],
+  ]
+  expect(play(steps, 1, all)).toEqual([[5000, 300]])
+  expect(all.reviewers['rw-a']?.lastSeverities).toEqual({ major: 1, minor: 2 })
+})
+
+test('a late result that also names a commit no task holds counts in the round that took its task in', () => {
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 0, output: 0, cost: 0, parent: '' } } }
+  const steps: Step[] = [
+    [100, 0, task(A, 'code-review')],
+    [120, 100, withdrawal(A, 'Pause')],
+    [130, 100, task(C)],
+    [140, 200, `Result for snapshots ${A}, ${Q}.\n\n${finding('A1', 'major')}`],
+    [150, 300, result(C)],
+  ]
+  expect(play(steps, M, all)).toEqual([[50, 300]])
+  expect(all.reviewers['rw-a']?.lastSeverities).toEqual({ major: 1 })
+})
+
+test('a late result counts in the round of the first of two tasks that went on with a task at its snapshot', () => {
+  // C goes on with A's review, a check at A's snapshot queues behind C and is paused while queued,
+  // and D goes on with the check
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 0, output: 0, cost: 0, parent: '' } } }
+  const steps: Step[] = [
+    [100, 0, task(A, 'code-review')],
+    [110, 100, withdrawal(A, 'Pause')],
+    [120, 100, task(C)],
+    [130, 100, task(A)],
+    [140, 200, withdrawal(A, 'Pause')],
+    [150, 200, task(D)],
+    [160, 300, result(A, finding('A1', 'major'))],
+    [170, 400, result(C)],
+  ]
+  expect(play(steps, M, all)).toEqual([[70, 400]])
+  expect(all.reviewers['rw-a']?.lastSeverities).toEqual({ major: 1 })
+  expect(play([[180, 500, result(D)]], M, all)).toEqual([[10, 100]])
+  expect(all.reviewers['rw-a']?.lastSeverities).toEqual({})
+})
+
+test('a late result counts the first of the tasks at its snapshot that a task went on with', () => {
+  // A's review runs from 100 to its pause at 110, B goes on with it and runs from 115,
+  // a check at A's snapshot queues behind B, one pause names both at 130,
+  // and C goes on with all three
+  const all: Stats = { reviewers: {}, agents: { a1: { input: 0, output: 0, cost: 0, parent: '' } } }
+  const steps: Step[] = [
+    [100, 0, task(A, 'code-review')],
+    [110, 100, withdrawal(A, 'Pause')],
+    [115, 100, task(B)],
+    [120, 100, task(A)],
+    [130, 200, pauseOf(B, A)],
+    [140, 200, task(C)],
+    [150, 300, result(A, finding('A1', 'major'))],
+    [160, 400, result(C)],
+  ]
+  expect(play(steps, M, all)).toEqual([[60, 400]])
+  expect(all.reviewers['rw-a']?.lastSeverities).toEqual({ major: 1 })
 })
