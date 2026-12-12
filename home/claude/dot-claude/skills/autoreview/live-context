@@ -2,10 +2,58 @@
 """Print a session's live context from its transcript as text:
 its last compaction summary, the messages that compaction kept,
 and every message, queued prompt, tool call and tool result after it,
-in order, whole, leaving out its thinking and that of earlier renderings it read,
+as Claude Code rebuilds the session from them, in order, whole,
+giving each image or document, and each attachment of a file or skills, as a mark of its kind,
+and leaving out its thinking and the thinking that its reads of earlier renderings quote,
+those that it names, and the others in their folders that a call may show,
+as it names them or their folder, a Bash call enters their folder by `cd`,
+or any folder by a `cd` whose folder is not known, or its result names them,
+but for the rest of a passage whose `[thinking] ` line such a read leaves out
+when the script does not know it for one,
+or when its rendering is gone or changed since the read
+and the session's numbered reads do not show both those lines and the passage's `[thinking] ` line,
 as a model's reasoning handed to another can trip the model's safeguards,
-for a new reviewer to read as its previous live context."""
+for a new reviewer to read as its previous live context.
+For a read of a saved output of a rendering,
+"since the read" means since the read of the rendering whose lines the output holds,
+through any saved outputs between them.
+Every tool result loses each passage of thinking whose `[thinking] ` line starts one of its lines,
+after any line number, and any path that a listing puts before it, as `grep -r` does,
+from that line to the next record with no path before it, or the result's end,
+whatever call made it,
+but for a `grep` that lists a rendering's lines after or below its path, or a read of its folder,
+as below,
+so that a read of a rendering that the script does not know for one shows no thinking
+unless it leaves out a passage's `[thinking] ` line, as a slice or a `grep` may,
+though another file then loses its lines from such a line on.
+A read of a rendering that the script knows, as of a saved output of one, also loses,
+as it may start inside a passage, where no `[thinking] ` line shows that it runs,
+as a slice or a `grep` does,
+each line that matches a line of those renderings' thinking,
+unless they also show that line outside their thinking,
+and when its rendering is gone or changed since the read, every line before its first record,
+unless the read is numbered and the session's numbered reads show every line of the rendering
+before it.
+A `grep` that lists a rendering's lines after a path that names it, as of a folder,
+or below such a path alone on its line, as `rg --heading` does,
+and a call that names a rendering's folder but no rendering or saved output,
+as a `grep -h` or a `cat` of a glob of the folder,
+lose the lines that match a line of that thinking and the passages of thinking that they show,
+each up to the next line that no passage holds, when the renderings they may show are on disk,
+unchanged since the read, and a passage of theirs holds its `[thinking] ` line,
+else up to the next record that they show, or their end,
+as any line after a passage, as another file's, may then be the thinking of a rendering
+gone or changed since the read.
+Such a `grep` also loses the lines that it lists from a rendering gone or changed since the read
+before the first record that it lists, as a read of the rendering does,
+unless the session's numbered reads show every line before each
+in every rendering that its path names."""
+import bisect
+import datetime
+import functools
+import glob
 import json
+import math
 import os
 import re
 import sys
@@ -19,20 +67,137 @@ PREVIOUS = re.compile(
     r'is (?:the transcript of )?your previous (?:live context|habitat)'
 )
 # A passage of thinking in a read of an earlier rendering,
-# from its line to the next message, tool call or tool result,
+# from its line to the next record or the read's end,
+# whose `## user` or `## assistant` line comes after a blank line,
+# as a thought may hold a line that starts as a tool call does,
 # each line maybe numbered by every read it went through,
-# and a tool result's first line marked as one
+# and a tool result's first line marked as one,
+# its `[thinking] ` line maybe after the path that a listing puts before it, as `grep -r` does,
+# where the passage runs on to a record with no path before it
 PREFIX = r'^(?:\s*\d+\t|\[tool result\] )*'
-THINKING = re.compile(PREFIX + r'\[thinking\] ')
-PART = re.compile(PREFIX + r'(?:## (?:user|assistant)$|\[tool call |\[tool result\] )')
+THINKING = re.compile(PREFIX + r'(?:[^\s:]+[:-](?:\d+[:-])?)?\[thinking\] ')
+RECORD = re.compile(PREFIX + r'## (?:user|assistant)$')
+BLANK = re.compile(PREFIX + r'\s*$')
 # A line as a read numbers it, with its number and its text
 NUMBERED = re.compile(r'^\s*(\d+)\t(.*)$')
 # The number that a `cat -n` or a `grep -n` puts before a line
 NUMBER = re.compile(r'^(?:\s*\d+\t|\d+[:-])')
-# A Bash read of a slice of lines, as `sed -n '120,160p'`, with its first and last line,
-# and a command that is that read alone, of one file
+# The file that a tool result over the tool's limit names as where its whole output is saved
+SAVED = re.compile(r'^<persisted-output>\n.*?saved to: (\S+)')
+# A Bash read of a slice of lines, as `sed -n '120,160p'`, with its first and last line
 SED = re.compile(r"""\bsed\s+-n\s+['"]?(\d+)(?:,(\d+))?p""")
-SED_ALONE = re.compile(r"""\s*sed\s+-n\s+['"]?\d+(?:,\d+)?p['"]?\s+\S+\s*""")
+# A `cd` that starts a command, with the folder it enters on its line, as a `pushd` too,
+# or a `popd`, which names none, as a `cd` with no folder does,
+# after blanks on its own line, so that no match runs over a run of line breaks,
+# which would take time in step with the run's square
+CD = re.compile(r'(?:^|[\n;&|(])[ \t]*(?:(?:cd|pushd)(?![^\s;&|()<>])[ \t]*|popd(?![^\s;&|()<>]))([^\s=;&|()<>]*)')
+# The start of a heredoc, as `<<'EOF'` or `<<-EOF`,
+# with whether tabs may come before the word that ends its body, and that word,
+# up to a blank, a quote or an operator, as in `<<END-OF`
+HEREDOC = re.compile(r'''(?<!<)<<(-?)\s*\\?(['"]?)([^\s'"<>;&|()]+)\2''')
+# The flags of `grep`, `rg` and the commands of WRAPPER that take a value,
+# a short one the rest of its cluster or else the next word,
+# and a long one the next word unless a `=` joins its value to it,
+# where `(?!)`, which matches nothing, stands for the long ones of `exec`, which has none
+VALUED = {
+    'grep': ('ABCDdefm', 'after-context|before-context|binary-files|context|devices|directories|exclude'
+                         '|exclude-dir|exclude-from|file|include|label|max-count|regexp'),
+    'rg': ('ABCEMTdefgjmrt', 'after-context|before-context|color|colors|context|encoding|engine|file|glob'
+                             '|iglob|ignore-file|max-columns|max-count|max-depth|max-filesize|pre|pre-glob'
+                             '|regexp|replace|sort|sortr|threads|type|type-add|type-not'),
+    'sudo': ('CDghprRtTUu', 'chdir|chroot|close-from|command-timeout|group|host|other-user|prompt|role|type|user'),
+    'env': ('CSafu', 'argv0|chdir|file|split-string|unset'),
+    'timeout': ('ks', 'kill-after|signal'),
+    'nice': ('n', 'adjustment'),
+    'stdbuf': ('eio', 'error|input|output'),
+    'exec': ('a', '(?!)'),
+}
+# The words of an `rg` command before a flag, up to a `|`, `;`, `&` or line break,
+# but for one that quotes hold, as in `rg 'a|b' -n`
+RG = r"""\brg\s(?:'[^']*'|"[^"]*"|'(?![^']*')|"(?![^"]*")|[^|;&\n'"])*?(?<=\s)"""
+# An `rg` that lists lines under their file's path alone on its line, as `--heading` or `-p` does,
+# and one that numbers them, as `-n` or `-p` does, alone or in a cluster of short flags,
+# before any flag there that takes the rest of the cluster as its value, as `-t` in `-tmarkdown`
+RG_HEADING = re.compile(RG + rf'(?:--heading|--pretty|-[^\s={VALUED["rg"][0]}-]*p)')
+RG_NUMBERED = re.compile(RG + rf'(?:--line-number|--pretty|-[^\s={VALUED["rg"][0]}-]*[np])')
+# The blank between a command's words, or a backslash and the line break after it,
+# which the shell drops, so that the command goes on, as shell_syntax reads them
+GAP = r'(?:[ \t]|\\\n)'
+# A run of GAPs that splits two words, which has a blank in it,
+# as a backslash join alone makes the words on its two lines one word,
+# and takes only joins before its first blank, so that each run reads one way
+GAPS = rf'(?:\\\n)*[ \t]{GAP}*'
+# A redirection of a command's input or output, as `< /dev/null`, `2>&1`, `&> <file>`
+# or `>> <file>`, or several with no blank between them, as `>log<notes.txt`,
+# which leaves a shell the code that it gets, as zsh reads both a pipe and a `<`,
+# per its MULTIOS option, its file after any GAP, a lone backslash join too,
+# as `2>\` with `/dev/null` on the next line, up to a blank or an operator,
+# with any character that a backslash escapes, as shell_syntax reads it, but for a line break
+REDIRECT = rf'\d*(?:(?:&?>>?|<)&?{GAP}*(?:\\[^\n]|[^\s<>;&|()\\])+)+'
+# A character of a shell's flag's value up to a `;`, `&`, `|` or parenthesis,
+# where its command ends, one that a backslash escapes, with the backslash,
+# but for a line break, which makes the two a GAP,
+# or a `$(<command>)` with no blank in it, which ends none
+# and so holds no shell given code, which code_in would skip with the words of SHELL_WORDS
+WORD = r'(?:\$\([^\s()]*\)|\\[^\n]|[^\s;&|()\\])'
+# A character of a wrapper's flag or value or of an assignment's value, as WORD,
+# or a `$(<command>)` with blanks too, as code_in skips none of these words
+ARG = r'(?:\$\([^()]*\)|\\[^\n]|[^\s;&|()\\])'
+# A shell's name and what may follow it on its line, or on the next ones that a GAP joins to it,
+# before its code: flags, a flag's value, as `-o pipefail`, and redirections,
+# a value starting with no `-` and not as a redirection does,
+# so that no word reads both as a value and as a flag or a redirection,
+# which would make the match take exponential time
+SHELL = (rf'(?:ba|z|da)?sh(?:{GAPS}(?:(?:-\w*[oO]|--(?:rcfile|init-file)){GAPS}(?!-|\d*&?[<>]){WORD}+'
+         rf'|-[\w-]*|{REDIRECT}))*')
+# The flags that follow a command's name, per VALUED,
+# each that takes a value taking the next word when no `=` or rest of its cluster gives it one,
+# so that each word reads one way
+FLAGS = {name: rf'(?:{GAPS}(?:(?:-[^\W{short}]*[{short}]|--(?:{long})){GAPS}{ARG}+'
+               rf'|-(?![^\W{short}]*[{short}]{GAP}|-(?:{long}){GAP}){ARG}*))*'
+         for name, (short, long) in VALUED.items()}
+# A command that runs the command after it on its own input, with its flags,
+# as `sudo -u root`, `nohup` or `timeout -k 5 60`, or a variable's assignment, as `FOO=1`
+WRAPPER = (rf'(?:sudo{FLAGS["sudo"]}|env{FLAGS["env"]}|timeout{FLAGS["timeout"]}{GAPS}\d[\w.]*'
+           rf'|nice{FLAGS["nice"]}|stdbuf{FLAGS["stdbuf"]}|exec{FLAGS["exec"]}|nohup(?:{GAPS}--)?'
+           rf'|command(?:{GAPS}-p)*(?:{GAPS}--)?|time|\w+={ARG}*)')
+# A pipe to a shell given no script, which runs the code that the pipe gives it,
+# after wrappers with their flags and redirections, in any order, as `| bash -s`,
+# `|& /bin/bash 2>&1` or `| sudo -E 2>&1 \bash`, at the end of a command
+# or before a heredoc, a here-string, a `<>` or a `< <(`, which zsh hands the shell after the pipe,
+# as it does a `<`, per REDIRECT, with a line break right after the `|`, a backslash before it too,
+# which keeps the pipe going, but no bare one after a word of the pipe's command,
+# which ends that command, and with GAPS between its other words
+PIPED = (rf'{GAP}*\|&?(?:\s|\\\n)*(?:(?:{REDIRECT}|{WRAPPER}){GAPS})*\\?'
+         rf'(?:[^\s;&|()<>]*/)?{SHELL}{GAP}*(?=[;|)]|&(?!>)|<[<>]|<{GAP}*<\(|$)')
+# PIPED after a heredoc's start, which takes no bare line break after the `|`, only a GAP,
+# as the heredoc's body starts after a bare one
+HEREDOC_PIPED = PIPED.replace(r'(?:\s|\\\n)*', rf'{GAP}*', 1)
+# The code that a call hands another shell to run, as `bash -c '<code>'`, `bash -lc "<code>"`
+# or `eval '<code>'`, or as the shell's input: a here-string, as `bash <<< '<code>'`,
+# an `echo` piped to it, as `echo '<code>' | bash`,
+# or the body of a heredoc up to its word or the end, as `bash <<'EOF'` or `cat <<'EOF' | bash`,
+# or of one that no command takes, which zsh hands to its NULLCMD, `cat`,
+# but only after a `cat` that ends the line before,
+# the only name after which SHELL_CODE takes a bare line break,
+# looked for where a command's name starts, per SHELL_NAME
+SHELL_CODE = re.compile(rf"""(?:{SHELL}(?:{GAPS}-[^\Wc]*c\w*{GAPS}|{GAP}*<<<{GAP}*)"""
+                        rf"""|eval{GAPS}|(echo){GAPS}(?:-\w+{GAPS})*)"""
+                        rf"""(?:'([^']*)'|"((?:[^"\\]|\\.)*)")(?(1){PIPED})"""
+                        rf"""|(?:{SHELL}{GAP}*|(cat)(?:\s|\\\n)*)<<-?\s*(\\?)(['"]?)([^\s'"<>;&|()]+)\6"""
+                        rf"""(?(4){HEREDOC_PIPED})[^\n]*\n(.*?)(?:^\t*\7$|\Z)""",
+                        re.M | re.S)
+# The words that a shell's name and what follows it per SHELL take
+SHELL_WORDS = re.compile(SHELL)
+# The name of a command that may hand another shell code, per SHELL_CODE,
+# as `/bin/sh` or `\bash` but not `run.sh`, `crush`, `show` or a redirection's file,
+# as in `>bash` or `> bash`
+SHELL_NAME = re.compile(r'(?<![\w.<>-])(?<![<>][ \t])(?:(?:ba|z|da)?sh|eval|echo|cat)(?![\w.-])')
+# A code that colors what follows it in a terminal, as `rg -p` puts around paths and matches,
+# or that erases the rest of its line, as `grep --color=always` puts after each color code
+COLOR = re.compile(r'\x1b\[[0-9;]*[mK]')
+# The real path of a path, cached, as the calls of a transcript name the same paths again and again
+real_path = functools.lru_cache(maxsize=None)(os.path.realpath)
 
 
 def strings(value):
@@ -48,55 +213,106 @@ def strings(value):
             yield from strings(one)
 
 
+def content_of(record):
+    """Return the parts of a record's message, as a list of dictionaries."""
+    content = ((record or {}).get('message') or {}).get('content')
+    return [part for part in content if isinstance(part, dict)] if isinstance(content, list) else []
+
+
 def result_text(part):
-    """Return a tool result's content as text."""
+    """Return a tool result's content as text,
+    with a mark for each part that is no text, as `[image]`."""
     result = part.get('content')
     if isinstance(result, str):
         return result
-    return '\n'.join(one.get('text', '') for one in result or [] if isinstance(one, dict))
+    return '\n'.join(one.get('text', '') if one.get('type') == 'text' else f"[{one.get('type')}]"
+                     for one in result or [] if isinstance(one, dict))
 
 
-def unthought(text):
-    """Return a text with the passages of thinking it quotes left out, but for their blank lines."""
-    out, is_thinking = [], False
-    for line in text.split('\n'):
+def is_record(line, before):
+    """Return whether a line starts a record of a rendering, given the line before it,
+    or None for a first line."""
+    return bool(RECORD.match(line)) and (before is None or bool(BLANK.match(before)))
+
+
+def passages(lines, passage=None):
+    """Return whether each of a read's lines of a rendering is a non-blank line of thinking,
+    in a passage from its `[thinking] ` line to the next record,
+    or, given every line that a passage holds, as when the renderings are on disk,
+    and when a passage holds that `[thinking] ` line, to the next line that none holds,
+    as a rendering may hold another one now than the one read,
+    with no regard for the number that a read puts before a line, as `grep -n` does."""
+    bare = [NUMBER.sub('', line, count=1) for line in lines]
+    flags, is_thinking, is_known = [], False, False
+    for i, line in enumerate(bare):
+        is_held = passage is None or not re.sub(PREFIX, '', line, count=1).strip() or {lines[i], line} & passage
         if THINKING.match(line):
-            is_thinking = True
-        elif is_thinking and PART.match(line):
+            is_thinking, is_known = True, passage is not None and bool(is_held)
+        elif is_thinking and (is_record(line, bare[i - 1] if i else None) or is_known and not is_held):
             is_thinking = False
-        if not is_thinking or not line.split('\t')[-1].strip():
-            out.append(line)
-    return '\n'.join(out)
+        flags.append(is_thinking and bool(re.sub(PREFIX, '', lines[i], count=1).strip()))
+    return flags
 
 
-def thinking_numbers(lines):
-    """Return the numbers of the thinking lines of a rendering,
-    given as its lines by their numbers."""
-    numbers, is_thinking = set(), False
+def unthought(text, passage=None):
+    """Return a read of a rendering without the lines of the passages of thinking it quotes,
+    per passages."""
+    lines = text.split('\n')
+    return '\n'.join(line for line, is_thought in zip(lines, passages(lines, passage)) if not is_thought)
+
+
+def thinking_lines(lines):
+    """Return the thinking lines of a rendering, given as its lines by their numbers,
+    and the lines it shows outside its thinking,
+    a passage running on over a gap of lines that no read shows, as they may be no blank one,
+    and the lines after such a gap being neither until a record or a `[thinking] ` line
+    when they follow no passage, as a passage may start in the gap,
+    or when the first of them reads as a record, as it may be one."""
+    thought, other, is_thinking = set(), set(), False
     for number in sorted(lines):
+        is_gap = number > 1 and number - 1 not in lines
+        if is_gap and (is_thinking is False or RECORD.match(lines[number])):
+            is_thinking = None
         if THINKING.match(lines[number]):
             is_thinking = True
-        elif is_thinking and PART.match(lines[number]):
+        elif is_thinking is not False and not is_gap and is_record(lines[number], lines.get(number - 1)):
             is_thinking = False
-        if is_thinking and lines[number].strip():
-            numbers.add(number)
-    return numbers
+        if lines[number].strip() and is_thinking is not None:
+            (thought if is_thinking else other).add(lines[number])
+    return thought, other
+
+
+def first_record(lines):
+    """Return the index of the line that starts the first record of a read of a rendering,
+    or the count of its lines when none does."""
+    starts = (i for i, line in enumerate(lines) if is_record(line, lines[i - 1] if i else None))
+    return next(starts, len(lines))
+
+
+def from_record(text):
+    """Return a read of a rendering without the non-blank lines before its first record."""
+    lines = text.split('\n')
+    first = first_record(lines)
+    return '\n'.join(line for i, line in enumerate(lines) if i >= first or not line.strip())
 
 
 def numbered(text, how):
     """Return a read's lines, each with its number in the rendering and its text there,
     or no number, by how it read them: as the Read tool numbers them, given as 'read',
-    from its first line on for a slice that a Bash `sed` printed, given as its first and last line
-    and whether the command is that `sed` alone, and else with no numbers."""
+    from its first line on for a slice that a Bash `sed` printed, given as its first and last line,
+    and else with no numbers,
+    as for a result over the tool's limit,
+    which gives a part of the output inside lines of its own."""
     lines = text.split('\n')
-    if how is None:
+    if how is None or SAVED.match(text):
         return [(None, line, None) for line in lines]
     if how != 'read':
-        first, last, is_alone = how
+        first, last = how
         # The newline that ends the output gives no line
         body = lines[:-1] if lines and not lines[-1] else lines
-        # A command that printed more than the slice, as a `wc` beside it, numbers none of it
-        if not is_alone and len(body) != last - first + 1:
+        # An output of more or fewer lines than the slice numbers none of them,
+        # as of a command beside it, as a `wc`, or a slice that lost its leading blank lines
+        if len(body) != last - first + 1:
             return [(None, line, None) for line in lines]
         return [(first + i, line, line) for i, line in enumerate(body)] + [(None, '', None)] * (len(lines) - len(body))
     matches = [NUMBERED.match(line) for line in lines]
@@ -108,74 +324,450 @@ def numbered(text, how):
     return [(int(one[1]), line, one[2]) if one else (None, line, None) for line, one in zip(lines, matches)]
 
 
-def on_disk(path):
+def on_disk(path, is_whole=True):
     """Return the lines of an earlier rendering as it is now, by their numbers,
-    and the numbers of its thinking lines, or None when it is gone."""
-    # Only a regular file, read whole, holds a rendering
+    or none of them unless `is_whole`, reading then only enough of it to tell
+    whether it holds a rendering,
+    and the time it last changed, in seconds since the epoch,
+    or None for both when it is gone."""
+    # Only a regular file holds a rendering
     if not os.path.isfile(path):
-        return None
+        return None, None
     try:
-        lines = dict(enumerate(open(path, encoding='utf-8', errors='replace').read().split('\n'), 1))
+        with open(path, encoding='utf-8', errors='replace') as file:
+            # A file that opens with no record, as one emptied since, holds no rendering,
+            # which its first line tells without reading the rest of a big file of another kind
+            if not is_record(file.readline(100).rstrip('\n'), None):
+                return None, None
+            file.seek(0)
+            lines = dict(enumerate(file.read().split('\n'), 1)) if is_whole else {}
+            return lines, os.fstat(file.fileno()).st_mtime
     except OSError:
-        return None
-    return lines, thinking_numbers(lines)
+        return None, None
 
 
-def unthought_read(text, read, reads):
-    """Return a read of an earlier rendering, given as its file and how it read it,
-    with its thinking left out.
-    A read whose lines have numbers loses the lines that are thinking by their numbers:
-    in the rendering as it is now, when it holds what the read shows there,
-    else in the rendering as all the session's reads of it show it, in whatever order.
-    A read with no numbers, as a Bash `cat`, `grep` or `wc`, starts outside thinking,
-    and loses, before its first message, tool call or tool result,
-    the lines that are thinking in the rendering, as it is now or as the reads show it,
-    with or without a number that a `cat -n` or a `grep -n` puts before them,
-    as it may start inside a passage."""
-    file, how = read
-    lines = numbered(text, how)
-    if file not in reads['disk']:
-        reads['disk'][file] = on_disk(file)
-    disk = reads['disk'][file]
-    if all(number is None for number, _, _ in lines):
-        thought = {line for one in ([disk] if disk else []) + [reads['shown'].get(file, ({}, set()))]
-                   for line in (one[0][number] for number in one[1])}
-        kept = unthought(text).split('\n')
-        first = next((i for i, line in enumerate(kept) if PART.match(line)), len(kept))
-        return '\n'.join(line for i, line in enumerate(kept)
-                         if i >= first or line not in thought and NUMBER.sub('', line, count=1) not in thought)
-    numbers = reads['shown'].get(file, ({}, set()))[1]
-    # A `cat -n` slice shows each line with its number before it
-    if disk is not None and all(disk[0].get(number) in (shown, NUMBER.sub('', shown, count=1))
-                                for number, _, shown in lines if number is not None):
-        numbers = disk[1]
-    return '\n'.join(line for number, line, _ in lines if number not in numbers)
+@functools.lru_cache(maxsize=None)
+def lines_of(path):
+    """Return the lines of a regular file as it is now, as a list, as one text and as a set,
+    or None when it cannot be read, cached, as several listings may name it."""
+    try:
+        if os.path.isfile(path):
+            with open(path, encoding='utf-8', errors='replace') as file:
+                text = file.read()
+            lines = text.split('\n')
+            return lines, text, set(lines)
+    except OSError:
+        pass
+    return None
 
 
-def text_of(content, reads):
-    """Return a message's content as text,
-    without its thinking or the thinking its tool results quote,
-    which a read of an earlier rendering, as `reads` names it by its call,
-    loses even where a passage starts before the read."""
+def holds(path, listing):
+    """Return whether a file holds each line of a listing, given as unlisted gathers it,
+    at its number when it has one,
+    where the file's line holds it once a column number before it, if any, is cut off,
+    as `grep -o` or `cut -c` lists a part of a line and `rg --vimgrep` its column before it,
+    and else in any of its lines, or as digits alone, as `grep -c` lists a count."""
+    lines = lines_of(path)
+    return lines is not None and all(
+        any(re.sub(r'^\d+:', '', rest) in line for line in lines[0][number - 1:number]) if number
+        else rest.isdigit() or rest in lines[2] or rest in lines[1] for _, rest, number in listing)
+
+
+def files_in(folder):
+    """Return the paths of the files a folder holds,
+    or none when it cannot be listed, as one that may be entered but not read."""
+    try:
+        return [os.path.join(folder, name) for name in os.listdir(folder)]
+    except OSError:
+        return []
+
+
+def seconds(timestamp):
+    """Return a record's timestamp as seconds since the epoch,
+    or infinity when it has none, which comes after any time a rendering changed."""
+    try:
+        return datetime.datetime.fromisoformat(timestamp.replace('Z', '+00:00')).timestamp()
+    except (AttributeError, ValueError):
+        return math.inf
+
+
+def unquoted(text, thought):
+    """Return a read of a rendering without its lines that are thoughts of earlier renderings,
+    given as `thought`, which holds none that they show outside their thinking,
+    with or without a number that a read puts before them,
+    as a read may start inside a passage, which no `[thinking] ` line opens then,
+    as a slice or a `grep` does."""
+    return '\n'.join(line for line in text.split('\n')
+                      if line not in thought and NUMBER.sub('', line, count=1) not in thought)
+
+
+def text_of(content, unread):
+    """Return a message's content as text, without its thinking,
+    each tool result's as `unread` gives it from the result's part,
+    and with a mark for each other part, as `[image]`."""
     if isinstance(content, str):
         return content
     out = []
     for part in content or []:
         kind = part.get('type')
+        if kind in ('thinking', 'redacted_thinking'):
+            continue
         if kind == 'text':
             out.append(part.get('text', ''))
         elif kind == 'tool_use':
             out.append(f"[tool call {part.get('name', '')}] " + json.dumps(part.get('input', {}), ensure_ascii=False))
         elif kind == 'tool_result':
-            read = reads['read'].get(part.get('tool_use_id'))
-            text = result_text(part)
-            out.append('[tool result] ' + (unthought(text) if read is None else unthought_read(text, read, reads)))
+            out.append('[tool result] ' + unread(part))
+        else:
+            out.append(f'[{kind}]')
     return '\n'.join(out)
+
+
+def folders_of(path):
+    """Return the folder of a file, as its path gives it and as its real path."""
+    return {os.path.normpath(os.path.dirname(path)), real_path(os.path.dirname(path))}
+
+
+def unquoted_text(value):
+    """Yield every string a call's input holds without its quotes,
+    which only bound a word or join its parts, as in `"$R"/r.md`,
+    each with the string as it is, for cds_of."""
+    for raw in strings(value):
+        yield re.sub(r'[\'"]', '', raw), raw
+
+
+# Cached, as is_named asks again for each rendering
+@functools.lru_cache(maxsize=None)
+def shell_code(command):
+    """Return the code that a Bash call's command hands another shell, per SHELL_CODE,
+    where the shell reads the command's name as syntax, not where quotes or a heredoc hold it,
+    and the code that such code hands yet another shell, up to three levels deep,
+    each with the `cd` that it runs after, as cds_of takes it:
+    the last `cd` before it, as `(-1, <the folder that it enters>)`, or none."""
+    code, level = [], [(command, ())]
+    for _ in range(3):
+        level = [one for text, after in level for one in code_in(text, after)]
+        code += level
+    return tuple(code)
+
+
+def code_in(text, after):
+    """Return the code that a text, run after the `cd` given as cds_of takes it,
+    hands another shell, per shell_code, as the shell gets it,
+    with no backslash that the text's shell takes away from it, as in `bash -c "cat \\$R"`."""
+    # Each match from a name whose last character the shell reads as syntax, as `\bash` has it,
+    # and that starts after the words that SHELL_WORDS took from the last shell's name not skipped,
+    # as a flag's value or a redirection's file, which no command starts,
+    # so that a run of such names takes time in step with its length, not with its square
+    syntax = shell_syntax(text) if SHELL_NAME.search(text) else ''
+    found, end = [], 0
+    for name in SHELL_NAME.finditer(text):
+        if syntax[name.end() - 1] == '_' or name.start() < end:
+            continue
+        match = SHELL_CODE.match(text, name.start())
+        if match:
+            found.append(match)
+        words = SHELL_WORDS.match(text, name.start())
+        end = words.end() if words else end
+    cds = cds_of(text, after) if found else []
+    code, at, last = [], 0, 0
+    for match in found:
+        # Where the match starts in the text without its quotes, as cds_of counts it
+        at, last = at + len(re.sub(r'[\'"]', '', text[last:match.start()])), match.start()
+        # In double quotes and in a heredoc whose word neither quotes nor a backslash hold,
+        # the shell takes away a backslash before a `$`, a backtick or a `\`,
+        # and in double quotes one before a `"` too,
+        # and a backslash with the line break after it, which join the lines
+        if match[3] is not None:
+            run = re.sub(r'\\(?:\n|([$`"\\]))', r'\1', match[3])
+        elif match[8] is not None and not match[5] + match[6]:
+            run = re.sub(r'\\(?:\n|([$`\\]))', r'\1', match[8])
+        else:
+            run = match[2] or match[8] or ''
+        code.append((run, ((-1, entered(cds, at)),) if cds and cds[0][0] < at else ()))
+    return code
+
+
+def texts_of(value):
+    """Return the strings of a call's input per unquoted_text, each with whether a shell runs it,
+    as it runs a Bash call's command, and with the `cd` that it runs after, as cds_of takes it,
+    and the code that the command hands another shell, per shell_code, as one more such string."""
+    command = value.get('command') if isinstance(value, dict) else None
+    code = shell_code(command) if isinstance(command, str) else ()
+    return ([(text, raw, raw == command, ()) for text, raw in unquoted_text(value)]
+            + [(re.sub(r'[\'"]', '', run), run, True, after) for run, after in code])
+
+
+def shell_syntax(text, keeps_double=False):
+    """Return a call's text with a `_` for each character that is no syntax to the shell,
+    as one that quotes hold, that a backslash escapes, or that a comment or a heredoc holds,
+    but for one that double quotes hold when `keeps_double` says so,
+    as the shell expands a `$` there,
+    but for a quote, so that it lines up with the text once both lose their quotes,
+    following quotes as the shell does, which a `$( )`, a `${ }` or a backtick starts afresh,
+    inside double quotes too,
+    and with a space for a backslash and the line break after it, which join the lines."""
+    held, blank, stack, heredocs, closed, i = set(), set(), [], [], None, 0
+    while i < len(text):
+        char, top = text[i], stack[-1] if stack else ''
+        if top == "'":
+            if char == "'":
+                stack.pop()
+            else:
+                held.add(i)
+        elif char == '\\':
+            held.add(i + 1)
+            if text.startswith('\n', i + 1):
+                blank.update((i, i + 1))
+            i += 1
+        elif top == '"' and char == '"' or top == '`' and char == '`':
+            stack.pop()
+        elif top == '"' and char == '`':
+            stack.append(char)
+        elif text.startswith(('$(', '${'), i):
+            stack.append(text[i:i + 2])
+            i += 1
+        elif top == '${' and char == '}':
+            stack.pop()
+        elif top == '"':
+            if not keeps_double:
+                held.add(i)
+        elif char in '\'"(':
+            stack.append(char)
+        elif char == ')':
+            # A `#` right after it starts a comment when it closes a subshell, but not a `$( )`
+            closed = i if stack[-1:] == ['('] else None
+            del stack[-1:]
+        elif char == '#' and (i == 0 or text[i - 1] in ' \t\n;&|(' or closed == i - 1):
+            # Up to the end of the line, or of the text, whose line break may start a heredoc
+            end = text.find('\n', i) % (len(text) + 1)
+            held.update(range(i, end))
+            i = end - 1
+        elif char == '<' and (heredoc := HEREDOC.match(text, i)):
+            heredocs.append((heredoc[1], heredoc[3]))
+            i = heredoc.end() - 1
+        elif char == '\n' and heredocs:
+            # Each body, one after another, runs from the next line to the line of its word
+            for dash, word in heredocs:
+                while i < len(text):
+                    end = text.find('\n', i + 1) % (len(text) + 1)
+                    held.update(range(i + 1, end))
+                    line, i = text[i + 1:end], end
+                    if (line.lstrip('\t') if dash else line) == word:
+                        break
+            heredocs = []
+        i += 1
+    return ''.join(' ' if k in blank else '_' if k in held and char not in '\'"' else char
+                   for k, char in enumerate(text))
+
+
+# Cached, as is_named asks again for each rendering
+@functools.lru_cache(maxsize=None)
+def shell_text(raw, keeps_double=False):
+    """Return a call's text, given as it is, as shell_syntax gives it, without its quotes,
+    so that it lines up with the text without its quotes."""
+    return re.sub(r'[\'"]', '', shell_syntax(raw, keeps_double))
+
+
+# Cached, as is_named asks again for each rendering
+@functools.lru_cache(maxsize=None)
+def cds_of(raw, after=()):
+    """Return the `cd` commands of a call's text, given as it is, with its quotes,
+    each as where its folder starts in the text without its quotes and the folder it enters,
+    first the `cd` given before the text, if any, as `(-1, <folder>)`, as shell_code gives it,
+    the home folder for a `cd` with no folder, as for `cd ~`, though a comment follows it,
+    and None when the shell gives it otherwise, as `cd -`, `cd ~+` or a `popd` does,
+    when it is relative to no known folder,
+    or from a `cd` in a subshell, a `$( )` or a backtick's code on,
+    as the folder after its end is not known,
+    a `cd` being in one when more `(` than `)` come before it, or an odd number of backticks,
+    counting no parenthesis or backtick that is no syntax to the shell, per shell_syntax,
+    as in `echo "("` or ``echo '`'``,
+    and no `)` that closes none, as a `case` pattern's `x)` does,
+    and no `cd` that is no syntax to it either, as a `; cd` in a commit message."""
+    text = re.sub(r'[\'"]', '', raw)
+    # Only a text with a `cd` in it is worth the scan
+    if not CD.search(text):
+        return list(after)
+    shell = shell_text(raw)
+    out, folder, depth, at, ticks = list(after), after[-1][1] if after else None, 0, 0, 0
+    for cd in CD.finditer(shell):
+        to = text[cd.start(1):cd.end(1)]
+        # A `#` that starts the folder starts a comment, so that the command has no folder,
+        # and a `cd` with none enters the home folder, as `cd ~` does
+        if not to or to.startswith('#'):
+            to = '~' if shell[cd.start():cd.start(1)].rstrip().endswith('cd') else ''
+        to = os.path.expanduser(to)
+        for paren in re.findall(r'[()]', shell[at:cd.start(1)]):
+            depth = depth + 1 if paren == '(' else max(0, depth - 1)
+        ticks += shell.count('`', at, cd.start(1))
+        at = cd.start(1)
+        is_known = (depth == 0 and ticks % 2 == 0 and to not in ('-', '') and not re.search(r'^~|[$`]', to)
+                    and (to.startswith('/') or folder is not None))
+        folder = os.path.join(folder or '', to) if is_known else None
+        out.append((cd.start(1), folder))
+    return out
+
+
+def entered(cds, position):
+    """Return the folder that the last of a call's `cd` commands, given as cds_of gives them,
+    before a position of its text enters, or None."""
+    at = bisect.bisect_left(cds, (position,))
+    return cds[at - 1][1] if at else None
+
+
+def is_in(at, folders, cwd, bare):
+    """Return whether a path names one of a file's folders, as folders_of gives them:
+    an absolute path, or a relative one in `cwd`, the folder that a `cd` before it entered,
+    through any link,
+    or else a relative path whose folders after its last `..` end one of them,
+    while one with no folders there, as `r.md`, names one as `bare` says."""
+    if cwd is not None and not at.startswith('/'):
+        at = os.path.join(cwd, at)
+    if at.startswith('/'):
+        return real_path(at) in folders
+    parts = [part for part in at.split('/') if part not in ('', '.')]
+    if '..' in parts:
+        parts = parts[len(parts) - parts[::-1].index('..'):]
+    return any((folder + '/').endswith('/' + '/'.join(parts) + '/') for folder in folders) if parts else bare
+
+
+def is_named(value, path):
+    """Return whether a call's input names a file by its path, quoted or not,
+    or by a path whose folder names the file's per is_in,
+    as `r.md` after a `cd` to its folder, maybe in an earlier call, or `./r.md`,
+    or by a path whose folder the shell gives, as `$R/r.md`, `$(pwd)/r.md` or `` `pwd`/r.md ``,
+    where a shell runs the path and expands it, per texts_of and shell_syntax."""
+    folders = folders_of(path)
+    name = re.compile(r'(?<![^\s=<>(|;&])([^\s=<>(|;&]*/)?' + re.escape(os.path.basename(path)) + r'(?![\w.-])')
+    for text, raw, is_run, after in texts_of(value):
+        if path in text:
+            return True
+        for match in name.finditer(text):
+            cds, folder = cds_of(raw, after), match.group(1) or ''
+            # A folder that the shell gives, looked for in what it expands
+            # only when the text holds one, as that takes time
+            given = (is_run and re.search(r'[$`)]', folder)
+                     and re.search(r'[$`)]', shell_text(raw, True)[match.start():match.start() + len(folder)]))
+            if given or is_in(os.path.expanduser(folder), folders, entered(cds, match.start()), True):
+                return True
+    return False
+
+
+def reads_whole(command):
+    """Return whether a command may read whole folders, as `grep -r`, `rg` or `find` does,
+    by the reader's name anywhere in it, and for `grep` a recursive flag anywhere in it too."""
+    return bool(re.search(r'\b(?:rg|find)\s', command)
+                or re.search(r'\bgrep\s', command) and re.search(r'\s-(?:-recursive|[a-zA-Z]*[rR])', command))
+
+
+def folders_named(value, folders):
+    """Return the files whose folder a call's input names,
+    given with their folders, as folders_of gives them,
+    by the folder itself, as a `grep -r` of it does, or by a `*`, `?` or `[` glob in it,
+    as `<folder>/*.md`, or `r?.md` after a `cd` to it,
+    with a path per is_in that holds the folder's name, as given or as its real path,
+    or that is `.` or `..` after a `cd`, which names any folder when the `cd` enters one not known,
+    as a glob in a folder that the shell gives does, as `$R/*.md` or `$(pwd)/*.md`,
+    and as a variable, a `$(` or a backtick does anywhere in a command that reads whole folders,
+    as `grep -r x "$R"`, `grep -r x notes/$N` or `grep -r x notes --include=$X`,
+    since it may be any folder, as such a command does after a `cd` to a folder not known,
+    and by a folder above it that such a command gives, absolute or after a `cd`,
+    as `grep -r x <parent>`, each word that starts no option counting as a folder,
+    its pattern and an option's value after a space included, as `find notes -newer <parent>`,
+    and a word with a glob as the folder before the glob's part,
+    when one other than `/` comes before it, as `<parent>` for `<parent>/*`,
+    or by the folder that a `cd` enters, or one above it, when such a command after the `cd`
+    gives none, as when nothing but flags, their values and its pattern follow `grep` or `rg`,
+    as `cd <parent> && grep -r -A 1 x`, or nothing but its expression follows `find`,
+    but for an `rg` that gives no folder and reads the input that a pipe or a `<` gives it,
+    as `git log | rg x`,
+    such a command being one of a string that a shell runs, per texts_of,
+    as the shell splits it, and a `$`, a backtick or a `)` counting where the shell expands it,
+    while a `cd` names no folder by itself, as a command run there may read other files alone."""
+    names = {os.path.basename(folder) for one in folders.values() for folder in one}
+    named = set()
+    for text, raw, is_run, after in texts_of(value):
+        cds = cds_of(raw, after)
+        # The commands of a string that a shell runs, split where the shell splits them,
+        # and what the shell expands in them, as a `$` that double quotes hold,
+        # but none that single quotes or a heredoc hold
+        is_read = is_run and re.search(r'\b(?:grep|rg|find)\s', text)
+        plain = shell_text(raw) if is_read else ''
+        expanded = shell_text(raw, True) if is_read else ''
+        for command in re.finditer(r'([;&|\s]*)([^;&|\n]+)', plain):
+            reader = re.search(r'\b(grep|rg|find)\s', command[2])
+            if not reader or not reads_whole(command[2]):
+                continue
+            start, end = command.span(2)
+            # With nothing but flags, their values and its pattern after it,
+            # or nothing but its expression after `find` and its `-H`, `-L` or `-P`,
+            # it reads the folder it runs in, as for `.`,
+            # telling its words apart as the shell does, as `'a b'` is one,
+            # and leaving out redirections
+            rest = re.sub(r'\d*[<>]+&?\s*\S*', ' ', plain[start + reader.end():end])
+            if reader[1] == 'find':
+                # Its expression starts with a test or an operator, as `!` or `\(`,
+                # or `'('`, which shell_syntax holds as `_`
+                words = re.sub(r'^(?:\s*-[HLP]+(?!\S))*', '', rest).split()
+                gives_none = not words or words[0][0] in '-!\\' or words[0] == '_'
+            else:
+                # Its pattern is no word of its own when `-e` or `-f` gives it,
+                # and there is none when `rg --files` lists files
+                short, long = VALUED[reader[1]]
+                valued = rf'(?:-[^\s={short}-]*[{short}]|--(?:{long}))\s+\S+'
+                words = re.findall(rf'(?<!\S)(?:{valued}|-\S*|(\S+))', rest)
+                given = re.search(rf'(?<!\S)(?:-[^\s={short}-]*[ef]|--(?:regexp|files?)(?![\w-]))', rest)
+                gives_none = len([word for word in words if word]) <= (0 if given else 1)
+            # But an `rg` that gives none reads the input that a pipe or a `<` gives it,
+            # as `x | rg y`
+            if reader[1] == 'rg' and gives_none and (re.fullmatch(r'\|&?\s*', command[1]) or '<' in plain[start:end]):
+                continue
+            cwd = entered(cds, start)
+            # A variable, a `$(` or a backtick may be any folder,
+            # and so may the folder that a `cd` enters when it is not known
+            if re.search(r'\$[{\w(]|`', expanded[start:end]) or cwd is None and cds and cds[0][0] < start:
+                return set(folders)
+            # Each folder that it gives, as `<parent>` for `<parent>/*`,
+            # but for a glob with no folder before it, as `*` or `[^ ]`, which may be a pattern
+            paths = [cut for word in re.findall(r'(?<!\S)[^\s=<>()|;&-][^\s=<>()|;&]*', text[start:end])
+                     for path in [os.path.expanduser(word)] for cut in [re.sub(r'(?:^|/)[^/]*[*?[].*', '', path)]
+                     if cut == path or cut.strip('/')]
+            for at in [os.path.join(cwd or '', path) for path in paths + ['.'] * gives_none]:
+                if at.startswith('/'):
+                    at = real_path(at).rstrip('/') + '/'
+                    named |= {file for file, one in folders.items() if any((f + '/').startswith(at) for f in one)}
+        # Only a text with a `cd`, a glob in a folder that the shell gives or a folder's name
+        # is worth the scan
+        if (not cds and not re.search(r'(?:[$`]|\)(?=/))[^\s=<>()|;&$`)]*/[^\s=<>()|;&/]*[*?[]', text)
+                and not any(name in text for name in names)):
+            continue
+        starts = {start for start, _ in cds}
+        for word in re.finditer(r'[^\s=<>()|;&]+', text):
+            at = word[0]
+            if re.search(r'[*?[]', os.path.basename(at)):
+                at = os.path.dirname(at)
+                # A folder that the shell gives, looked for as in is_named
+                after_paren = text[word.start() - 1:word.start()] == ')' and at.startswith('/')
+                shell = shell_text(raw, True) if is_run and (after_paren or re.search(r'[$`]', at)) else ''
+                if (re.search(r'[$`]', shell[word.start():word.start() + len(at)])
+                        or after_paren and shell[word.start() - 1:word.start()] == ')'):
+                    named |= set(folders)
+                    continue
+            if not re.fullmatch(r'[./]*', at) and not any(name in at for name in names):
+                continue
+            if word.start() in starts:
+                continue
+            cwd = entered(cds, word.start())
+            bare = cwd is None and bool(cds) and cds[0][0] < word.start()
+            named |= {file for file, one in folders.items() if is_in(os.path.expanduser(at), one, cwd, bare)}
+    return named
 
 
 def main(path):
     records = []
-    with open(path, encoding='utf-8') as file:
+    # A line that a crash cut inside a character fails to parse, as any line that is no record
+    with open(path, encoding='utf-8', errors='replace') as file:
         for line in file:
             try:
                 record = json.loads(line)
@@ -184,57 +776,268 @@ def main(path):
             # A line that is no record, as a list, is no part of the context
             if isinstance(record, dict):
                 records.append(record)
-    # Every earlier rendering the transcript names
-    renderings = {path for record in records for text in strings(record) for path in PREVIOUS.findall(text)}
+    # Every earlier rendering the transcript names, with every other one on disk in their folders,
+    # as a read of a folder may show it, each file read whole at most once,
+    # with its lines as it is now and the time it last changed,
+    # as a read before that may show another one,
+    # the other ones' lines read only once a call may show them
+    previous = {path for record in records for text in strings(record) for path in PREVIOUS.findall(text)}
+    disk, changed = {}, {}
+    for file in previous.union(*map(files_in, {os.path.dirname(path) for path in previous})):
+        lines, mtime = on_disk(file, file in previous)
+        if lines is not None or file in previous:
+            disk[file], changed[file] = lines, mtime
+    renderings = set(disk)
+    folders = {file: folders_of(file) for file in renderings}
     # Each read of an earlier rendering, through any tool, as Read or a Bash `sed`, by its call,
     # as the rendering it names in its input and how it read it,
-    # and each rendering as all the session's reads of it show it, by line number,
-    # and its thinking lines
-    reads = {'read': {}, 'disk': {}, 'shown': {}}
-    shown = {}
+    # or as the rendering whose read saved the output that it names, read with no numbers,
+    # each rendering as all the session's reads of it show it, by line number,
+    # each output that a read of a rendering saved, by its path,
+    # with that rendering and the timestamp that `called` holds for that read,
+    # and each call that names renderings' folders but no rendering or saved output,
+    # with those renderings,
+    # each call's timestamp, or for a read of a saved output,
+    # that of the read of the rendering whose lines the output holds,
+    # and the folders that each call's commands run in, as its `cd` commands enter them,
+    # with None for one that is not known,
+    # as the one it starts in, unless a `cd` starts it,
+    # each `rg` call that lists by heading, with whether it numbers lines,
+    # and the renderings that a call may show, as it names them or their folder,
+    # a Bash call enters their folder by `cd`, or any folder by a `cd` whose folder is not known,
+    # or its result names them
+    reads, shown, saved, folder_reads, called, run_in, headings, shows = {}, {}, {}, {}, {}, {}, {}, set()
+
+    def is_current(file, call):
+        """Return whether a rendering is on disk, unchanged since a read that may show it,
+        by the time it last changed against the read's timestamp,
+        so that its lines on disk are the ones that the read may show."""
+        return disk[file] is not None and changed[file] <= called.get(call, math.inf)
     for record in records:
         for part in (record.get('message') or {}).get('content') or []:
             if not isinstance(part, dict):
                 continue
             if part.get('type') == 'tool_use':
-                named = [path for text in strings(part.get('input')) for path in renderings if path in text]
-                if named:
-                    command = str((part.get('input') or {}).get('command', ''))
+                called[part.get('id')] = seconds(record.get('timestamp'))
+                command = str((part.get('input') or {}).get('command', ''))
+                cwds = {folder for _, raw, _, after in texts_of(part.get('input')) for _, folder in cds_of(raw, after)}
+                run_in[part.get('id')] = (cwds if re.match(r'\s*(?:cd|pushd)(?![^\s;&|()<>])', command)
+                                          else cwds | {None})
+                if RG_HEADING.search(command):
+                    headings[part.get('id')] = bool(RG_NUMBERED.search(command))
+                # A rendering gone or changed since the read first,
+                # as a relative path may name several, and a read of such a one loses more
+                named = sorted((path for path in renderings if is_named(part.get('input'), path)),
+                               key=lambda path: (is_current(path, part.get('id')), path))
+                shows |= set(named)
+                # A Bash call may show any rendering of a folder that it enters by `cd`, unnamed,
+                # and any rendering at all when cds_of knows no folder for a `cd`,
+                # as for `cd "$R"` or a `cd` in a subshell
+                if part.get('name') == 'Bash':
+                    entered_folders = {folder and real_path(folder) for folder in cwds}
+                    shows |= {file for file in renderings if None in entered_folders or folders[file] & entered_folders}
+                outputs = [path for path in saved if is_named(part.get('input'), path)]
+                # A call may show the renderings of each folder that it names,
+                # whatever else it names, as `grep -h x <folder>/r.md <folder>/*.md`
+                files = folders_named(part.get('input'), folders)
+                shows |= files
+                if outputs and not named:
+                    reads[part.get('id')] = (saved[outputs[0]][0], None)
+                    called[part.get('id')] = saved[outputs[0]][1]
+                elif named:
                     sed = SED.search(command)
-                    how = ('read' if part.get('name') == 'Read'
-                           else (int(sed[1]), int(sed[2] or sed[1]), bool(SED_ALONE.fullmatch(command))) if sed
-                           else None)
-                    reads['read'][part.get('id')] = (named[0], how)
-            elif part.get('type') == 'tool_result' and part.get('tool_use_id') in reads['read']:
-                file, how = reads['read'][part.get('tool_use_id')]
-                for number, _, text in numbered(result_text(part), how):
-                    if number is not None:
-                        shown.setdefault(file, {})[number] = text
-    reads['shown'] = {file: (lines, thinking_numbers(lines)) for file, lines in shown.items()}
-    # From the last compaction on, with the messages it kept word for word right after its summary,
+                    how = 'read' if part.get('name') == 'Read' else (int(sed[1]), int(sed[2] or sed[1])) if sed else None
+                    # A read that names several renderings numbers no line of them,
+                    # as it may read either
+                    reads[part.get('id')] = (named[0], how if len(named) == 1 else None)
+                elif files:
+                    folder_reads[part.get('id')] = files
+            elif part.get('type') == 'tool_result':
+                result = result_text(part)
+                shows |= {file for file in renderings - previous - shows if os.path.basename(file) in result}
+                if part.get('tool_use_id') in reads:
+                    file, how = reads[part.get('tool_use_id')]
+                    output = SAVED.match(result)
+                    if output:
+                        saved[output[1]] = (file, called.get(part.get('tool_use_id'), math.inf))
+                    for number, _, text in numbered(result, how):
+                        if number is not None:
+                            shown.setdefault(file, {})[number] = text
+    for file in shows - previous:
+        disk[file], changed[file] = on_disk(file)
+    # The thoughts of every earlier rendering that a call may show,
+    # as it is now and as the session's reads show it,
+    # but for those that one shows outside its thinking too, as a `fi`,
+    # and every line that a passage of thinking holds, those included
+    thought, other = set(), set()
+    for lines in list(disk.values()) + list(shown.values()):
+        thinking, rest = thinking_lines(lines or {})
+        thought |= thinking
+        other |= rest
+    passage = set(thought)
+    thought -= other
+
+    def shown_before(file, number):
+        """Return whether the session's numbered reads show every line of a rendering
+        before a line of it, given by its number, or None when the line has none,
+        as `thought` then holds any passage that runs into the line."""
+        return number is not None and all(one in shown.get(file, {}) for one in range(1, number))
+
+    def known(files, call):
+        """Return every line that a passage of thinking holds,
+        when the renderings given are on disk, unchanged since the read that may show them,
+        per is_current, and so every passage of theirs that it shows is known, else None."""
+        return passage if all(is_current(file, call) for file in files) else None
+
+    # A line that a `grep` or `rg` lists from a rendering, after its path and maybe its number,
+    # and a path alone on its line, as `rg --heading` puts before the lines it lists
+    names = '|'.join(re.escape(os.path.basename(file)) for file in renderings)
+    listed = re.compile(r'^((?:\S*/)?(?:' + names + r'))[:-](?:(\d+)[:-])?') if names else None
+    heading = re.compile(r'(?:\S*/)?(?:' + names + r')') if names else None
+
+    def unlisted(text, call):
+        """Return a call's result without the lines that it lists from a rendering
+        that are thinking,
+        as a `grep` of several files or of a folder lists them, which may name no rendering,
+        or as an `rg` call that lists by heading lists them after a line of their path alone,
+        up to the next such line or the result's end,
+        or when it numbers them, up to a blank line, as a blank line of theirs then has a number:
+        those that are thoughts,
+        and, as the rendering may be gone or changed since the read and `thought` lack them,
+        those of a passage among the lines it lists after the same path, per passages and known,
+        and those of a rendering gone or changed since the read, per is_current,
+        before the first record that it lists after the same path,
+        as a read of the rendering loses them,
+        unless shown_before holds for each in every rendering that the path names,
+        a relative path naming those of its name in the folders that the call runs in
+        whose file holds its lines, when each folder is known and one holds them."""
+        if listed is None:
+            return text
+        lines, by_path, under, is_numbered = text.split('\n'), {}, None, headings.get(call)
+        # Each line as it reads without its color and erase codes
+        for i, line in enumerate(COLOR.sub('', text).split('\n')):
+            at = listed.match(line)
+            if at:
+                by_path.setdefault(at[1], []).append((i, line[at.end():], int(at[2]) if at[2] else None))
+            elif is_numbered is not None and heading.fullmatch(line):
+                under = line
+            elif is_numbered and not line:
+                under = None
+            elif under is not None:
+                number = re.match(r'(\d+)[:-]', line) if is_numbered else None
+                by_path.setdefault(under, []).append(
+                    (i, line[number.end():], int(number[1])) if number else (i, line, None))
+        cut = set()
+        cwds = run_in.get(call, {None})
+        for at, listing in by_path.items():
+            files = [file for file in renderings if is_named(at, file)]
+            # A relative path names those in the folders that the call runs in
+            # whose file holds its lines,
+            # when each folder is known and one holds them,
+            # as a command may run elsewhere, as in `bash -c 'cd <folder> && grep …'`
+            if files and None not in cwds and not at.startswith('/'):
+                there = [path for path in (os.path.join(cwd, at) for cwd in cwds) if holds(path, listing)]
+                files = [file for file in files if any(is_named(path, file) for path in there)] if there else files
+            if files:
+                rests = [rest for _, rest, _ in listing]
+                flags = passages(rests, known(files, call))
+                cut |= {i for (i, rest, _), is_thought in zip(listing, flags) if is_thought or rest in thought}
+                if not all(is_current(file, call) for file in files):
+                    cut |= {i for i, _, number in listing[:first_record(rests)]
+                            if not all(shown_before(file, number) for file in files)}
+        return '\n'.join(line for i, line in enumerate(lines) if i not in cut)
+
+    def unread(part):
+        """Return a tool result's text without its lines that a `grep` lists from a rendering
+        and that are thinking, per unlisted, and without the passages of thinking that it shows,
+        per unthought, whatever call made it,
+        as a read of a rendering that `reads` does not know for one then drops too much
+        rather than shows thinking,
+        unless it leaves out a passage's `[thinking] ` line, as a slice or a `grep` may,
+        a read that `reads` knows for one losing the thoughts it quotes too, per unquoted,
+        and when the rendering is gone or changed since the read, per is_current,
+        the lines before its first record, as they may be thinking,
+        unless the read is numbered and shown_before holds for its first line,
+        and a call that names a rendering's folder, but no rendering or saved output,
+        losing the thinking it shows,
+        its passages ending per passages and known,
+        but keeping the lines before its first record, as it may list other files."""
+        call = part.get('tool_use_id')
+        text = unlisted(result_text(part), call)
+        if call in folder_reads:
+            return unquoted(unthought(text, known(folder_reads[call], call)), thought)
+        if call not in reads:
+            return unthought(text)
+        file, how = reads[call]
+        cut = unquoted(unthought(text), thought)
+        if is_current(file, call):
+            return cut
+        first = next((number for number, _, _ in numbered(text, how) if number is not None), None)
+        return cut if shown_before(file, first) else from_record(cut)
+    # The records of the live context:
+    # those on the chain from the newest message back by `parentUuid`,
+    # as Claude Code rebuilds a session, which leaves out a branch that a rewind took out,
+    # up to the last compaction's boundary, which has no parent,
+    # with the other records of each response on it, which share its message's ID,
+    # and the tool results that answer them, as a response's tool calls branch off side by side
+    def is_shown(record):
+        attachment = record.get('attachment') or {}
+        return (record.get('type') in ('user', 'assistant')
+                or record.get('type') == 'attachment' and attachment.get('type') == 'queued_command')
+    by_uuid = {record['uuid']: record for record in records if record.get('uuid')}
+    live, record = set(), next((one for one in reversed(records) if is_shown(one)), None)
+    while record is not None and record.get('uuid') not in live:
+        live.add(record.get('uuid'))
+        record = by_uuid.get(record.get('parentUuid'))
+    responses = {(by_uuid[uuid].get('message') or {}).get('id') for uuid in live if uuid in by_uuid} - {None}
+    live |= {uuid for uuid, record in by_uuid.items() if (record.get('message') or {}).get('id') in responses}
+    calls = {part.get('id') for uuid in live for part in content_of(by_uuid.get(uuid))
+             if part.get('type') == 'tool_use'}
+    live |= {uuid for uuid, record in by_uuid.items() if any(
+        part.get('type') == 'tool_result' and part.get('tool_use_id') in calls for part in content_of(record))}
+    held = [record for record in records if record.get('uuid') in live]
+    # With the messages a compaction kept word for word right after its summary,
     # else right after the boundary when it names no summary,
     # as the session saw them, though the transcript holds them before it,
-    # as that is all the session holds; else from the start
-    marks = [i for i, record in enumerate(records)
-             if record.get('type') == 'system' and record.get('subtype') == 'compact_boundary']
-    held = records[marks[-1] if marks else 0:]
-    if marks:
-        kept = ((records[marks[-1]].get('compactMetadata') or {}).get('preservedMessages') or {})
-        before = {record.get('uuid'): record for record in records[:marks[-1]]}
-        preserved = [before[uuid] for uuid in kept.get('uuids') or [] if uuid in before]
+    # by their IDs,
+    # or for an older Claude Code, as the chain from the last of them back to the first
+    boundary = held[0] if held and held[0].get('subtype') == 'compact_boundary' else None
+    if boundary is not None:
+        metadata = boundary.get('compactMetadata') or {}
+        kept = metadata.get('preservedMessages') or metadata.get('preservedSegment') or {}
+        uuids = kept.get('uuids')
+        if uuids is None and kept.get('tailUuid'):
+            uuids, record = [], by_uuid.get(kept['tailUuid'])
+            while record is not None and record.get('uuid') not in uuids:
+                uuids.insert(0, record.get('uuid'))
+                is_head = record.get('uuid') == kept.get('headUuid')
+                record = None if is_head else by_uuid.get(record.get('parentUuid'))
+        preserved = [by_uuid[uuid] for uuid in uuids or [] if uuid in by_uuid]
+        if len(preserved) < len(uuids or []) or 'headUuid' in kept and (uuids or [None])[0] != kept['headUuid']:
+            print('live-context: messages the last compaction kept are missing', file=sys.stderr)
         anchor = kept.get('anchorUuid')
         at = next((i + 1 for i, record in enumerate(held) if anchor and record.get('uuid') == anchor), 1)
         held = held[:at] + preserved + held[at:]
     parts = []
     for record in held:
         attachment = record.get('attachment') or {}
-        # A prompt that came while a turn ran, as a task or a withdrawal, is the user's
+        # A prompt that came while a turn ran, as a task or a withdrawal, is the user's,
+        # an attachment that brings a file or a skills' text, as a folder's CLAUDE.md,
+        # shows as a mark of its kind and what it brings, as the rendering leaves its text out,
+        # and the others, the harness's own records, as of the tools it defers, show as nothing
         if record.get('type') == 'attachment' and attachment.get('type') == 'queued_command':
-            role, text = 'user', text_of(attachment.get('prompt'), reads)
+            role, text = 'user', text_of(attachment.get('prompt'), unread)
+        elif record.get('type') == 'attachment':
+            file = attachment.get('displayPath') or attachment.get('filename') or attachment.get('path')
+            # A skills' text names its skills, and the CLAUDE.md files' instructions their paths
+            names = [one.get('name') or one.get('path') for key in ('skills', 'files')
+                     for one in attachment.get(key) or [] if isinstance(one, dict)]
+            what = file or ', '.join(str(one) for one in names if one)
+            role, text = 'user', f"[attachment {attachment.get('type')}: {what}]" if what else ''
         elif record.get('type') in ('user', 'assistant'):
             message = record.get('message') or {}
             role = message.get('role') or record.get('type')
-            text = text_of(message.get('content'), reads)
+            text = text_of(message.get('content'), unread)
         else:
             continue
         if text.strip():
@@ -243,4 +1046,11 @@ def main(path):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    # The transcript's path, maybe as the skill gives it, with `~` and `*`, matching one file,
+    # or a file's own path, which may hold a `[`
+    path = os.path.expanduser(sys.argv[1]) if len(sys.argv) == 2 else ''
+    found = [path] if os.path.isfile(path) else [one for one in glob.glob(path) if os.path.isfile(one)] if path else []
+    if len(found) != 1:
+        print('usage: live-context <transcript path or pattern matching one file>', file=sys.stderr)
+        sys.exit(2)
+    main(found[0])

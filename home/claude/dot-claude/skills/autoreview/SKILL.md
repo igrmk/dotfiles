@@ -513,8 +513,43 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   or for a subagent, `~/.claude/projects/*/<this session's ID>/subagents/agent-<agent ID>.jsonl`.
   That is its last compaction summary, the messages that compaction kept,
   and every message, tool call and result after it, whole,
-  so that the new one holds what the old one held.
-  It holds no thinking, as a model's reasoning handed to another can trip the model's safeguards.
+  so that the new one holds what the old one held,
+  but for images and the attachments of files or skills, which it gives as marks.
+  It holds no thinking, its own or what its reads of earlier renderings quote,
+  but for the rest of a passage whose `[thinking] ` line such a read leaves out
+  when the script does not know it for one,
+  or when its rendering is gone or changed since the read
+  and the session's numbered reads do not show both those lines
+  and the passage's `[thinking] ` line,
+  as a model's reasoning handed to another can trip the model's safeguards,
+  so every tool result loses each passage of thinking that it shows,
+  from its `[thinking] ` line, after any path that a listing puts before it,
+  to the next record with no path before it, or the result's end, whatever call made it,
+  but for a `grep` that lists a rendering's lines after its path, or a read of its folder,
+  as below,
+  as a read of an earlier rendering that the script does not know for one
+  then drops too much rather than shows thinking,
+  unless it leaves out a passage's `[thinking] ` line, as a slice or a `grep` may,
+  and, as a read of an earlier rendering may start inside a passage,
+  a read that the script knows for one loses each line that matches a line of that thinking,
+  unless the renderings also show that line outside their thinking,
+  and when its rendering is gone or changed since the read,
+  every line before its first record, as it may be thinking,
+  unless the read is numbered and the session's numbered reads show every line of the rendering
+  before it.
+  For a read of a saved output of a rendering,
+  "since the read" means since the read of the rendering whose lines the output holds,
+  through any saved outputs between them.
+  A `grep` that lists a rendering's lines after its path,
+  and a read of a rendering's folder that names no rendering or saved output,
+  as a `grep -h` or a `cat` of a glob of the folder,
+  lose such lines too, and each passage of thinking that they show,
+  up to the next line that no passage holds
+  when the renderings are on disk, unchanged since the read,
+  and a passage of theirs holds its first line,
+  else up to the next record that they show, or their end,
+  as any line after a passage, as another file's,
+  may then be thinking of a rendering that is gone or changed since the read.
 - Start a reviewer as the "Start a reviewer" section says, with the old one's model and level,
   from its settings file entry when it has one, else the arguments',
   as the new one holds the old one's whole live context,
