@@ -1,14 +1,18 @@
 import { expect, test } from 'claude-code/testing'
-import { countsOf, newFindingsOf } from './register'
+import { countsOf, fieldsOf, newFindingsOf } from './register'
 
 // A review file's findings, as the review-file skill lays them out, under its header
 const file = (...findings: string[]) => `# Review of the work\n\n## Status\n\nNothing left.\n\n## Findings\n\n${findings.join('\n\n')}\n`
+// A finding as the review-file skill lays it out, given its severity as a reply gives it,
+// as `minor, judgment call`, with its marks in fields of their own
 const finding = (id: string, status: string, category: string, severity: string, more = '') =>
   [
     `### ${id}. A summary of ${id}`,
     `- Status: ${status}`,
     `- Category: ${category}`,
-    `- Severity: ${severity}`,
+    `- Severity: ${severity.split(', ')[0]}`,
+    ...(severity.includes('judgment call') ? ['- Judgment call: yes'] : []),
+    ...(severity.includes('plausible') ? ['- Confidence: plausible'] : []),
     '- Path: home/a.ts:1',
     ...(more === '' ? [] : [more]),
     '- Details: What is wrong.',
@@ -17,11 +21,11 @@ const finding = (id: string, status: string, category: string, severity: string,
 test('countsOf counts the findings by status, severity and category, each by letter', () => {
   const counts = countsOf(
     file(
-      finding('A1', 'Open', 'correctness', 'critical'),
-      finding('A2', 'Fixed', 'docs', 'minor, judgment call'),
-      finding('B1', 'Fixed', 'docs', 'major'),
-      finding('B2', 'Question', 'style', 'minor, plausible'),
-      finding('XTY1', 'Declined', 'robustness', 'major'),
+      finding('A1', 'open', 'correctness', 'critical'),
+      finding('A2', 'fixed', 'docs', 'minor, judgment call'),
+      finding('B1', 'fixed', 'docs', 'major'),
+      finding('B2', 'question', 'style', 'minor, plausible'),
+      finding('XTY1', 'declined', 'robustness', 'major'),
     ),
   )
   expect(counts).toEqual({
@@ -42,13 +46,31 @@ test('countsOf reads the category and severity at the end of the heading of an o
   })
 })
 
+test('countsOf counts an older file\'s severity with a mark after it in its field', () => {
+  const older = '### A1. A summary\n- Status: fixed\n- Category: style\n- Severity: minor, judgment call\n- Path: home/a.ts:1'
+  const counts = countsOf(file(older))
+  expect(counts.severities).toEqual({ minor: { A: 1 } })
+  expect(counts.uncounted).toEqual([])
+})
+
+test('fieldsOf reads the fields after a mark\'s field, whose label holds a space', () => {
+  // Laid out as the review-file skill gives a reviewer's finding, its round right after its marks
+  const block = [
+    '### A1. A summary', '- Status: fixed', '- Category: style', '- Severity: minor', '- Judgment call: yes',
+    '- Confidence: plausible', '- Round: 3', '- Path: home/a.ts:1', '- Details: What is wrong.',
+  ].join('\n')
+  expect(fieldsOf(block).split('\n').map(line => line.split(':')[0])).toEqual([
+    '- Status', '- Category', '- Severity', '- Judgment call', '- Confidence', '- Round', '- Path', '- Details',
+  ])
+})
+
 test('countsOf names what each finding lacks and counts it only where it can', () => {
   const counts = countsOf(
     file(
       '### A1. No status\n- Category: docs\n- Severity: minor',
       finding('A2', 'Pending', 'docs', 'minor'),
-      finding('A3', 'Open', 'docs', 'severe'),
-      finding('A4', 'Open', 'naming', 'minor'),
+      finding('A3', 'open', 'docs', 'severe'),
+      finding('A4', 'open', 'naming', 'minor'),
     ),
   )
   expect(counts.statuses).toEqual({ open: { A: 2 } })
@@ -69,7 +91,7 @@ test('countsOf names the first three findings of a lack and how many more have i
 })
 
 test('countsOf counts a comment for an MR by its status alone, as it has no rating', () => {
-  const comment = '### A1. `home/a.ts:12`\n- Status: Posted\n\nThis call can throw.'
+  const comment = '### A1. `home/a.ts:12`\n- Status: posted\n\nThis call can throw.'
   expect(countsOf(file(comment))).toEqual({
     statuses: { posted: { A: 1 } },
     severities: {},
@@ -81,14 +103,14 @@ test('countsOf counts a comment for an MR by its status alone, as it has no rati
 test('countsOf counts no heading quoted in a code fence, and names one that counts nowhere else', () => {
   // A fence at a line's start, as an MR comment's suggestion block,
   // quoting a counted finding's heading and one that the file has nowhere else
-  const quoting = `${finding('A1', 'Fixed', 'docs', 'minor')}\n\n\`\`\`\n### A2. A summary of A2\n### A9. Only quoted\n\`\`\``
-  const counts = countsOf(file(quoting, finding('A2', 'Open', 'docs', 'minor')))
+  const quoting = `${finding('A1', 'fixed', 'docs', 'minor')}\n\n\`\`\`\n### A2. A summary of A2\n### A9. Only quoted\n\`\`\``
+  const counts = countsOf(file(quoting, finding('A2', 'open', 'docs', 'minor')))
   expect(counts.statuses).toEqual({ fixed: { A: 1 }, open: { A: 1 } })
   expect(counts.uncounted).toEqual(['A9 has its heading in a code fence'])
 })
 
 test('countsOf takes a heading indented in a field for no heading at all', () => {
-  const quoting = finding('A1', 'Fixed', 'docs', 'minor', '- Fix: Write it as\n  ### A9. Only quoted')
+  const quoting = finding('A1', 'fixed', 'docs', 'minor', '- Fix: Write it as\n  ### A9. Only quoted')
   expect(countsOf(file(quoting)).uncounted).toEqual([])
 })
 
@@ -98,15 +120,15 @@ const result = (...findings: string[]) => `Result for snapshot c95922fd.\n\nThe 
 test('newFindingsOf counts the new findings of its own letter by severity, and raises every letter', () => {
   const { found, highest, given } = newFindingsOf(
     result(
-      finding('A7', 'Open', 'docs', 'minor'),
-      finding('A8', 'Open', 'correctness', 'major'),
-      finding('A9', 'Open', 'docs', 'minor, judgment call'),
+      finding('A7', 'open', 'docs', 'minor'),
+      finding('A8', 'open', 'correctness', 'major'),
+      finding('A9', 'open', 'docs', 'minor, judgment call'),
       // Older than A's highest, so not new
-      finding('A5', 'Open', 'docs', 'critical'),
+      finding('A5', 'open', 'docs', 'critical'),
       // Another reviewer's, so not A's
-      finding('B12', 'Open', 'docs', 'critical'),
+      finding('B12', 'open', 'docs', 'critical'),
       // An outside finding, of no reviewer's letter
-      finding('XTY3', 'Open', 'docs', 'critical'),
+      finding('XTY3', 'open', 'docs', 'critical'),
     ),
     { A: 6, B: 10 },
     'A',
@@ -117,12 +139,12 @@ test('newFindingsOf counts the new findings of its own letter by severity, and r
 })
 
 test('newFindingsOf counts a new finding with no severity of the list as unrated', () => {
-  const { found } = newFindingsOf(result(finding('A7', 'Open', 'docs', 'severe'), '### A8. No fields'), {}, 'A')
+  const { found } = newFindingsOf(result(finding('A7', 'open', 'docs', 'severe'), '### A8. No fields'), {}, 'A')
   expect(found).toEqual({ unrated: 2 })
 })
 
 test('newFindingsOf counts a finding once however often the result heads it', () => {
-  const twice = result(finding('A7', 'Open', 'docs', 'minor'), finding('A7', 'Open', 'docs', 'minor'))
+  const twice = result(finding('A7', 'open', 'docs', 'minor'), finding('A7', 'open', 'docs', 'minor'))
   expect(newFindingsOf(twice, { A: 6 }, 'A').found).toEqual({ minor: 1 })
 })
 
@@ -145,11 +167,11 @@ test('newFindingsOf reads a severity with a mark after it at a heading\'s end', 
 })
 
 test('newFindingsOf counts nothing as new for a session with no letter', () => {
-  const { found, highest } = newFindingsOf(result(finding('A7', 'Open', 'docs', 'minor')), {}, undefined)
+  const { found, highest } = newFindingsOf(result(finding('A7', 'open', 'docs', 'minor')), {}, undefined)
   expect(found).toEqual({})
   expect(highest).toEqual({ A: 7 })
 })
 
 test('newFindingsOf counts a finding numbered as its letter\'s highest as no new one', () => {
-  expect(newFindingsOf(result(finding('A6', 'Open', 'docs', 'minor')), { A: 6 }, 'A').found).toEqual({})
+  expect(newFindingsOf(result(finding('A6', 'open', 'docs', 'minor')), { A: 6 }, 'A').found).toEqual({})
 })

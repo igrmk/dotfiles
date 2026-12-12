@@ -22,7 +22,7 @@ const empty = (): Rounds => ({ reviewers: {}, highest: {} })
 const task = (commit: string, skill = 'check-fixes') => `Snapshot ${commit}: run /${skill} on this report.\n/repo: ${commit}`
 const withdrawal = (commit: string) => `Withdraw snapshot ${commit}.\n\nDrop the task.`
 const finding = (id: string, severity: string) =>
-  `### ${id}. A summary\n- Status: Open\n- Category: docs\n- Severity: ${severity}\n- Path: home/a.ts:1`
+  `### ${id}. A summary\n- Status: open\n- Category: docs\n- Severity: ${severity}\n- Path: home/a.ts:1`
 const result = (commit: string, ...findings: string[]) =>
   `Result for snapshot ${commit}.\n\n${findings.length === 0 ? 'Nothing left.' : findings.join('\n\n')}`
 const sent = (all: Rounds, text: string, at: number) => noteSentIn(all, 'rw-a', undefined, text, at, false, undefined)

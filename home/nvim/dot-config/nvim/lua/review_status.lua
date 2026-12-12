@@ -1,4 +1,4 @@
--- Color the status and the severity of each finding in review files,
+-- Color the status and a critical or major severity of each finding in review files,
 -- the *.review files of code review findings,
 -- in the `- Status:` field right under each finding's heading and in its `- Severity:` field.
 -- The marks are drawn at each redraw for the rows on screen,
@@ -12,23 +12,23 @@ local ns = vim.api.nvim_create_namespace('review_status')
 -- green for what needs nothing more from the user, as fixed, accepted or posted,
 -- blue for what is declined
 local groups = {
-    Open     = 'ReviewStatusOpen',
-    Question = 'ReviewStatusQuestion',
-    Disputed = 'ReviewStatusOpen',
-    Fixed    = 'ReviewStatusDone',
-    Accepted = 'ReviewStatusDone',
-    Posted   = 'ReviewStatusDone',
-    Declined = 'ReviewStatusDeclined',
+    open     = 'ReviewStatusOpen',
+    question = 'ReviewStatusQuestion',
+    disputed = 'ReviewStatusOpen',
+    fixed    = 'ReviewStatusDone',
+    accepted = 'ReviewStatusDone',
+    posted   = 'ReviewStatusDone',
+    declined = 'ReviewStatusDeclined',
 }
 
--- A critical severity as a badge, a major one as red text, a minor one as dim text
+-- A critical severity and a major one in colors of their own,
+-- and a minor one in the text's own color
 local severities = {
     critical = 'ReviewSeverityCritical',
     major    = 'ReviewSeverityMajor',
-    minor    = 'ReviewSeverityMinor',
 }
 
--- Under any other colorscheme than hull, its diff, warning and comment colors,
+-- Under any other colorscheme than hull, its diff and warning colors,
 -- with a critical severity as a bold badge of the red of Removed
 local links = {
     ReviewStatusOpen     = 'Removed',
@@ -36,15 +36,18 @@ local links = {
     ReviewStatusDone     = 'Added',
     ReviewStatusDeclined = 'Changed',
     ReviewSeverityMajor  = 'Removed',
-    ReviewSeverityMinor  = 'Comment',
 }
+
+-- Under hull, a near-white red for a critical severity and a near-white yellow for a major one,
+-- hardcoded as hull has no group of either
+local critical_color = { gui = '#ffd9d9', cterm = 224 }
+local major_color    = { gui = '#fff09f', cterm = 229 }
 
 -- Define the status and severity colors for the current colorscheme.
 -- Under hull, a status is a badge:
 -- its removed and added diff lines, its black text on the yellow of MatchParen for a question
 -- and on the blue of Changed for a declined one,
--- and a critical severity is the bold badge of DiffText,
--- a major one the red of Removed and a minor one the gray of diffLine.
+-- and a critical severity is a near-white red in bold and a major one a near-white yellow.
 local function set_colors()
     if vim.g.colors_name ~= 'hull' then
         for group, link in pairs(links) do
@@ -73,9 +76,15 @@ local function set_colors()
         bg = changed.fg, ctermbg = changed.ctermfg,
         default = true,
     })
-    vim.api.nvim_set_hl(0, 'ReviewSeverityCritical', { link = 'DiffText', default = true })
-    vim.api.nvim_set_hl(0, 'ReviewSeverityMajor', { link = 'Removed', default = true })
-    vim.api.nvim_set_hl(0, 'ReviewSeverityMinor', { link = 'diffLine', default = true })
+    vim.api.nvim_set_hl(0, 'ReviewSeverityCritical', {
+        fg = critical_color.gui, ctermfg = critical_color.cterm,
+        bold = true,
+        default = true,
+    })
+    vim.api.nvim_set_hl(0, 'ReviewSeverityMajor', {
+        fg = major_color.gui, ctermfg = major_color.cterm,
+        default = true,
+    })
 end
 
 -- Color the statuses and severities on the rows on screen of a window showing a review file.
@@ -84,8 +93,10 @@ local function on_win(_, _, buf, toprow, botrow)
     local lines = vim.api.nvim_buf_get_lines(buf, toprow, botrow + 1, false)
     for i, line in ipairs(lines) do
         local col, status = line:match('^%- Status: ()(%a+)%s*$')
-        local group = groups[status]
-        -- A severity may have a mark after it, as `minor, judgment call` or `major, plausible`
+        -- A status is lowercase, or capitalized in an older review file
+        local group = status and groups[status:lower()]
+        -- In an older review file, a severity may have a mark after it,
+        -- as `minor, judgment call` or `major, plausible`
         if not group then
             col, status = line:match('^%- Severity: ()(%a+)')
             group = severities[status]

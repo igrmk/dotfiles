@@ -110,9 +110,9 @@ const NAME = /^rw-[a-z]$/
 // and empty for a heading on the file's last line
 const FINDING = /^### (([A-Z]+)\d+)\.([^\n]*)(?=\n?([^\n]*))/gm
 // A finding's severity, in its `- Severity:` field, as `- Severity: major`,
-// or before a judgment call or plausible mark,
-// as `- Severity: minor, judgment call` or `- Severity: major, plausible`,
-// per the review-file skill
+// per the review-file skill,
+// or before a judgment call or plausible mark, as an older review file gives it,
+// as `- Severity: minor, judgment call` or `- Severity: major, plausible`
 const SEVERITY_FIELD = /^- Severity: (critical|major|minor)(?:,[^\n]*)?\s*$/m
 // A finding's severity, after its category at the end of its heading, as `(correctness, major)`,
 // or before a judgment call or plausible mark,
@@ -139,12 +139,13 @@ function ratingOf(heading: string, block: string): { category?: string; severity
   }
 }
 // A finding's fields as the review-file skill puts them, right under its heading:
-// the run of `- Name:` lines after the heading's line and any blank lines,
+// the run of `- Name:` lines, a name of one word or more, as `- Judgment call:`,
+// after the heading's line and any blank lines,
 // so that a field quoted in its Details counts as none of its own
-function fieldsOf(block: string): string {
+export function fieldsOf(block: string): string {
   const lines = block.split('\n').slice(1)
   const from = lines.findIndex(line => line.trim() !== '')
-  const to = lines.findIndex((line, i) => i >= from && !/^- [A-Z][A-Za-z]*:/.test(line))
+  const to = lines.findIndex((line, i) => i >= from && !/^- [A-Z][A-Za-z ]*:/.test(line))
   return from < 0 ? '' : lines.slice(from, to < 0 ? lines.length : to).join('\n')
 }
 // A text with each line of its fenced code, fences included, blanked to spaces,

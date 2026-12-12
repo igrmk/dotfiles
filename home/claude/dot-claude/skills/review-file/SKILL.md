@@ -36,6 +36,7 @@ the file keeps every finding in place, per the "The file" section.
   `Open`, `Question` for a finding that waits only on the user's decision, `Disputed`, `Fixed`,
   `Accepted` for a finding that is no judgment call and whose own Fix asks to change nothing,
   `Declined`, or `Posted` for a comment posted on a colleague's MR, per the `review-human` skill.
+  Write the status in its field in lowercase, as `- Status: open`.
   A judgment call left as is is Declined, per the `format-findings` skill,
   so that `/check-fixes` weighs its reason.
   When none of them fits a finding, give it the closest,
@@ -49,8 +50,9 @@ the file keeps every finding in place, per the "The file" section.
   in place of the parentheses that end a finding's heading in a reply,
   so that its heading is its number and summary alone, as `### A12. Query runs once per row`,
   except a comment for an MR, which carries neither, per the `review-human` skill.
-  Mark a judgment call after its severity, as `- Severity: minor, judgment call`,
-  and a finding that its review found only plausible so too, as `- Severity: major, plausible`.
+  Right after its severity, give a judgment call a `- Judgment call: yes` field,
+  then a finding that its review found only plausible a `- Confidence: plausible` field,
+  and no other finding either of them.
 - In the "Status" section, give a plain line per status that has findings, with their numbers,
   such as `Open: A3`, in the order of the statuses above, each line's numbers in the file's order,
   wrapped per the `reflow` skill,
@@ -117,6 +119,8 @@ the file keeps every finding in place, per the "The file" section.
   to put it in this one,
   such as a file with `## Open`, `## Fixed` and `## Declined` sections
   in place of `- Status:` fields, or with each finding's category and severity in its heading,
+  or with a status capitalized in its `- Status:` field, as `- Status: Fixed`,
+  or with a mark after its severity, as `- Severity: minor, judgment call`,
   or with a status this skill no longer has, as `Dropped`, which is now `Fixed`,
   its `- Dropped:` field going into its `- Fix:` field.
   Then rename a `.md` file to `.review`, where the editor colors the statuses,
@@ -137,11 +141,13 @@ keeps one file for the findings of all of them, with no letter in its name.
 - Add each finding as it arrives, keeping the reviewer's wording,
   and give it the layout of the "The file" section where it lacks it:
   plain labels, its category and severity in their fields, assessed by you where it lacks them,
-  its locations per the "Paths" section,
+  its marks in fields of their own, a `- Round:` field right after its severity and marks,
+  with the number of the round whose result brought it, as the `autoreview` skill counts them,
+  so that the user finds a round's findings by that number, its locations per the "Paths" section,
   and wrapped per the "The file" section.
   Replace it when the reviewer renders it again, such as with its Path's line moved,
   or as partly fixed, with a `- Progress:` field,
-  keeping the outcome fields this session gave it, and its status,
+  keeping the outcome fields this session gave it, its round, and its status,
   unless the rendering finds it left, which makes it Open, but for a Question one,
   which stays so until the user answers,
   or disputes its decline, which makes it Disputed,
@@ -150,9 +156,9 @@ keeps one file for the findings of all of them, with no letter in its name.
   per the "The file" section,
   and a category or severity outside the `format-findings` skill's lists
   to the one of its list it belongs to, else the closest.
-  Where no status, category or severity fits a finding,
-  tell the user in the reply that its list lacks one for it, in place of another finding,
-  as this session numbers no findings of its own.
+  Where no status, category or severity fits a finding, or no field holds what it has to say,
+  tell the user in the reply that its list or the format lacks one for it,
+  in place of another finding, as this session numbers no findings of its own.
 - Add each finding the user reports from outside the reviewers,
   such as a colleague's MR comment, as it comes, with a category and a severity you assess,
   and with who raised it and the label they gave it, if any, in its Details.

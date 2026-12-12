@@ -541,7 +541,10 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
 
 ## When findings arrive
 
-- Add them to the review file, one for all reviewers, per the `review-file` skill.
+- Add them to the review file, one for all reviewers, per the `review-file` skill,
+  each with the number of the round that brought it, as the Cockpit counts this session's rounds:
+  the rounds file's `reports`, plus one while it holds a `withdrawnReport`,
+  and so 0 for the findings of the first review.
 - Fix the findings of each result as it arrives, in the working tree,
   rather than wait for the slowest reviewer,
   and where a later result brings a better fix for a finding, make that one instead.
