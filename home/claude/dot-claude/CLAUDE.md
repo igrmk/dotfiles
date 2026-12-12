@@ -36,8 +36,8 @@
 - Make an obvious fix to your own work and report it, rather than proposing it and waiting.
 - Prefer the simplest solution that works,
   such as asking a session for what it can tell rather than inferring it from its transcript.
-- Once you change a skill or rule that you follow,
-  apply the change to the work you are doing under it, such as a review you run.
+- Once a skill or rule that you follow changes, by your edit or by a pull, read it again
+  and apply the change to the work you are doing under it, such as a review you run.
 - Make a change the user suggests once you agree with it, rather than asking whether to,
   except while you review,
   where it goes into a finding or a comment unless the user asks for the change.
