@@ -125,6 +125,7 @@ formulae=(
 	tidy-html5
 	tmux
 	tree-sitter-cli
+	typescript
 	uv
 	verapdf
 	vim
