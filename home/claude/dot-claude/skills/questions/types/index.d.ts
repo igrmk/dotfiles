@@ -1,0 +1,50 @@
+// One option of a question, as the AskUserQuestion dialog takes it
+export type Option = {
+  label: string
+  // What picking it means, drawn dim under its label
+  description?: string
+}
+
+// A question asked by or to the user that is still unanswered, as the model passed it
+export type Question = {
+  // Its number, such as `Q1`, kept for the whole conversation
+  id: string
+  question: string
+  // A word or two naming what it is about, drawn as a chip in front of it, such as `[Merge]`
+  header?: string
+  // What it is about, in a sentence or two
+  about?: string
+  // Its options, the recommended one first; none for a question answered in words
+  options: Option[]
+  // Whether the user may pick more than one option
+  multiSelect?: boolean
+  // Whether the user asked it, so that it shows in User's Qs, which Claude answers in the chat
+  isUsers?: boolean
+  // Its answer, once it is answered, as sent from the pane or passed with the question;
+  // empty for one the model passed as no longer to answer
+  answer?: string
+  // Whether a rewind of the conversation went back past it, or past its answer,
+  // so that the model no longer knows of it, which the pane marks
+  isRewound?: boolean
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    questions: {
+      // The questions the pane shows, answered or not, oldest first
+      questions: Shaped<Question[]>
+      // The labels the user picked, by question ID
+      picks: Shaped<Record<string, string[]>>
+      // The answer the user typed in a question's field, by question ID
+      typed: Shaped<Record<string, string>>
+      // The IDs of the oldest answered questions each pane dropped to keep the list within bounds,
+      // by the pane's ID
+      dropped: Shaped<Record<string, string[]>>
+      // Whether the question dialog is open, where the user answers instead of in the panes
+      dialog: Shaped<boolean>
+      // Whether Claude has passed the questions to the tool in this conversation,
+      // so that an empty pane means no question rather than none passed yet
+      filled: Shaped<boolean>
+    }
+  }
+}

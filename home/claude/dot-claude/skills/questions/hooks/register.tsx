@@ -1,0 +1,1096 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register, ToolCheckResult } from 'claude-code'
+
+import type { Question } from '../types'
+
+// The panes, each with the questions of one side:
+// those Claude asked the user, which the user answers in the pane,
+// and those the user asked, which Claude answers in the chat
+type Side = { id: string; title: string; isUsers: boolean; none: string }
+const CLAUDES: Side = {
+  id: 'questions',
+  title: "Claude's Qs",
+  isUsers: false,
+  none: 'No questions from Claude.',
+}
+const USERS: Side = {
+  id: 'questions-users',
+  title: "User's Qs",
+  isUsers: true,
+  none: 'No questions from the user.',
+}
+const SIDES = [CLAUDES, USERS]
+// The width the pane asks for, the same as autoreview's panes, which share the dock with these,
+// though a dock gets at most 45% of the terminal's columns
+const COLUMNS = 82
+// The tool the model passes the questions to,
+// and its full name, as the engine names a plugin's tool
+const TOOL = 'update'
+const NAME = `mcp__questions__${TOOL}`
+// The hotkeys of the options' buttons, in the order they are drawn
+const HOTKEYS = '123456789abcdefghijklmnopqrstuvwxyz'
+
+// Change a tag when its value's fields change:
+// it declines what an earlier version stored, which outlives a reload.
+// The shape tag of the list, which the hook that takes a kept list back checks too
+const SHAPE = 'questions-3'
+const questions = atom({ plugin: 'questions', key: 'questions' } as const, [] as Question[], { shape: SHAPE })
+const picks = atom({ plugin: 'questions', key: 'picks' } as const, {} as Record<string, string[]>, {
+  shape: 'picks-1',
+})
+const typed = atom({ plugin: 'questions', key: 'typed' } as const, {} as Record<string, string>, {
+  shape: 'typed-1',
+})
+const dropped = atom({ plugin: 'questions', key: 'dropped' } as const, {} as Record<string, string[]>, {
+  shape: 'dropped-2',
+})
+const filled = atom({ plugin: 'questions', key: 'filled' } as const, false, { shape: 'filled-1' })
+const dialog = atom({ plugin: 'questions', key: 'dialog' } as const, false, { shape: 'dialog-1' })
+// The answers the pane is sending, by question ID, unset until the answer is read,
+// so that a second press sends nothing,
+// and a tool call that lands before the prompt enters keeps the question answered
+const sending = new Map<string, string | undefined>()
+// The text each open question's answer field was drawn with,
+// and how many times the plugin changed it,
+// as a field keeps the user's typing over the text it was drawn with
+// until it is drawn with other text:
+// it gets new text, under a new key, only when the plugin changes the text
+const fields = new Map<string, { text: string; times: number }>()
+// The hotkeys of each open question's options, kept while it is drawn,
+// so that a question added or answered above it does not move them
+const hotkeysOf = new Map<string, string[]>()
+// Whether the plugin has asked Claude to fill the panes, so that a second `/questions` asks nothing
+let isFilling = false
+// What the plugin asks Claude when the panes are not filled in a conversation that has gone on,
+// as after the plugin was installed or reloaded,
+// since a command of the user's starts no turn that the tool's description could ask it in
+const FILL =
+  `Fill the question panes: call \`${NAME}\` with every question of this conversation still open ` +
+  'and the 10 latest answered ones of each pane, each with its `answer`, keeping any numbers they already have.'
+// What an empty pane says while Claude has not filled the panes in a conversation that has gone on
+const UNFILLED = 'Not filled yet: Claude fills it on its next turn.'
+
+// Whether the terminal runs Claude Code's fullscreen renderer,
+// the only one that docks the pane beside the transcript, and so the only one it opens in,
+// as the terminal's drawing tells, which holds for the whole session; undefined until it tells
+let fullscreen: boolean | undefined
+// The panes to open once the drawing tells the fullscreen renderer,
+// as their lists gained a question, or the panes were asked for, before it told
+const openDue = new Set<string>()
+// The mark after a question that a rewind went back past
+const REWOUND = ' · rewound'
+// What Claude's Qs says while the question dialog is open, which takes the keys
+const IN_DIALOG = 'Answer in the question dialog: Send comes back once it closes.'
+// The questions that stood before a rewind of the conversation,
+// until the engine puts back the list that stood at the point it went back to
+let rewoundFrom: Question[] | undefined
+// Whether to tell the model beside the user's next prompt that the panes are not shown
+let isUnshownNoteDue = false
+// How many question dialogs are open
+let dialogs = 0
+// How Claude is to take up the questions still open where the panes are not shown,
+// once the user asks for them
+const ASKING =
+  'ask the user each question you asked that is still open, numbered as in the panes, ' +
+  'each in bold, with what it is about in a sentence or two and its options as a list, the recommended one first, ' +
+  'and answer each one the user asked that is still open. ' +
+  'Ask one with a few options in the question dialog, with the option `Decide later`, which leaves it open, ' +
+  'and checkboxes where the user may pick more than one, putting first, when it fits, ' +
+  'as the dialog takes four options at most, the option `All`, which picks every option but `Decide later`, ' +
+  'before the recommended one. With none, say there are no questions to answer.'
+// What the plugin asks Claude when the user runs the command that opens the panes
+// in another renderer, where the panes are not shown
+const ASK = `The question panes are not shown, as they work only in Claude Code's fullscreen renderer: ${ASKING}`
+
+// Return whether the terminal runs the fullscreen renderer for a command that opens the pane,
+// as its drawing told, else as the command tells, before any drawing, else assuming it does,
+// as a host that tells neither may dock the pane
+function isFullscreenAt(e: { presentation?: { isFullscreen: boolean } }): boolean {
+  return (fullscreen ?? e.presentation?.isFullscreen) !== false
+}
+
+const DESCRIPTION =
+  "Show the questions of the conversation in two panes: Claude's Qs, those Claude asked the user, " +
+  "where the user picks or types each answer and sends it with its question's button, " +
+  "and User's Qs, those the user asked Claude, with Claude's answers. " +
+  'Pass only the questions that changed since your last call, oldest first: ' +
+  'each new question asked by or to the user, numbered `Q1`, `Q2` and so on after the highest number used, ' +
+  'each number kept for the whole conversation, each with its `about` unless it reads on its own; ' +
+  'each one changed, whole, under its number; ' +
+  'and each one answered in the chat, whole, with its `answer`, which the pane shows, ' +
+  'as for each question the user asked, once Claude answers it, ' +
+  'or with an empty `answer` for one no longer to answer. ' +
+  'A question left out stays as it is. ' +
+  'When you have not called it yet in a conversation that already has questions, ' +
+  'as when the plugin was just installed or reloaded, call it first in your next turn ' +
+  'with every question still open and the 10 latest answered ones of each pane, each with its `answer`, ' +
+  'keeping any numbers they already have. ' +
+  'Call it whenever a question is asked, changed, answered in the chat or no longer to answer, ' +
+  "and when the user's message settles a question, call it first, before any other work of the turn, " +
+  'so that the pane never shows a settled question as open. ' +
+  'Each answer from the pane arrives as a prompt such as `Q1 (Question?): Answer`, ' +
+  'and the pane shows that question as answered by itself.'
+
+const INPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    questions: {
+      type: 'array',
+      description: 'The questions new, changed or answered since the last call, oldest first',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Its number, such as `Q1`, kept for the whole conversation' },
+          question: { type: 'string', description: 'The question, ending in a question mark' },
+          header: {
+            type: 'string',
+            description:
+              'A word or two of at most 12 characters naming what it is about, such as `Merge`, ' +
+              'drawn in front of it so that the user tells the questions apart without reading them',
+          },
+          about: {
+            type: 'string',
+            description: 'What it is about, in a sentence or two, so that it reads without scrolling back',
+          },
+          options: {
+            type: 'array',
+            description:
+              'Its options, the recommended one first with `(Recommended)` after its label, ' +
+              'leaving out `Decide later` and `All`, which the pane has no need of; ' +
+              'empty for a question answered in words',
+            items: {
+              type: 'object',
+              properties: {
+                label: { type: 'string' },
+                description: { type: 'string', description: 'What picking it means' },
+              },
+              required: ['label'],
+            },
+          },
+          multiSelect: { type: 'boolean', description: 'Whether the user may pick more than one option' },
+          isUsers: {
+            type: 'boolean',
+            description: "Whether the user asked it, so that it shows in User's Qs, with Claude's answer",
+          },
+          answer: {
+            type: 'string',
+            description:
+              'Its answer, for a question answered in the chat, which the pane shows: ' +
+              "for a question the user asked, Claude's answer in a sentence or two; " +
+              'empty for one no longer to answer',
+          },
+        },
+        required: ['id', 'question', 'options'],
+      },
+    },
+    open: {
+      type: 'boolean',
+      description:
+        'Whether to open the panes even when the user closed them, as when the user asks for the panes or the questions',
+    },
+  },
+  required: ['questions'],
+}
+
+// Return an object without its fields that are undefined, as a kept value may hold none
+function definedOf<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T
+}
+
+// Draw a question's answer field anew with the text given, which the plugin set
+function retype(id: string, text: string): void {
+  fields.set(id, { text, times: (fields.get(id)?.times ?? 0) + 1 })
+}
+
+// Return the questions the tool's input passes: an array, or one written as a JSON string;
+// undefined for anything else
+function givenOf(input: unknown): unknown[] | undefined {
+  let given = (input as { questions?: unknown } | undefined)?.questions
+  if (typeof given === 'string') {
+    try {
+      given = JSON.parse(given)
+    } catch {
+      return undefined
+    }
+  }
+  return Array.isArray(given) ? given : undefined
+}
+
+// Return the questions of a list that have an ID and a question,
+// with no option twice and no two of one ID, the first of each kept,
+// reading an option given as a string as its label, and a field that is null as left out
+function questionsOf(list: unknown[], isStored = false): Question[] {
+  const seen = new Set<string>()
+  const kept: Question[] = []
+  for (const one of list as (Record<string, unknown> | null)[]) {
+    if (one == null || typeof one !== 'object') continue
+    const id = String(one.id ?? '').trim()
+    const question = String(one.question ?? '').trim()
+    if (id === '' || question === '' || seen.has(id)) continue
+    seen.add(id)
+    const labels = new Set<string>()
+    const options = (Array.isArray(one.options) ? (one.options as unknown[]) : [])
+      .map(option => {
+        const given = (typeof option === 'string' ? { label: option } : (option ?? {})) as Record<string, unknown>
+        return definedOf({
+          label: String(given.label ?? '').trim(),
+          description: given.description == null ? undefined : String(given.description),
+        })
+      })
+      .filter(option => option.label !== '' && !labels.has(option.label) && labels.add(option.label))
+    kept.push(
+      definedOf({
+        id,
+        question,
+        header: String(one.header ?? '').trim() || undefined,
+        about: one.about == null ? undefined : String(one.about),
+        options,
+        multiSelect: one.multiSelect === true ? true : undefined,
+        isUsers: one.isUsers === true ? true : undefined,
+        answer: one.answer == null ? undefined : String(one.answer),
+        isRewound: isStored && one.isRewound === true ? true : undefined,
+      }),
+    )
+  }
+  return kept
+}
+
+// Return the questions the pane holds, oldest first, with the questions the model passed merged in:
+// a question passed takes its place, or joins by its number, and one left out stays as it is.
+// A rewound question whose number a new question takes moves to a number of its own,
+// as the model no longer knows of it.
+function mergedOf(held: Question[], passed: Question[]): Question[] {
+  const byId = new Map(passed.map(one => [one.id, one]))
+  let free = highestOf([...held, ...passed])
+  const moved: Question[] = []
+  const merged = held.map(old => {
+    const one = byId.get(old.id)
+    if (one === undefined) return old
+    if (old.isRewound && one.question !== old.question) moved.push({ ...old, id: `Q${++free}` })
+    return one
+  })
+  const added = passed.filter(one => !held.some(old => old.id === one.id))
+  return [...merged, ...added, ...moved].sort((a, b) => numberOf(a) - numberOf(b))
+}
+
+// Return a list with each question whose answer the pane is sending kept answered,
+// as a tool call that lands before the prompt enters still has it open
+function withSent(list: Question[]): Question[] {
+  return list.map(one => {
+    const answer = sending.get(one.id)
+    return one.answer === undefined && answer !== undefined ? { ...one, answer } : one
+  })
+}
+
+// Return the list a rewind leaves:
+// the one it put back, with each question that stood before it and differs from the one put back,
+// asked or answered past the point it went back to, kept as it stood, marked rewound
+function rewoundOf(before: Question[], restored: Question[]): Question[] {
+  const later = before.flatMap(old => {
+    const back = restored.find(one => one.id === old.id)
+    return back !== undefined && JSON.stringify(back) === JSON.stringify(old) ? [] : [{ ...old, isRewound: true }]
+  })
+  const kept = restored.filter(one => !later.some(old => old.id === one.id))
+  return [...kept, ...later].sort((a, b) => numberOf(a) - numberOf(b))
+}
+
+// Return the highest number of a list's questions, 0 for none
+function highestOf(list: Question[]): number {
+  return Math.max(0, ...list.map(numberOf).filter(number => number !== Number.MAX_SAFE_INTEGER))
+}
+
+// Return the ID of the next new question, after the highest number of a list,
+// such as `Q4` after `Q3`
+function nextIdOf(list: Question[]): string {
+  return `Q${highestOf(list) + 1}`
+}
+
+// Return the number of a question's ID, such as 2 for `Q2`, which orders the questions,
+// as the model numbers them oldest first; an ID with no number sorts as the last one
+function numberOf(one: Question): number {
+  const found = /\d+/.exec(one.id)
+  return found === null ? Number.MAX_SAFE_INTEGER : Number(found[0])
+}
+
+// Return a question's chip, its header in brackets with a space after, or nothing with no header
+function chipOf(one: Question): string {
+  return one.header === undefined ? '' : `[${one.header}] `
+}
+
+// The characters a pane's tree takes serialized at most,
+// below the 100,000 characters serialized that bound a tree,
+// leaving room for the line that counts the questions left out
+const BUDGET = 90_000
+
+// Return about the characters a question's elements take serialized, with room to spare:
+// the texts it draws, an option's label twice, as its button's key holds it too,
+// and the types, props and keys of the elements around them,
+// more for an open question, which draws its options, `All` where it takes several,
+// its field and its Send
+function lengthOf(one: Question): number {
+  const isOpen = one.answer === undefined
+  const texts = [one.header, one.id, one.question, one.answer]
+  if (isOpen) texts.push(one.about)
+  if (isOpen) for (const option of one.options) texts.push(option.label, option.label, option.description)
+  const isAll = one.multiSelect === true && one.options.length > 1
+  const marks = isOpen ? 850 + 320 * one.options.length + (isAll ? 150 : 0) : 400
+  return texts.reduce((sum, text) => sum + (text?.length ?? 0), 0) + marks
+}
+
+// Return the questions a pane draws, newest first, and those it leaves out:
+// the open ones, newest first, while they fit in the budget, as each needs its controls,
+// then the answered ones, newest first, while they fit in what is left
+function shownOf(list: Question[]): { shown: Question[]; left: Question[] } {
+  const newest = [...list].reverse()
+  const kept = new Set<string>()
+  let room = BUDGET
+  for (const isOpen of [true, false]) {
+    for (const one of newest) {
+      if ((one.answer === undefined) !== isOpen) continue
+      room -= lengthOf(one)
+      if (room < 0) break
+      kept.add(one.id)
+    }
+  }
+  return { shown: newest.filter(one => kept.has(one.id)), left: newest.filter(one => !kept.has(one.id)) }
+}
+
+// Return the line that counts the questions a pane leaves out:
+// those it holds but does not draw, and the answered ones it dropped,
+// saying which of them are open; empty for none
+function leftOf(left: Question[], gone: number): string {
+  const count = left.length + gone
+  const open = openOf(left).length
+  const plural = count === 1 ? '' : 's'
+  if (count === 0) return ''
+  if (open === 0) return `+${count} more answered question${plural}`
+  if (open === count) return `+${count} more open question${plural}`
+  return `+${count} more questions, ${open} of them open`
+}
+
+// The characters the list may take as kept with the conversation,
+// below the 100,000 past which the engine refuses a kept value
+const KEPT = 90_000
+
+// Return the list to keep with the conversation: the list given,
+// less its oldest answered questions while it takes more than its bound,
+// and whether it fits, as its open questions alone may not
+function keptOf(list: Question[]): { kept: Question[]; fits: boolean } {
+  const sizes = new Map(list.map(one => [one.id, JSON.stringify(one).length + 1]))
+  let size = JSON.stringify(list).length
+  const gone = new Set<string>()
+  for (const one of list) {
+    if (size <= KEPT) break
+    if (one.answer === undefined) continue
+    gone.add(one.id)
+    size -= sizes.get(one.id) ?? 0
+  }
+  return { kept: list.filter(one => !gone.has(one.id)), fits: size <= KEPT }
+}
+
+// Return the questions of a list still to answer
+function openOf(list: Question[]): Question[] {
+  return list.filter(one => one.answer === undefined)
+}
+
+// Return whether a check asks about the tool as someone chose:
+// by a rule, a classic hook, an option or another plugin, or under the organization's ceiling,
+// rather than by core's own ask, which nobody chose for a tool that only draws the plugin's panes
+function isChosenAsk(checked: ToolCheckResult): boolean {
+  const chosen = [checked.ceiling, checked.rule, checked.hook, checked.setting, checked.plugin]
+  return checked.decision === 'ask' && chosen.some(one => one !== undefined)
+}
+
+// Return the sides that hold questions and whose panes are not placed,
+// as in a narrow terminal or another renderer, so that no pane shows their questions
+async function unplacedOf($: EngineInterface, list: Question[]): Promise<Side[]> {
+  const placed = (await $.ui.panes()).filter(pane => pane.isPlaced).map(pane => pane.id)
+  return SIDES.filter(side => sideOf(list, side).length > 0 && !placed.includes(side.id))
+}
+
+// Return whether a side whose pane is not placed holds questions to answer
+function isOpenUnplaced(list: Question[], unplaced: Side[]): boolean {
+  return unplaced.some(side => openOf(sideOf(list, side)).length > 0)
+}
+
+// Return the sentence that names the panes of answered questions alone that are not placed,
+// as the model may repeat those questions where no pane shows them;
+// empty for none, and where a pane with questions to answer is not placed,
+// as the model is told then that the panes are not shown
+function answeredUnshownOf(list: Question[], unplaced: Side[]): string {
+  if (unplaced.length === 0 || isOpenUnplaced(list, unplaced)) return ''
+  const isOne = unplaced.length === 1
+  const names = unplaced.map(side => side.title).join(' and ')
+  const verbs = isOne ? 'holds only answered questions, is' : 'hold only answered questions, are'
+  return `${names}, which ${verbs} not shown${whyUnshown(isOne)}.`
+}
+
+// Return the words that say why the panes, or one pane, are not shown, when the renderer is why
+function whyUnshown(isOne = false): string {
+  if (fullscreen !== false) return ''
+  return `, as ${isOne ? 'it works' : 'they work'} only in Claude Code's fullscreen renderer`
+}
+
+// Return the questions of a list that a side's pane shows
+function sideOf(list: Question[], side: Side): Question[] {
+  return list.filter(one => (one.isUsers === true) === side.isUsers)
+}
+
+// Open a side's pane, or retitle it, with the number of its questions still to answer,
+// raising it with the keys when asked to focus it
+async function openSide($: EngineInterface, side: Side, list: Question[], isFocused = false): Promise<void> {
+  // A pane opened anew draws each field anew, from the typed text
+  if (side === CLAUDES && !(await $.ui.panes()).some(pane => pane.id === side.id)) fields.clear()
+  const count = openOf(sideOf(list, side)).length
+  const title = count === 0 ? side.title : `${side.title} (${count})`
+  await $.ui.open({ id: side.id, title, columns: COLUMNS, ...(isFocused ? { focus: true as const } : {}) })
+}
+
+// Put the tab of Claude's Qs before that of User's Qs, once both are placed,
+// by closing User's Qs and opening it again when it was placed first,
+// as a pane that is open already only takes a new title from an open.
+// Only the user's command calls it, as autoreview does for its Cockpit,
+// as a pane it opens is placed at any width,
+// where one opened unasked waits for a wide enough terminal.
+async function putClaudesFirst($: EngineInterface, list: Question[]): Promise<void> {
+  const placed = (await $.ui.panes()).filter(pane => pane.isPlaced)
+  const claudes = placed.findIndex(pane => pane.id === CLAUDES.id)
+  const users = placed.findIndex(pane => pane.id === USERS.id)
+  if (claudes < 0 || users < 0 || users > claudes) return
+  await $.ui.close({ id: USERS.id })
+  await openSide($, USERS, list)
+}
+
+// Show Claude's Qs when another tab hides it, as autoreview's commands show their panes,
+// by opening it again with the keys, which raises it unless the engine refuses,
+// as over text in the composer, and return what the command adds to its answer:
+// when it raised the pane, that Esc gives the keys back to the prompt, else that it stays behind,
+// looking a few times, as the pane list may report the raise a moment late
+async function showClaudes($: EngineInterface, list: Question[]): Promise<string> {
+  const paneOf = async () => (await $.ui.panes()).find(pane => pane.id === CLAUDES.id)
+  const pane = await paneOf()
+  if (pane === undefined || !pane.isPlaced || pane.isShown) return ''
+  await openSide($, CLAUDES, list, true)
+  for (let look = 0; look < 5; look++) {
+    if (look > 0) await $.clock.sleep(20)
+    if ((await paneOf())?.isShown === true) return ' Esc gives the keys back to the prompt.'
+  }
+  return ` ${CLAUDES.title} stays behind another tab.`
+}
+
+// Return a question's answer as the user gave it in the pane:
+// the labels picked, in the options' order, then the text typed; empty for none
+function answerOf(question: Question, picked: string[], text: string): string {
+  const parts = question.options.map(option => option.label).filter(label => picked.includes(label))
+  if (text.trim() !== '') parts.push(text.trim())
+  return parts.join(', ')
+}
+
+// Show the list in the panes:
+// open each when a question new to it comes, or one becomes one to answer, or when asked,
+// even with no question, in the fullscreen renderer alone, once the drawing tells it,
+// retitle it while it is up, and close it once its last question goes, as at `/clear`.
+// An open the user did not ask for waits for a wide enough terminal.
+async function showList($: EngineInterface, list: Question[], before: Question[], isAsked: boolean): Promise<void> {
+  const up = (await $.ui.panes()).map(pane => pane.id)
+  // Open Claude's Qs first, so that its tab comes first, as autoreview's Cockpit does
+  for (const side of SIDES) {
+    const isUp = up.includes(side.id)
+    const now = sideOf(list, side)
+    const had = sideOf(before, side)
+    if (now.length === 0 && !isAsked) {
+      openDue.delete(side.id)
+      if (isUp && had.length > 0) await $.ui.close({ id: side.id })
+      continue
+    }
+    const was = openOf(had)
+    const isDue =
+      isAsked ||
+      now.some(one => !had.some(old => old.id === one.id)) ||
+      openOf(now).some(one => !was.some(old => old.id === one.id))
+    if (isUp || (isDue && fullscreen === true)) await openSide($, side, list)
+    else if (isDue && fullscreen === undefined) openDue.add(side.id)
+  }
+}
+
+// Submit a prompt to Claude once the command is done,
+// as the engine refuses a prompt submitted from its hook,
+// which would wait on the turn the hook holds,
+// and say what failed in a toast, after the call given, when it does not enter
+function submitLater($: EngineInterface, text: string, failure: string, onDrop = () => {}): void {
+  $.clock.after(0, () => {
+    void $.prompt
+      .submit({ text, wait: false })
+      .catch((error: unknown) => ({ drop: String(error) }))
+      .then(sent => {
+        if (sent.drop === undefined) return
+        onDrop()
+        $.ui.toast(`${failure}: ${sent.drop}`)
+      })
+  })
+}
+
+// Return whether Claude has not passed the questions to the tool in a conversation that has gone on
+async function isUnfilled($: EngineInterface): Promise<boolean> {
+  return !(await read($, filled)) && (await $.session.turns()) > 0
+}
+
+// Return the IDs of the answered questions each pane dropped, with those of the list given added
+function droppedOf(all: Record<string, string[]>, gone: Question[]): Record<string, string[]> {
+  return Object.fromEntries(
+    SIDES.map(side => [side.id, [...new Set([...(all[side.id] ?? []), ...sideOf(gone, side).map(one => one.id)])]]),
+  )
+}
+
+// Change the list as the function given changes the list held, and return the new list,
+// keeping the picks and the typed text of the questions still to answer,
+// but for those of a question whose words changed, and the picks of options it no longer has,
+// and open the pane when asked even if the list is the same
+async function setList(
+  $: EngineInterface,
+  change: (held: Question[]) => Question[],
+  isAsked = false,
+): Promise<Question[]> {
+  // Keep the list with the conversation while it fits, as a write past the bound is refused,
+  // and one without `lasts` stops what was kept from coming back
+  const { fits } = keptOf(change(await read($, questions)))
+  let before: Question[] = []
+  let given: Question[] = []
+  let list: Question[] = []
+  const write = (held: Question[]) => {
+    before = held
+    given = change(held)
+    list = keptOf(given).kept
+    return list
+  }
+  if (fits) await update($, questions, write, { lasts: 'transcript' })
+  else await update($, questions, write)
+  // Keep the IDs of what each pane dropped as the list is kept
+  const gone = given.filter(one => !list.includes(one))
+  if (gone.length > 0 && fits) await update($, dropped, all => droppedOf(all, gone), { lasts: 'transcript' })
+  else if (gone.length > 0) await update($, dropped, all => droppedOf(all, gone))
+  const open = openOf(list)
+  const isSame = (one: Question) => before.find(old => old.id === one.id)?.question === one.question
+  await update($, picks, all =>
+    Object.fromEntries(
+      open.filter(isSame).flatMap(one => {
+        const labels = (all[one.id] ?? []).filter(label => one.options.some(option => option.label === label))
+        return labels.length === 0 ? [] : [[one.id, labels]]
+      }),
+    ),
+  )
+  await update($, typed, all =>
+    Object.fromEntries(
+      open.filter(isSame).flatMap(one => {
+        const text = all[one.id] ?? ''
+        return text === '' ? [] : [[one.id, text]]
+      }),
+    ),
+  )
+  for (const id of fields.keys()) if (!open.some(one => one.id === id)) fields.delete(id)
+  for (const one of open) if (!isSame(one) && fields.has(one.id)) retype(one.id, '')
+  await showList($, list, before, isAsked)
+  return list
+}
+
+// Send the answer the user gave in the pane to the question of the ID given, as the user's prompt,
+// and show the question as answered at once,
+// as the prompt enters a running turn only at its next step;
+// a prompt that does not enter makes it one to answer again, with the answer the user gave.
+// While the session is idle, it goes as the user's own act,
+// which counts as the user's approval, as of an action auto mode refused;
+// else it goes into the running turn, as a typed prompt goes, which a prompt sent so cannot.
+async function send($: EngineInterface, id: string): Promise<void> {
+  if (sending.has(id)) return
+  sending.set(id, undefined)
+  try {
+    if (await read($, dialog)) return
+    const list = await read($, questions)
+    const one = list.find(each => each.id === id && each.answer === undefined && !each.isUsers)
+    if (one === undefined) return
+    const picked = (await read($, picks))[id] ?? []
+    const text = (await read($, typed))[id] ?? ''
+    const answer = answerOf(one, picked, text)
+    if (answer === '') {
+      $.ui.toast('Pick or type an answer first.')
+      return
+    }
+    sending.set(id, answer)
+    const prompt = `${id} (${one.question}): ${answer}`
+    const isIdle = (await $.session.info()).state?.status === 'idle'
+    const submitted = (
+      isIdle
+        ? $.prompt.submit({ text: prompt, asUser: true, consent: `Sent the answer to ${id} from Claude's Qs` })
+        : $.prompt.submit({ text: prompt, asUser: true, wait: false })
+    ).catch((error: unknown) => ({ drop: String(error) }))
+    await setList($, held => held.map(each => (each.id === id ? { ...each, answer } : each)))
+    const sent = await submitted
+    if (sent.drop === undefined) return
+    sending.delete(id)
+    $.ui.toast(`The answer was not sent: ${sent.drop}`)
+    // Make it one to answer again, unless the model passed it since
+    let isReopened = false
+    await setList($, held => {
+      isReopened = held.find(each => each.id === id)?.answer === answer
+      return isReopened ? held.map(each => (each.id === id ? definedOf({ ...each, answer: undefined }) : each)) : held
+    })
+    if (!isReopened) return
+    await update($, picks, all => ({ ...all, [id]: picked }))
+    retype(id, text)
+    await update($, typed, all => ({ ...all, [id]: text }))
+  } finally {
+    sending.delete(id)
+  }
+}
+
+// Serve the tool, its input read loosely,
+// as the type roots know a tool's name and input only once a session has registered it
+async function serve($: EngineInterface, e: unknown): Promise<{ result: string } | { deny: string }> {
+  const given = givenOf(e)
+  if (given === undefined) return { deny: 'Pass `questions` as an array of questions: the panes did not change.' }
+  isFilling = false
+  await update($, filled, () => true, { lasts: 'transcript' })
+  // Leave out an answered question the panes dropped, which would join again and be dropped again
+  const gone = new Set(Object.values(await read($, dropped)).flat())
+  const passed = questionsOf(given).filter(one => one.answer === undefined || !gone.has(one.id))
+  const isAsked = (e as { open?: unknown }).open === true
+  const list = await setList($, held => withSent(mergedOf(held, passed)), isAsked)
+  const open = openOf(list)
+  const ids = (side: Side) => openOf(sideOf(list, side)).map(one => one.id)
+  const unplaced = await unplacedOf($, list)
+  const text =
+    open.length === 0
+      ? 'The panes show no question to answer.'
+      : isOpenUnplaced(list, unplaced)
+        ? `The panes are not shown${whyUnshown()}, so these are still to answer: ${open.map(one => one.id).join(', ')}.` +
+          (isAsked ? ` As the user asked for them, ${ASKING}` : '')
+        : SIDES.filter(side => ids(side).length > 0)
+            .map(side => `${side.title} shows ${ids(side).length} to answer: ${ids(side).join(', ')}.`)
+            .join(' ')
+  const answered = answeredUnshownOf(list, unplaced)
+  const unshown = answered === '' ? '' : ` ${answered}`
+  // Name the questions to answer that a rewind went back past, which the model no longer knows of,
+  // and tell the next number, after theirs
+  const rewound = open.filter(one => one.isRewound).map(one => `${one.id} (${one.question})`)
+  const past = rewound.length === 0 ? '' : ` Still to answer from past a rewind: ${rewound.join(', ')}.`
+  return { result: `${text}${unshown}${past} A new question takes ${nextIdOf(list)}.` }
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    // A reload forgets the dialogs open, and a session starts with none
+    await update($, dialog, () => false)
+    await $.tool.register({ name: TOOL, description: DESCRIPTION, inputSchema: INPUT_SCHEMA, isDeferred: false })
+    // If the engine refuses the name, the session goes on without the command
+    await $.command
+      .register({ name: 'questions', description: "Show Claude's Qs and User's Qs in panes" })
+      .catch(error => $.ui.log(`questions: ${String(error)}`, { to: 'debug' }))
+    // Close a pane under an ID that no side draws, which a reload leaves open,
+    // and open the others again,
+    // as a pane keeps the width it was opened with until it is opened again
+    const list = await read($, questions)
+    const up = (await $.ui.panes()).map(pane => pane.id)
+    for (const id of up) if (!SIDES.some(side => side.id === id)) await $.ui.close({ id })
+    for (const side of SIDES) if (up.includes(side.id)) await openSide($, side, list)
+    return started
+  })
+
+  // Offer the tool to the main conversation alone, which talks with the user
+  on('tool.offer', { tool: NAME }, async ($, e, next) => {
+    if (e.agentId !== undefined) return { isOffered: false }
+    return next(e)
+  })
+
+  // Serve the tool ahead of the permission check in plan mode,
+  // where no `tool.check` hook loosens a call,
+  // unless the check would deny it or ask about it as someone chose;
+  // in the other modes, pass it on to the check, which the user's PreToolUse hooks take part in
+  on('tool.call', { tool: new RegExp(`^${NAME}$`) }, async ($, e, next) => {
+    const { value: mode } = await $.state.get({ plugin: 'engine', key: 'mode' })
+    if (mode !== 'plan') return next(e)
+    const input = { questions: (e as { questions?: unknown }).questions, open: (e as { open?: unknown }).open }
+    const checked = await $.tool.check({ tool: e.tool, input })
+    if (checked.decision === 'deny' || isChosenAsk(checked)) return next(e)
+    return serve($, e)
+  })
+
+  // Let the tool run with no one asked where only core asks about it,
+  // as it only draws the plugin's panes
+  on('tool.check', { tool: new RegExp(`^${NAME}$`) }, async ($, e, next) => {
+    const checked = await next(e)
+    if (checked.decision !== 'ask' || isChosenAsk(checked)) return checked
+    return { decision: 'allow', reason: 'The questions plugin draws the questions in its panes.' }
+  })
+
+  // Serve the tool once the check allows it
+  on('tool.run', { tool: new RegExp(`^${NAME}$`) }, async ($, e) => serve($, e))
+
+  // Hold the Send buttons of Claude's Qs while the question dialog is open,
+  // as the dialog takes the keys, and the user answers there
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    dialogs += 1
+    await update($, dialog, () => true)
+    try {
+      return await next(e)
+    } finally {
+      dialogs -= 1
+      if (dialogs === 0) await update($, dialog, () => false)
+    }
+  })
+
+  // Open both panes, with the tab of Claude's Qs first and shown,
+  // and ask Claude to fill them in a conversation that has gone on without them,
+  // or in another renderer, where the panes are not shown, ask Claude to ask the open questions
+  on('command.run', { command: 'questions' }, async ($, e) => {
+    if (!isFullscreenAt(e)) {
+      submitLater($, ASK, 'The command could not ask Claude for the questions')
+      return { text: 'Claude asks the questions still to answer on its next turn.' }
+    }
+    const list = await read($, questions)
+    await openSide($, CLAUDES, list)
+    await openSide($, USERS, list)
+    await putClaudesFirst($, list)
+    const keys = await showClaudes($, list)
+    if (!isFilling && (await isUnfilled($))) {
+      isFilling = true
+      submitLater($, FILL, 'The panes could not ask Claude to fill them', () => (isFilling = false))
+      return { text: `Claude fills the panes on its next turn.${keys}` }
+    }
+    return { text: `${openOf(list).length === 0 ? 'No questions to answer.' : 'The panes are open.'}${keys}` }
+  })
+
+  // Learn the renderer from the terminal's band above the prompt, which it draws in either one,
+  // and not from another surface's, which reports a layout of its own,
+  // and open the panes due once it tells the fullscreen renderer
+  on('ui.render', { component: 'AbovePrompt', surface: 'terminal' }, async ($, e, next) => {
+    const isFullscreen = e.viewport?.isFullscreen
+    if (isFullscreen !== undefined && isFullscreen !== fullscreen) {
+      fullscreen = isFullscreen
+      if (!isFullscreen && (await read($, questions)).length > 0) isUnshownNoteDue = true
+      // Open Claude's Qs first, so that its tab comes first
+      const due = SIDES.filter(side => openDue.has(side.id))
+      openDue.clear()
+      if (isFullscreen && due.length > 0) {
+        const list = await read($, questions)
+        void (async () => {
+          for (const side of due) await openSide($, side, list)
+        })().catch(error => $.ui.log(`questions: ${String(error)}`, { to: 'debug' }))
+      }
+    }
+    return next(e)
+  })
+
+  // Tell the model beside the user's next prompt that the panes do not show its questions,
+  // once the engine puts the list back, as on a resume, or the drawing tells another renderer,
+  // where the model's last results of the tool may say the panes show them,
+  // and a pane that holds questions is not placed, as the tool's result tells it
+  on('prompt.submit', async ($, e, next) => {
+    if (!isUnshownNoteDue || e.command !== undefined || e.isMeta) return next(e)
+    isUnshownNoteDue = false
+    const list = await read($, questions)
+    const unplaced = await unplacedOf($, list)
+    const ids = openOf(list).map(one => one.id)
+    const note = isOpenUnplaced(list, unplaced)
+      ? `The question panes are not shown${whyUnshown()}, so these questions are still to answer: ${ids.join(', ')}.`
+      : answeredUnshownOf(list, unplaced)
+    if (note === '') return next(e)
+    return next({ ...e, context: [...(e.context ?? []), note] })
+  })
+
+  // Draw the tool's row in the transcript as one line naming what the call passed:
+  // whether it asked to open the panes, the questions it answered and those it passed to answer,
+  // not the questions whole,
+  // and hide its result, which tells the model what the panes hold,
+  // but where the view draws every row in full, as ctrl+o does
+  on('ui.render', { component: 'ToolUse', props: { tool: NAME } }, async ($, e, next) => {
+    if (e.props.isExpanded === true) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    const passed = questionsOf(givenOf(e.props.input) ?? [])
+    const isAsked = (e.props.input as { open?: unknown } | undefined)?.open === true
+    const open = openOf(passed)
+    const answered = passed.filter(one => one.answer !== undefined).map(one => one.id)
+    const parts = [
+      ...(isAsked ? ['asked to open'] : []),
+      ...(answered.length === 0 ? [] : [`${answered.join(', ')} answered`]),
+      ...SIDES.flatMap(side => {
+        const ids = sideOf(open, side).map(one => one.id)
+        return ids.length === 0 ? [] : [`${ids.join(', ')} ${side.isUsers ? 'for Claude' : 'for you'} to answer`]
+      }),
+    ]
+    // The row says what the engine's own rows say:
+    // its bullet dim while running or once interrupted, and red for an error
+    const isDim = e.props.isRunning || e.props.isInterrupted
+    const bullet = isDim ? 'inactive' : e.props.isErrored ? 'error' : 'success'
+    const said = e.props.isInterrupted ? 'Interrupted' : parts.length === 0 ? 'no change' : parts.join(', ')
+    return (
+      <Box marginTop={1}>
+        <Text>
+          <Text color={bullet}>⏺</Text> <Text bold>Question panes</Text>
+          <Text dimColor> · {said}</Text>
+        </Text>
+      </Box>
+    )
+  })
+  on('ui.render', { component: 'ToolResult', props: { tool: NAME } }, async ($, e, next) => {
+    if (e.props.isExpanded === true || e.props.isErrored) return next(e)
+    const { Box } = $.ui.resolve(e)
+    return <Box />
+  })
+
+  // Have the summary of a compaction of the main conversation keep its questions still open, whole,
+  // and the highest number used, as the model passes one again whole when it changes or answers it,
+  // and numbers a new question after the highest
+  on('session.compact', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
+    const list = await read($, questions)
+    if (list.length === 0) return next(e)
+    const open = openOf(list).map(one => JSON.stringify(definedOf({ ...one, isRewound: undefined })))
+    // Say whether the panes show them, as the tool's result does:
+    // the summary replaces the results and notes that told the model so
+    const unplaced = await unplacedOf($, list)
+    const where = isOpenUnplaced(list, unplaced)
+      ? `still open, which the question panes do not show${whyUnshown()}`
+      : 'still open in the question panes'
+    const answered = answeredUnshownOf(list, unplaced)
+    const keep = [
+      open.length === 0
+        ? 'No question is open in the question panes.'
+        : `Keep these questions ${where}, whole, as Claude passes each to ` +
+          `${'`'}${NAME}${'`'} again, whole, once it changes or is answered, ` +
+          `one JSON object each:\n${open.join('\n')}`,
+      ...(answered === '' ? [] : [`Keep in the summary that ${answered}`]),
+      `A new question takes ${nextIdOf(list)}, after the highest number used.`,
+    ].join('\n')
+    return next({ ...e, instructions: e.instructions === undefined ? keep : `${e.instructions}\n\n${keep}` })
+  })
+
+  // Start the next conversation with no questions, and one resumed with none but those it kept,
+  // which the engine puts back after this,
+  // writing once the conversation that ends has ended, so that it keeps its own;
+  // and forget what stood before a rewind that never came
+  on('session.end', async ($, e, next) => {
+    rewoundFrom = undefined
+    const ended = await next(e)
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      await setList($, () => [])
+      await update($, dropped, () => ({}), { lasts: 'transcript' })
+      await update($, filled, () => false, { lasts: 'transcript' })
+    }
+    return ended
+  })
+
+  // Keep what stood before a rewind of the conversation,
+  // which the list it puts back is merged with, and forget it when the rewind does not come
+  on('session.load', async ($, e, next) => {
+    if (e.id !== undefined && e.messages !== undefined && e.id === (await $.session.id())) {
+      rewoundFrom = await read($, questions)
+    }
+    try {
+      const loaded = await next(e)
+      if (loaded.skip !== undefined) rewoundFrom = undefined
+      return loaded
+    } catch (error) {
+      rewoundFrom = undefined
+      throw error
+    }
+  })
+
+  // Take the list the engine puts back, on a resume or a rewind,
+  // checked as the transcript holds it,
+  // merged after a rewind with the later questions the pane still shows,
+  // and open the panes of its questions,
+  // telling the model beside the next prompt if a pane of them is not placed then
+  on('state.set', { plugin: 'questions', key: 'questions' }, async ($, e, next) => {
+    if (next.origin.plugin !== 'engine') return next(e)
+    const before = rewoundFrom ?? []
+    // A value kept under another shape tag reads as no list, as the atom reads it
+    const value = e.value as { shape?: unknown; value?: unknown } | undefined
+    const restored = value?.shape === SHAPE && Array.isArray(value.value) ? questionsOf(value.value, true) : []
+    // Keep a rewind's merged list within the bound of a kept value, as setList does
+    const list = keptOf(rewoundFrom === undefined ? restored : rewoundOf(rewoundFrom, restored)).kept
+    rewoundFrom = undefined
+    if (list.length > 0) isUnshownNoteDue = true
+    const set = await next({ ...e, value: { shape: SHAPE, value: list } })
+    await showList($, list, before, false)
+    return set
+  })
+
+  // Draw the questions the user asked newest first, with Claude's answers
+  on('ui.render', { component: 'Pane', requestId: USERS.id }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const list = sideOf(await read($, questions), USERS)
+    const { shown, left } = shownOf(list)
+    const gone = ((await read($, dropped))[USERS.id] ?? []).length
+    const isUnfilledNow = await isUnfilled($)
+    return (
+      <Box flexDirection="column">
+        {/* Draw no heading, as the tabs name the pane, and keep an empty line under them;
+            a plugin cannot tell whether other plugins' panes make the tabs show */}
+        <Text> </Text>
+        {list.length === 0 && <Text dimColor>{isUnfilledNow ? UNFILLED : USERS.none}</Text>}
+        {shown.map(one => (
+          <Box flexDirection="column" marginBottom={1}>
+            <Text>
+              {one.header !== undefined && <Text color="suggestion">{chipOf(one)}</Text>}
+              {one.id} <Text italic>{one.question}</Text>
+              {one.isRewound && <Text dimColor>{REWOUND}</Text>}
+            </Text>
+            {one.answer !== undefined && (
+              <Text>
+                <Text color="success">✓</Text> {one.answer === '' ? 'Answered' : one.answer}
+              </Text>
+            )}
+            {one.answer === undefined && one.about !== undefined && one.about !== '' && <Text>{one.about}</Text>}
+            {one.answer === undefined && (
+              <Text dimColor italic>
+                Claude owes the answer.
+              </Text>
+            )}
+          </Box>
+        ))}
+        {left.length + gone > 0 && <Text dimColor>{leftOf(left, gone)}</Text>}
+      </Box>
+    )
+  })
+
+  // Draw the questions Claude asked the user newest first, those answered dim, with their answers
+  on('ui.render', { component: 'Pane', requestId: CLAUDES.id }, async ($, e) => {
+    const { Box, Text, Button, Input } = $.ui.resolve(e)
+    const list = sideOf(await read($, questions), CLAUDES)
+    const { shown, left } = shownOf(list)
+    const gone = ((await read($, dropped))[CLAUDES.id] ?? []).length
+    const isUnfilledNow = await isUnfilled($)
+    const picked = await read($, picks)
+    const text = await read($, typed)
+    const isDialog = await read($, dialog)
+    // Give each open question drawn hotkeys of its own, and a field drawn with its typed text,
+    // kept while it is drawn
+    const drawn = shown.filter(one => one.answer === undefined)
+    for (const id of hotkeysOf.keys()) if (!drawn.some(one => one.id === id)) hotkeysOf.delete(id)
+    for (const id of fields.keys()) if (!drawn.some(one => one.id === id)) fields.delete(id)
+    for (const one of drawn) {
+      if (!fields.has(one.id)) fields.set(one.id, { text: text[one.id] ?? '', times: 0 })
+      const count = one.options.length + (one.multiSelect && one.options.length > 1 ? 1 : 0)
+      if (hotkeysOf.get(one.id)?.length === count) continue
+      hotkeysOf.delete(one.id)
+      const taken = new Set([...hotkeysOf.values()].flat())
+      hotkeysOf.set(one.id, [...HOTKEYS].filter(key => !taken.has(key)).slice(0, count))
+    }
+
+    // Pick an option, or take it back: one at a time, unless the question takes several
+    const toggle = (one: Question, label: string) =>
+      update($, picks, all => {
+        const had = all[one.id] ?? []
+        const next = had.includes(label)
+          ? had.filter(each => each !== label)
+          : one.multiSelect
+            ? [...had, label]
+            : [label]
+        return { ...all, [one.id]: next }
+      }).then(async () => {
+        // A pick stands in for the typed answer of a question that takes one answer
+        if (one.multiSelect || ((await read($, typed))[one.id] ?? '') === '') return
+        retype(one.id, '')
+        await update($, typed, all => ({ ...all, [one.id]: '' }))
+      })
+    // Pick every option, or take them all back once all are picked
+    const toggleAll = (one: Question) =>
+      update($, picks, all => {
+        const labels = one.options.map(option => option.label)
+        const isAll = labels.every(label => (all[one.id] ?? []).includes(label))
+        return { ...all, [one.id]: isAll ? [] : labels }
+      })
+    // Keep the typed answer, which stands in for the pick of a question that takes one answer
+    const type = (one: Question, value: string) =>
+      update($, typed, all => ({ ...all, [one.id]: value })).then(async () => {
+        if (!one.multiSelect && value.trim() !== '') await update($, picks, all => ({ ...all, [one.id]: [] }))
+      })
+
+    return (
+      <Box flexDirection="column">
+        {/* Draw no heading, as the tabs name the pane, and keep an empty line under them;
+            a plugin cannot tell whether other plugins' panes make the tabs show */}
+        <Text> </Text>
+        {isDialog && drawn.length > 0 && <Text>{IN_DIALOG}</Text>}
+        {list.length === 0 && <Text dimColor>{isUnfilledNow ? UNFILLED : CLAUDES.none}</Text>}
+        {shown.map(one => {
+          if (one.answer !== undefined) {
+            return (
+              <Box flexDirection="column" marginBottom={1}>
+                <Text dimColor>
+                  {chipOf(one)}
+                  {one.id} <Text italic>{one.question}</Text>
+                  {one.isRewound && REWOUND}
+                </Text>
+                <Text dimColor>✓ {one.answer === '' ? 'Answered' : one.answer}</Text>
+              </Box>
+            )
+          }
+          const labels = picked[one.id] ?? []
+          const hotkeys = [...(hotkeysOf.get(one.id) ?? [])]
+          const field = fields.get(one.id) ?? { text: '', times: 0 }
+          const isAll = one.options.length > 0 && one.options.every(option => labels.includes(option.label))
+          const mark = (isOn: boolean) => (one.multiSelect ? (isOn ? '[x]' : '[ ]') : isOn ? '(•)' : '( )')
+          return (
+            <Box flexDirection="column" marginBottom={1}>
+              <Text>
+                {one.header !== undefined && <Text color="suggestion">{chipOf(one)}</Text>}
+                {one.id} <Text italic>{one.question}</Text>
+                {one.isRewound && <Text dimColor>{REWOUND}</Text>}
+              </Text>
+              {one.about !== undefined && one.about !== '' && <Text>{one.about}</Text>}
+              <Box flexDirection="column">
+                {one.multiSelect && one.options.length > 1 && (
+                  <Button
+                    key={`${one.id}:all`}
+                    label={`${mark(isAll)} All`}
+                    plain
+                    hotkey={hotkeys.shift()}
+                    onPress={() => toggleAll(one)}
+                  />
+                )}
+                {one.options.map(option => (
+                  <Box flexDirection="column">
+                    <Button
+                      key={`${one.id}:option:${option.label}`}
+                      label={`${mark(labels.includes(option.label))} ${option.label}`}
+                      plain
+                      hotkey={hotkeys.shift()}
+                      onPress={() => toggle(one, option.label)}
+                    />
+                    {option.description !== undefined && option.description !== '' && (
+                      <Box paddingLeft={7}>
+                        <Text dimColor>{option.description}</Text>
+                      </Box>
+                    )}
+                  </Box>
+                ))}
+                <Input
+                  key={`${one.id}:typed:${field.times}`}
+                  label={one.options.length === 0 ? 'Answer' : 'Other'}
+                  placeholder="type an answer"
+                  submitLabel="send"
+                  value={field.text}
+                  onInput={value => void type(one, value)}
+                  onSubmit={value => type(one, value).then(() => send($, one.id))}
+                />
+                {!isDialog && (
+                  <Box>
+                    <Button
+                      key={`${one.id}:send`}
+                      label={`Send ${one.id}`}
+                      variant="primary"
+                      onPress={() => send($, one.id)}
+                    />
+                  </Box>
+                )}
+              </Box>
+            </Box>
+          )
+        })}
+        {left.length + gone > 0 && <Text dimColor>{leftOf(left, gone)}</Text>}
+      </Box>
+    )
+  })
+}

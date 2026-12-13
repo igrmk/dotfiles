@@ -1,0 +1,6 @@
+{
+  "name": "questions",
+  "version": "0.1.0",
+  "description": "Show the questions asked by or to the user in two panes in Claude Code's fullscreen renderer: Claude's Qs, those Claude asked the user, who picks or types each answer and sends it with its question's button, and User's Qs, those the user asked Claude, with Claude's answers",
+  "types": "./types/index.d.ts"
+}
