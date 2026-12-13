@@ -3734,7 +3734,9 @@ export const register: Register = on => {
     } = await read($, board)
     const nudges = await read($, nudged)
     const nudgedAt = (one: Reviewer | undefined) => nudgedAtOf(one, nudges, isPaused)
-    // The plan's usage, a row per window that has a reading or a limit:
+    // The plan's usage, a row per window that has a reading,
+    // or before any reading, a limit, as a plan reports only the windows it has,
+    // so that a limit on a window it lacks, as a bare `/autoreview pause <N>` sets, shows nothing:
     // the share used, rounded down,
     // so that it reads as the pause share only once the plugin finds it so,
     // 0% once the window has reset since the reading, until a new one;
@@ -3756,7 +3758,7 @@ export const register: Register = on => {
     const usageRows = Object.keys(WINDOWS).flatMap(kind => {
       const one = readings.find(reading => reading.kind === kind)
       const limit = limitOf[kind]
-      if (one === undefined && limit === undefined) return []
+      if (one === undefined && (limit === undefined || readings.length > 0)) return []
       const hasReset = one?.resetsAt !== undefined && one.resetsAt <= now
       const isReached = limit !== undefined && one !== undefined && !hasReset && one.percentUsed >= limit
       reachedRows.push(isPaused === true && (isReached || kind === pausedWindow))

@@ -134,6 +134,9 @@ each in place of any set before, and none pauses the review at once:
 keep them as the state file's `limits`, which the `autoreview` plugin reads
 and the Cockpit shows in its usage rows,
 and take a window's share out on `pause week off` or `pause 5h off`, and both on `pause off`.
+The plugin counts a limit only for a window that the plan reports usage of,
+as a plan reports none for a window it lacks, and the Cockpit shows it so once a reading has come,
+so that `pause <N>` limits only the windows the plan has.
 Once a window's usage reaches its share, the plugin sends this session a message,
 once per window and share:
 then withdraw each task as `pause` alone does, set `paused` as below,

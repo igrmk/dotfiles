@@ -66,6 +66,7 @@ async function drawn(
   columns: number,
   other?: 'drawn' | 'undrawn',
   unit: 'tokens' | 'dollars' = 'tokens',
+  usageNow: object = USAGE,
 ): Promise<string[]> {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   const panes = [
@@ -80,7 +81,7 @@ async function drawn(
   on('state.get', (_, e) => {
     const key = JSON.stringify(e)
     if (key.includes('"board"')) return { value: { value: { shape: 'board-58', value: board }, version: 1 } }
-    if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: USAGE }, version: 1 } }
+    if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: usageNow }, version: 1 } }
     if (key.includes('"unit"')) return { value: { value: { shape: 'unit-1', value: unit }, version: 1 } }
     return { value: { value: undefined, version: 0 } }
   })
@@ -409,3 +410,16 @@ test('openingOf opens the review file from the work\'s checkout, else from its .
   // A file in no .claude folder
   expect(openingOf('/home/me/notes/work.review', [])).toEqual({ dir: '/home/me/notes', file: 'work.review' })
 })
+
+// The usage rows of a plan that reports a weekly window alone, with both limits set,
+// as a bare `/autoreview pause <N>` sets them, before any reading and after one
+for (const isRead of [false, true]) {
+  test(`the Cockpit shows the 5-hour limit of a plan with no such window ${isRead ? 'not once a reading came' : 'before any reading'}`, async (...args) => {
+    const weekly = { at: now, windows: [{ kind: 'seven_day', percentUsed: 60, resetsAt: now + 4e8 }] }
+    const board = { ...BOARD, isPaused: false, pausedWindow: undefined, weekLimit: 87, fiveHourLimit: 87 }
+    const lines = await drawn(args, board, COCKPIT, 82, undefined, 'tokens', isRead ? weekly : { at: 0, windows: [] })
+    const rows = lines.slice(lines.findIndex(line => line.startsWith('WINDOW')) + 1, lines.findIndex(line => line.startsWith('AGENT')))
+    expect(rows.some(line => line.startsWith('week'))).toBe(true)
+    expect(rows.some(line => line.startsWith('5h'))).toBe(!isRead)
+  })
+}
