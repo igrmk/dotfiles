@@ -42,7 +42,13 @@ the file keeps every finding in place, per the "The file" section.
   When none of them fits a finding, give it the closest,
   and report as another finding that this list lacks a status for it.
   As the status changes, change that field, the outcome fields that go with it,
-  and the status lines.
+  and the status lines,
+  with the `set-fields` script beside this skill, which does all of them in one call, as
+  `<this skill's folder>/set-fields '<review file>' A12 status fixed A12 fix '<the change made>'`,
+  each text wrapped per the `reflow` skill to the width it will have in the file,
+  since the script keeps its line breaks,
+  counting its label and the indent that the script adds, which its later lines leave out,
+  keeping only their indent under the field's text, as two spaces for a nested item's wrapped line.
   The outcome fields are the `- Fix:` of a fixed finding, naming the change made,
   `- Accepted:`, `- Declined:`, `- Disputed:` and `- Progress:`.
 - Give each finding its category and its severity, per the `format-findings` skill,
@@ -144,7 +150,9 @@ keeps one file for the findings of all of them, with no letter in its name.
   its marks in fields of their own, a `- Round:` field right after its severity and marks,
   with the number of the round whose result brought it, as the `autoreview` skill counts them,
   so that the user finds a round's findings by that number, its locations per the "Paths" section,
-  and wrapped per the "The file" section.
+  and wrapped per the "The file" section,
+  then rebuild the status lines with the `set-fields` script run with no edits,
+  as `<this skill's folder>/set-fields '<review file>'`.
   Replace it when the reviewer renders it again, such as with its Path's line moved,
   or as partly fixed, with a `- Progress:` field,
   keeping the outcome fields this session gave it, its round, and its status,
