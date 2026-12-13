@@ -30,6 +30,7 @@
   - say "rename" when we rename
   - say "migrate" when we migrate
   - say "fill" when we fill data
+  - call a fuck-up a "fuck-up"
 - Never add or change a rule in a CLAUDE.md on your own:
   propose the exact text to the user, leaving out what you would do anyway,
   and write it only once the user approves it, never in memory.
