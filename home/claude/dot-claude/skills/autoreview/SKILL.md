@@ -128,7 +128,7 @@ with `git -C '<repository>' worktree remove --force --force '<its worktree>'`,
 and for one started with worktree isolation, its branch too,
 with `git -C '<repository>' branch -D 'worktree-agent-<agent ID>'`,
 as nothing else does,
-and delete the settings file and the stats file,
+and delete the settings file, the stats file and the round file, `<review>.round.md`,
 with the review file's header items that name them and that say "Nothing new to review at",
 as they serve only the plugin while the review runs:
 a later `add` makes them anew, with a target of its own, and the plugin leaves the review alone.
@@ -319,7 +319,9 @@ then start it with the Agent tool:
 The lines below the task's opening name the snapshots' worktrees, one per repository,
 as every task's do, per the "Snapshot" section, and the next one the review file.
 Every task carries that line, "The review file is <its absolute path>.", worded so,
-as the plugin takes from it the review's name for the path of the reviewer's worktree.
+as the plugin takes from the first task's line the review's name,
+for the path of the reviewer's worktree,
+and a reviewer reads there a finding that a task names without giving it whole.
 Its `<target>` is the settings file's `target`, each open range ending at the snapshot,
 as `the ranges a..b and c..<commit> in <its worktree of the repository>,
 reading every file there by its absolute path`,
@@ -685,13 +687,21 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
 - Once every reviewer with a task has handed back its result,
   and the round has fixed, accepted or declined a finding,
   take a snapshot and send every reviewer the same report.
-  For each finding fixed, accepted or declined, whichever reviewer raised it,
-  the report says what problem the finding names and how it was fixed,
-  or why it was accepted or declined,
-  so that the reviewers that did not raise it check each fix and decline
-  without reading the review file, as `/check-fixes` weighs no accept.
-  The report also gives the review file's line, "The review file is <its absolute path>.",
-  for the findings' other fields,
+  It gives the review file's line, "The review file is <its absolute path>.",
+  and below it the line "The findings this report names and the open ones are in <path>, whole.",
+  naming `<review>.round.md` beside the review file,
+  which the `findings` script beside this skill writes,
+  as `<this skill's folder>/findings '<review file>' <ID>... > '<review>.round.md'`,
+  with the IDs of the findings that the reports sent at once name,
+  each one the round fixed, accepted or declined, whichever reviewer raised it,
+  and of those whose `- Status:` is open, question, disputed or posted, which `/check-fixes` reads,
+  so that each reviewer reads them in as few reads as the Read tool's limit allows,
+  rather than finding by finding,
+  as each read sends the reviewer's whole context again.
+  Their `- Fix:`, `- Accepted:` and `- Declined:` fields say how each was fixed,
+  or why it was accepted or declined, which the report does not repeat,
+  as this session writes the report out once per reviewer:
+  it gives what those fields leave out, such as changes besides fixes and the checks run,
   ends with the status lines per the `review-status` skill and opens with:
 
   ```

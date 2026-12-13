@@ -48,6 +48,9 @@ and those whose `- Status:` field is open, question, disputed or posted,
 which `grep -n -i -E '^- Status: (open|question|disputed|posted)[[:space:]]*$'` finds,
 in any case, as a file in an older layout capitalizes its statuses,
 as a long review holds more findings than a context does.
+When the request names a file that holds those findings whole, read that file instead,
+in as few reads as the Read tool's limit allows,
+as each read sends the whole context again.
 For every finding that is not Declined or Accepted,
 that the request names, that is still Open, Question, Disputed or Posted,
 or, in the last rendered list, whose code the fix set touches,

@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Print the named findings of a review file whole, in the order the file gives them.
+
+Usage: findings <review file> <ID>...
+
+A finding runs from its heading, as `### A12. <summary>` or `### XIG1. <summary>`,
+to the next heading of its level or above, outside fenced code, which it finds as the plugin does.
+"""
+import re
+import sys
+
+FENCE = re.compile(r'\s*(`{3,}|~{3,})(.*)$')
+
+
+def fenced(lines):
+    """Return the indices of the lines of fenced code, fences included, as the plugin's unfenced.
+
+    As in CommonMark, a fence of backticks opens only at a line with no backtick after its mark,
+    and a fence ends only at a line of its own character, at least as long, with nothing else on it,
+    or, for an indented fence, as in a finding's field, at a line indented less,
+    where the list item that holds it ends.
+    A fence at a line's start that never closes holds no line, so the findings after it still count.
+    """
+    inside = set()
+    opened = None
+    for i, line in enumerate(lines):
+        indent = len(line) - len(line.lstrip())
+        fence = FENCE.match(line)
+        mark, after = (fence[1], fence[2]) if fence else ('', '')
+        closes = (opened is not None and mark[:1] == opened[1][0]
+                  and len(mark) >= len(opened[1]) and not after.strip())
+        if (opened is not None and not closes and opened[2] > 0
+                and line.strip() and indent < opened[2]):
+            inside.update(range(opened[0], i))
+            opened = None
+        if not mark:
+            continue
+        if opened is None:
+            if not (mark[0] == '`' and '`' in after):
+                opened = (i, mark, indent)
+        elif closes:
+            inside.update(range(opened[0], i + 1))
+            opened = None
+    return inside
+
+
+def findings(text, ids):
+    """Return the text of the findings of `ids`, and the IDs the text lacks."""
+    wanted = set(ids)
+    found = []
+    out = []
+    level = None
+    lines = text.splitlines(keepends=True)
+    inside = fenced(lines)
+    for i, line in enumerate(lines):
+        heading = None if i in inside else re.match(r'(#+) ', line)
+        if heading and level is not None and len(heading[1]) <= level:
+            level = None
+        named = heading and re.match(r'(#+) ([A-Z]+\d+)\. ', line)
+        if named and named[2] in wanted:
+            level = len(named[1])
+            found.append(named[2])
+        if level is not None:
+            out.append(line)
+    return ''.join(out), [id for id in ids if id not in found]
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit('Usage: findings <review file> <ID>...')
+    with open(sys.argv[1]) as file:
+        text, missing = findings(file.read(), sys.argv[2:])
+    if missing:
+        sys.exit(f'findings: no finding {", ".join(missing)} in {sys.argv[1]}')
+    sys.stdout.write(text)
+
+
+if __name__ == '__main__':
+    main()
