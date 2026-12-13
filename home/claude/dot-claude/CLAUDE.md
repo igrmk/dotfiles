@@ -24,6 +24,7 @@
   - call anything hardcoded "hardcoded"
   - say "cache" when we cache something
   - call anything cached "cached"
+  - say "access" when we access something
   - call UI "UI"
   - say "refactor" when we refactor
   - say "rename" when we rename
