@@ -635,19 +635,10 @@ function totalRowOf(line: string | undefined): [string, string, string] {
   return ['total', leader.join(''), rest]
 }
 
-// Return the Cockpit's title, which says whether the review is paused, as its heading does,
-// since its tab stands in for the heading.
+// Return the Cockpit's title, which says whether the review is paused, for its tab,
+// which shows while more than one pane is open, as the pane's top line says it too.
 async function titleOf($: EngineInterface): Promise<string> {
   return (await read($, board)).isPaused === true ? `${TITLE} (paused)` : TITLE
-}
-
-// Return whether the surface draws the panes' tabs, which name them,
-// as it does while more than one pane is open, so that a pane draws no heading of its own,
-// only the empty line that follows the heading, under the tabs.
-// It counts this plugin's panes that are drawn, as one that waits undrawn may have no tab,
-// and cannot count another plugin's, beside which a pane still draws its heading under its tab.
-async function hasTabs($: EngineInterface): Promise<boolean> {
-  return (await $.ui.panes()).filter(pane => pane.isPlaced).length > 1
 }
 
 // Retitle the Cockpit when it is open and its title no longer says whether the review is paused.
@@ -4077,11 +4068,21 @@ export const register: Register = on => {
       reviewers.filter(one => one.roundTokens !== undefined || one.lastSeverities !== undefined).length > 1
 
     // The tables have no titles, to save rows: each one's first header, in capitals, names it.
-    const isTitled = !(await hasTabs($))
+    // The pane draws no heading either, as its tab names it while more than one pane is open,
+    // and a pane cannot tell whether another plugin's pane beside it has the tabs drawn,
+    // so a pane open alone goes unnamed.
+    // While the review is paused, its top line says so,
+    // bold and yellow as a usage row at its limit is,
+    // as a pane open alone draws no tab with its title; otherwise the line is empty.
     return (
       <Box flexDirection="column">
-        {isTitled && <Text bold>AUTOREVIEW COCKPIT{isPaused ? ' (PAUSED)' : ''}</Text>}
-        <Text> </Text>
+        {isPaused === true ? (
+          <Text bold color="warning">
+            review paused
+          </Text>
+        ) : (
+          <Text> </Text>
+        )}
         {hasUsage && (
           <Box flexDirection="column" overflowX="scroll">
             <Text>{usageLines[0]}</Text>
@@ -4271,10 +4272,9 @@ export const register: Register = on => {
     const hasFindings = letters.length > 0
     // A total row only under two letters or labels or more, as under one it repeats that row
     const hasTotal = letters.length > 1
-    const isTitled = !(await hasTabs($))
+    // No heading, as on the Cockpit, only an empty line at its top
     return (
       <Box flexDirection="column">
-        {isTitled && <Text bold>AUTOREVIEW FINDINGS</Text>}
         <Text> </Text>
         {statuses === undefined && <Text dimColor>no review file read</Text>}
         {statuses !== undefined && !hasFindings && (uncounted ?? []).length === 0 && (

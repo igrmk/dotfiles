@@ -117,7 +117,7 @@ for (const columns of [82, 60]) {
       : 'the Cockpit cuts the snapshots table to a pane of 60 columns'
   test(name, async (...args) => {
     const lines = await drawn(args, BOARD, COCKPIT, columns)
-    expect(lines[0]).toBe('AUTOREVIEW COCKPIT (PAUSED)')
+    expect(lines[0]).toBe('review paused')
     for (const header of ['WINDOW', 'AGENT', 'ROUND', 'REPO']) {
       expect(lines.some(line => line.startsWith(header))).toBe(true)
     }
@@ -144,19 +144,23 @@ for (const columns of [82, 60]) {
   })
 }
 
-// Beside the other pane drawn, each draws no heading, as its tab names it,
-// only the empty line after it
+// Each pane draws no heading, alone, beside the other pane drawn, or beside it undrawn,
+// as it cannot tell whether another plugin's pane has the tabs drawn,
+// only a top line, which on the Cockpit says whether the review is paused, and is empty otherwise
 for (const pane of [COCKPIT, FINDINGS]) {
-  test(`the ${pane === COCKPIT ? 'Cockpit' : 'findings pane'} draws no heading beside a tab`, async (...args) => {
-    const lines = await drawn(args, BOARD, pane, 82, 'drawn')
-    expect(lines[0]).toBe(' ')
-    expect(lines[1]).toStartWith(pane === COCKPIT ? 'WINDOW' : 'FINDINGS')
-  })
+  for (const other of [undefined, 'drawn', 'undrawn'] as const) {
+    test(`the ${pane === COCKPIT ? 'Cockpit' : 'findings pane'} draws no heading ${other === undefined ? 'alone' : `beside the other pane ${other}`}`, async (...args) => {
+      const lines = await drawn(args, BOARD, pane, 82, other)
+      expect(lines[0]).toBe(pane === COCKPIT ? 'review paused' : ' ')
+      expect(lines[1]).toStartWith(pane === COCKPIT ? 'WINDOW' : 'FINDINGS')
+    })
+  }
 }
 
-test('the Cockpit draws its heading beside an undrawn pane', async (...args) => {
-  const lines = await drawn(args, BOARD, COCKPIT, 82, 'undrawn')
-  expect(lines[0]).toBe('AUTOREVIEW COCKPIT (PAUSED)')
+test('the Cockpit of a review not paused leaves its top line empty', async (...args) => {
+  const lines = await drawn(args, { ...BOARD, isPaused: false, pausedWindow: undefined }, COCKPIT, 82)
+  expect(lines[0]).toBe(' ')
+  expect(lines[1]).toStartWith('WINDOW')
 })
 
 test('the rounds table shows no counts for a round with an unrated finding', async (...args) => {
@@ -193,18 +197,18 @@ test('the rounds table totals the new findings of the rows that show counts', as
 // names the findings that a count leaves out, and draws the board's error
 test('the findings pane says when it has read no review file', async (...args) => {
   const lines = await drawn(args, { reviewers: [], snapshots: [] }, FINDINGS, 82)
-  expect(lines).toEqual(['AUTOREVIEW FINDINGS', ' ', 'no review file read'])
+  expect(lines).toEqual([' ', 'no review file read'])
 })
 
 test('the findings pane says when the review file has no findings yet', async (...args) => {
   const lines = await drawn(args, { reviewers: [], snapshots: [], statuses: {} }, FINDINGS, 82)
-  expect(lines).toEqual(['AUTOREVIEW FINDINGS', ' ', 'no findings yet'])
+  expect(lines).toEqual([' ', 'no findings yet'])
 })
 
 test('the findings pane names the findings it could not count, without saying it has none', async (...args) => {
   const board = { reviewers: [], snapshots: [], statuses: {}, uncounted: ['A1 has no `- Status:` field under its heading'] }
   const lines = await drawn(args, board, FINDINGS, 82)
-  expect(lines).toEqual(['AUTOREVIEW FINDINGS', ' ', 'Left out of a count: A1 has no `- Status:` field under its heading'])
+  expect(lines).toEqual([' ', 'Left out of a count: A1 has no `- Status:` field under its heading'])
 })
 
 test('the findings pane names uncounted findings and draws the error', async (...args) => {
@@ -227,7 +231,7 @@ for (const [name, board, heading] of [
 ] as const) {
   test(name, async (...args) => {
     const lines = await drawn(args, board, FINDINGS, 82)
-    expect(lines[0]).toBe('AUTOREVIEW FINDINGS')
+    expect(lines[0]).toBe(' ')
     // Each letter's or label's row in the findings and categories tables
     for (const label of ['A', 'B', 'C', 'XIG']) {
       expect(lines.filter(line => line.startsWith(`${label} `)).length).toBe(2)
