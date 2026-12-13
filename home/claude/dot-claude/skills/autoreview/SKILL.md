@@ -599,7 +599,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   as a check that replaces a parser, and say so in the report;
   decline a suggested fix whose code or rules cost more than the failure it covers.
   A fix that a project rule makes ask-first, such as changing a test, or one that deletes data,
-  waits for the user's OK: ask in the reply.
+  waits for the user's OK: ask the user.
   So does a judgment call whose choice is the user's.
   So does a fix that changes the permissions or other settings,
   or a part of a `CLAUDE.md` that the reviewed work leaves alone, such as by adding a rule,
@@ -608,8 +608,8 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   since the user asked for that change.
   Each finding that waits only on the user's decision is Question until the user answers,
   with a `- Progress:` field saying what it asks, per the `review-file` skill.
-  In the reply, call it a question for the user, not something the review waits on,
-  as it holds nothing up: the reviewers review whatever snapshot they get.
+  Call it a question for the user, not something the review waits on, as it holds nothing up:
+  the reviewers review whatever snapshot they get.
 - Once every reviewer with a task has handed back its result,
   and the round has fixed, accepted or declined a finding,
   take a snapshot and send every reviewer the same report.
@@ -747,7 +747,8 @@ taking them out of the others, so that the plugin finds the first alone.
 
 Once every reviewer with a task has handed back its result and nothing is left,
 repeat in that reply each question the user asked since the last such reply,
-or since the review began, with its answer, as the replies on results in between bury them.
+or since the review began, with its answer, as the replies on results in between bury them,
+unless the `questions` plugin's panes show them, as User's Qs keeps each with its answer.
 
 ## Autoreview Cockpit
 

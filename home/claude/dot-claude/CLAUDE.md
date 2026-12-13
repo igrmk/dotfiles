@@ -44,12 +44,19 @@
 - Never read another machine's Claude Code data.
 - Don't guess why another Claude session or a subagent does something: ask it,
   even when the user asks you why.
-- Answer each question sent mid-turn at the end of that turn's final message.
+- Answer each question sent mid-turn at the end of that turn's final message,
+  unless the `questions` plugin's panes show it with its answer.
 - Say things as simply as possible.
 - Say the important thing first and only then why:
   an instruction before its reason, and a consequence before its cause.
-- If any question asked by or to the user is still unanswered,
+- Keep the questions asked by or to the user in the `questions` plugin's panes, with its tool;
+  where that tool is missing, fails or says the panes are not shown,
+  and any of them is still unanswered,
   end the reply with `Unanswered questions: N`, where N is how many are unanswered
+- Ask a question that comes up mid-process, as while fixing a review's findings,
+  in the panes alone, or in the reply where they are not shown,
+  and one you end the turn to wait for with the AskUserQuestion tool,
+  or in the reply where it takes an answer in words.
 - Never drop an action the work needs because auto mode refuses or cannot evaluate it:
   count it as an unanswered question until the user decides on it.
 - Before starting a piece of work, look for a matching task in the todo list, per the `todo` skill,
