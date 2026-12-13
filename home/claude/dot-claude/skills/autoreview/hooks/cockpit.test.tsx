@@ -196,9 +196,9 @@ test('the findings pane says when it has read no review file', async (...args) =
   expect(lines).toEqual(['AUTOREVIEW FINDINGS', ' ', 'no review file read'])
 })
 
-test('the findings pane says when the review file has no findings', async (...args) => {
+test('the findings pane says when the review file has no findings yet', async (...args) => {
   const lines = await drawn(args, { reviewers: [], snapshots: [], statuses: {} }, FINDINGS, 82)
-  expect(lines).toEqual(['AUTOREVIEW FINDINGS', ' ', 'no findings'])
+  expect(lines).toEqual(['AUTOREVIEW FINDINGS', ' ', 'no findings yet'])
 })
 
 test('the findings pane names the findings it could not count, without saying it has none', async (...args) => {

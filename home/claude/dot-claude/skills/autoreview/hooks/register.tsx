@@ -4278,7 +4278,7 @@ export const register: Register = on => {
         <Text> </Text>
         {statuses === undefined && <Text dimColor>no review file read</Text>}
         {statuses !== undefined && !hasFindings && (uncounted ?? []).length === 0 && (
-          <Text dimColor>no findings</Text>
+          <Text dimColor>no findings yet</Text>
         )}
         {hasFindings && (
           <Box flexDirection="column" overflowX="scroll">
