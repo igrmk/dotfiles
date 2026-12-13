@@ -773,6 +773,10 @@ how many of the review file's findings have each status, by the letter or label 
 and each severity, and in a table of their own, each category,
 and under its tables, for each thing some findings lack, such as the `- Status:` field,
 names the first three that lack it and how many more do, as a count leaves them out.
+Once the same lacks have stood a minute between this session's turns,
+the plugin sends this session a message that names them, once for each set of them,
+unless the review is paused.
+Then fix the review file per the review-file skill.
 The Cockpit shows this session as fixing during its turns once a result of a round found something,
 until the next round starts, a reviewer is launched on a full review with no task out,
 or the review pauses, and as listening otherwise, between its turns too, for results and messages.

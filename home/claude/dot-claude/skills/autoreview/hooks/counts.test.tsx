@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { countsOf, fieldsOf, newFindingsOf } from './register'
+import { countsOf, fieldsOf, lacksNotice, lacksStep, newFindingsOf } from './register'
 
 // A review file's findings, as the review-file skill lays them out, under its header
 const file = (...findings: string[]) => `# Review of the work\n\n## Status\n\nNothing left.\n\n## Findings\n\n${findings.join('\n\n')}\n`
@@ -82,6 +82,17 @@ test('countsOf names what each finding lacks and counts it only where it can', (
     'A3 has no `- Severity:` field of the list',
     'A4 has no `- Category:` field of the list',
   ])
+})
+
+test('countsOf counts a status after a blank line under the heading, as Markdown draws none', () => {
+  const counts = countsOf(file('### A1. Spaced\n\n- Status: open\n- Category: docs\n- Severity: minor'))
+  expect(counts.statuses).toEqual({ open: { A: 1 } })
+  expect(counts.uncounted).toEqual([])
+})
+
+test('countsOf reads no status quoted in a finding\'s details', () => {
+  const counts = countsOf(file('### A1. Quoted\n- Category: docs\n- Severity: minor\n- Details: It says\n\n- Status: open'))
+  expect(counts.uncounted).toEqual(['A1 has no `- Status:` field under its heading'])
 })
 
 test('countsOf names the first three findings of a lack and how many more have it', () => {
@@ -174,4 +185,34 @@ test('newFindingsOf counts nothing as new for a session with no letter', () => {
 
 test('newFindingsOf counts a finding numbered as its letter\'s highest as no new one', () => {
   expect(newFindingsOf(result(finding('A6', 'open', 'docs', 'minor')), { A: 6 }, 'A').found).toEqual({})
+})
+
+test('lacksNotice names what the review file leaves out and asks for the fix', () => {
+  expect(lacksNotice(['A1 has status pending', 'B2 has no `- Severity:` field of the list'])).toBe(
+    "The review file leaves findings out of the Autoreview Findings pane's counts: " +
+      'A1 has status pending; B2 has no `- Severity:` field of the list. ' +
+      'Fix the review file per the review-file skill.',
+  )
+})
+
+// The stretch of what the review file leaves out, and whether its message is due,
+// a minute being LACKS_MS
+const M = 60000
+test('lacksStep starts a stretch at a new key, and its message is due once it stood a minute', () => {
+  const started = lacksStep(undefined, 'k', 0, false, undefined)
+  expect(started).toEqual({ since: { key: 'k', at: 0 }, isDue: false })
+  expect(lacksStep(started.since, 'k', M - 1, false, undefined).isDue).toBe(false)
+  expect(lacksStep(started.since, 'k', M, false, undefined)).toEqual({ since: { key: 'k', at: 0 }, isDue: true })
+})
+
+test('lacksStep starts anew at another key, and ends with none or in a turn', () => {
+  const since = { key: 'k', at: 0 }
+  expect(lacksStep(since, 'j', 2 * M, false, undefined)).toEqual({ since: { key: 'j', at: 2 * M }, isDue: false })
+  expect(lacksStep(since, undefined, 2 * M, false, undefined)).toEqual({ since: undefined, isDue: false })
+  expect(lacksStep(since, 'k', 2 * M, true, undefined)).toEqual({ since: undefined, isDue: false })
+})
+
+test('lacksStep tells a key once', () => {
+  expect(lacksStep({ key: 'k', at: 0 }, 'k', 2 * M, false, 'k').isDue).toBe(false)
+  expect(lacksStep({ key: 'k', at: 0 }, 'k', 2 * M, false, 'j').isDue).toBe(true)
 })

@@ -104,6 +104,7 @@ test('the end deletes the store\'s keys of the ended review and keeps another re
   const keysOf = (path: string) => [
     ...['five_hour', 'seven_day'].flatMap(kind => names.map(name => `${kind}${name}:${path}`)),
     `behindTold:${path}`,
+    `lacksTold:${path}`,
   ]
   for (const key of [...keysOf(review), ...keysOf(other), `review:session`]) store.add(key)
   await forgetEnded($, review)

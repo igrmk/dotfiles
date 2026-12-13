@@ -108,10 +108,8 @@ const RESULT_HEADING = /^#{2,3} (([A-Z]+)(\d+))[.:] ([^\n]*)/gm
 const NAME = /^rw-[a-z]$/
 
 // A finding of the review file: its letter or label and number, as XIG for XIG1,
-// its heading's text, and the line under its heading, where the review-file skill puts its status,
-// read ahead, so that a heading right under it starts a match of its own,
-// and empty for a heading on the file's last line
-const FINDING = /^### (([A-Z]+)\d+)\.([^\n]*)(?=\n?([^\n]*))/gm
+// and its heading's text
+const FINDING = /^### (([A-Z]+)\d+)\.([^\n]*)/gm
 // A finding's severity, in its `- Severity:` field, as `- Severity: major`,
 // per the review-file skill,
 // or before a judgment call or plausible mark, as an older review file gives it,
@@ -239,6 +237,9 @@ const RETRY_MS = 60000
 // with no task out, before this session gets a message, as another session may have committed,
 // which leaves time for this session's own change to go out
 const BEHIND_MS = 300000
+// How long the review file leaves the same findings out of its counts between this session's turns
+// before this session gets a message, so that a file caught in the middle of an edit brings none
+const LACKS_MS = 60000
 // Stat at most this many changed paths for the key of the tree,
 // so that a tree with many untracked files costs no more than this,
 // and past them build the tree again once a minute, since their edits change nothing the key holds
@@ -268,7 +269,7 @@ export function countsOf(text: string): Counts {
   // A finding counts under its status, its severity and its category alone,
   // as the review-file skill has the fixing session give every finding them.
   // One with any of them missing from its place,
-  // as FINDING's, SEVERITY_FIELD's and CATEGORY_FIELD's comments give it,
+  // as fieldsOf's, SEVERITY_FIELD's and CATEGORY_FIELD's comments give it,
   // or the parentheses at its heading's end, as an older review file has them,
   // or outside the skills' lists,
   // has its lack named, as below,
@@ -291,9 +292,12 @@ export function countsOf(text: string): Counts {
     const lack = 'its heading in a code fence'
     lacking.set(lack, [...(lacking.get(lack) ?? []), id])
   }
-  for (const [i, [, id = '', letter = '', heading = '', under = '']] of findings.entries()) {
-    const name = /^- Status: (.+)$/.exec(under)?.[1]?.trim().toLowerCase()
+  for (const [i, [, id = '', letter = '', heading = '']] of findings.entries()) {
     const block = plain.slice(findings[i]?.index, findings[i + 1]?.index ?? plain.length)
+    // Its status in its fields, which the review-file skill puts first,
+    // as the other fields are read,
+    // so that a blank line under the heading, which Markdown draws as none, loses it nothing
+    const name = /^- Status: (.+)$/m.exec(fieldsOf(block))?.[1]?.trim().toLowerCase()
     const { severity, category } = ratingOf(heading, block)
     const isComment = /^\s*`?[^\s`]+:\d+`?\s*$/.test(heading)
     const lacks = [
@@ -327,6 +331,31 @@ export function countsOf(text: string): Counts {
     categories,
     uncounted: [...lacking].map(([lack, ids]) => `${namesOf(ids)} ${ids.length > 1 ? 'have' : 'has'} ${lack}`),
   }
+}
+
+// The message that tells this session what the review file leaves out of its counts,
+// as the findings pane names it
+export function lacksNotice(uncounted: string[]): string {
+  return (
+    `The review file leaves findings out of the Autoreview Findings pane's counts: ${uncounted.join('; ')}. ` +
+    'Fix the review file per the review-file skill.'
+  )
+}
+
+// Return the stretch for which the review file has left the same findings out of its counts,
+// by the key of what it leaves out, and whether this session's message about it is due:
+// a stretch starts anew at another key, and ends with none or during this session's turn,
+// and its message is due once it has stood LACKS_MS, unless that key was told already
+export function lacksStep(
+  since: { key: string; at: number } | undefined,
+  key: string | undefined,
+  now: number,
+  isInTurn: boolean,
+  told: string | undefined,
+): { since: { key: string; at: number } | undefined; isDue: boolean } {
+  if (key === undefined || isInTurn) return { since: undefined, isDue: false }
+  if (since?.key !== key) return { since: { key, at: now }, isDue: false }
+  return { since, isDue: now - since.at >= LACKS_MS && told !== key }
 }
 
 type Kind = NonNullable<Reviewer['task']>
@@ -1020,7 +1049,11 @@ function stateIn(text: string): StateFile | undefined {
 // so that a later review of the same file starts with none of them
 export async function forgetEnded($: EngineInterface, path: string): Promise<void> {
   const names = ['LimitTold', 'TookFrom', 'Pending', 'KeptPaused', 'ResumeTold', 'BlockTold']
-  const keys = [...FETCHED_WINDOWS.flatMap(kind => names.map(name => `${kind}${name}:${path}`)), `behindTold:${path}`]
+  const keys = [
+    ...FETCHED_WINDOWS.flatMap(kind => names.map(name => `${kind}${name}:${path}`)),
+    `behindTold:${path}`,
+    `lacksTold:${path}`,
+  ]
   for (const key of keys) await $.store.delete(key).catch(() => undefined)
   if (roundsPath === path) {
     rounds = undefined
@@ -3006,6 +3039,10 @@ export const register: Register = on => {
     // with no task out, and since when, and whether the message about them is on its way
     let behindSince: { key: string; at: number } | undefined
     let isBehindTelling = false
+    // What the review file has left out of its counts, by its key, and since when,
+    // and whether the message about it is on its way
+    let lacksSince: { key: string; at: number } | undefined
+    let isLacksTelling = false
     // Whether a poll moved a start to 0 in the rounds, which it writes once its rows are done
     let isRoundsMoved = false
     // Whether a poll of this load of the plugin has known a review
@@ -3454,6 +3491,39 @@ export const register: Register = on => {
                 })
             }
           }
+        }
+
+        // Tell this session what the review file leaves out of its counts,
+        // once it has left the same out for LACKS_MS between this session's turns,
+        // and once for each set of what it leaves out, unless the review is paused.
+        // A message that does not enter goes again RETRY_MS later.
+        const lacks = file.isPaused ? [] : (uncounted ?? [])
+        const lacksKey = lacks.length > 0 ? lacks.join('; ') : undefined
+        const lacksStoreKey = `lacksTold:${file.path}`
+        const toldLacks = lacksKey === undefined ? undefined : await $.store.get(lacksStoreKey).catch(() => undefined)
+        const step = lacksStep(lacksSince, lacksKey, now, isInTurn, typeof toldLacks === 'string' ? toldLacks : undefined)
+        lacksSince = step.since
+        if (step.isDue && lacksKey !== undefined && !isLacksTelling) {
+          isLacksTelling = true
+          // Kept as told as it is raised, so that a reload while it waits sends it no second time
+          await $.store.set(lacksStoreKey, lacksKey).catch(() => undefined)
+          const key = lacksKey
+          const retry = async () => {
+            await $.store.delete(lacksStoreKey).catch(() => undefined)
+            lacksSince = { key, at: (await $.clock.now()) - LACKS_MS + RETRY_MS }
+          }
+          void $.prompt
+            .submit({ text: lacksNotice(lacks) })
+            .then(async ran => {
+              if (ran.drop !== undefined) await retry()
+            })
+            .catch(async error => {
+              $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' })
+              await retry()
+            })
+            .finally(() => {
+              isLacksTelling = false
+            })
         }
 
         // Tell this session of a reviewer quiet on its task, or busy after its result,
