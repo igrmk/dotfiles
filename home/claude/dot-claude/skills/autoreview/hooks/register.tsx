@@ -50,6 +50,9 @@ const nudged = atom({ plugin: 'autoreview', key: 'nudged' } as const, {} as Reco
   shape: 'nudged-1',
 })
 const notedTurn = atom({ plugin: 'autoreview', key: 'notedTurn' } as const, 0, { shape: 'noted-turn-1' })
+const rendererRefusedIn = atom({ plugin: 'autoreview', key: 'rendererRefusedIn' } as const, null as string | null, {
+  shape: 'renderer-refused-in-1',
+})
 
 // The name the pane gives each usage window, in the pane's order
 const WINDOWS: Record<string, string> = { five_hour: '5h', seven_day: 'week', spend_limit: 'spend' }
@@ -625,15 +628,47 @@ async function retitleCockpit($: EngineInterface): Promise<void> {
   if (cockpit !== undefined && cockpit.title !== title) await $.ui.open({ id: PANE, title, columns: COLUMNS })
 }
 
-// Open the Cockpit and the findings pane,
+// Whether the terminal runs Claude Code's fullscreen renderer,
+// the only one that docks the panes beside the transcript, and so the only one they work in,
+// as the terminal's drawing tells, which holds for the whole session; undefined until it tells
+let fullscreen: boolean | undefined
+// What a command that opens a pane answers in another renderer
+const FULLSCREEN_ONLY =
+  "The Autoreview panes work only in Claude Code's fullscreen renderer. " +
+  'Switch with /tui fullscreen, which Claude Code refuses while a reviewer runs: ' +
+  'if one does, pause the review, and switch once every reviewer has dropped its task.'
+// Why the plugin refuses a launch of a reviewer in another renderer
+const RENDERER_REFUSAL =
+  "The Autoreview panes work only in Claude Code's fullscreen renderer, " +
+  'and this session runs the classic one, ' +
+  'which Claude Code refuses to switch from with /tui fullscreen while a reviewer runs. ' +
+  'Tell the user so and ask whether to switch first, starting no reviewer meanwhile, ' +
+  'as this plugin refuses every launch of one for the rest of this turn. ' +
+  'Once the user has switched, which restarts this session, or chosen to stay in this renderer, ' +
+  'start the reviewer again with the same Agent call, its letter and worktree as they stand.'
+
+// Return whether the terminal runs the fullscreen renderer for a command that opens a pane,
+// as its drawing told, else as the command tells, before any drawing, else assuming it does,
+// as a host that tells neither may dock the panes.
+// The terminal's drawing goes before the command,
+// which may come from another surface, which reports a layout of its own,
+// and what the command tells holds for its answer alone.
+function isFullscreenAt(e: { presentation?: { isFullscreen: boolean } }): boolean {
+  return (fullscreen ?? e.presentation?.isFullscreen) !== false
+}
+
+// Open the Cockpit and the findings pane in the fullscreen renderer, once a drawing tells it,
 // the Cockpit first, as tabs follow the order panes are placed in,
 // each unless it is up or the user closed it by hand,
 // and retitle the Cockpit once the review pauses or resumes.
 // The pane placed last shows, so the findings pane shows when both are placed together.
-async function keepPanesUp($: EngineInterface): Promise<void> {
+export async function keepPanesUp($: EngineInterface, isFullscreen = fullscreen): Promise<void> {
   const up = await $.ui.panes()
   if (up.some(pane => pane.id === PANE)) await retitleCockpit($)
-  else if (!(await read($, closed))) await $.ui.open({ id: PANE, title: await titleOf($), columns: COLUMNS })
+  if (isFullscreen !== true) return
+  if (!up.some(pane => pane.id === PANE) && !(await read($, closed))) {
+    await $.ui.open({ id: PANE, title: await titleOf($), columns: COLUMNS })
+  }
   if (!(await read($, findingsClosed)) && !up.some(pane => pane.id === FINDINGS_PANE)) {
     await $.ui.open({ id: FINDINGS_PANE, title: FINDINGS_TITLE, columns: COLUMNS })
   }
@@ -811,6 +846,8 @@ const handbacks = new Map<string, string>()
 let isInTurn = false
 let turnStartedAt: number | undefined
 let turnEndedAt: number | undefined
+// The main loop's turn under way, or the last one, by its ID, undefined before the first
+let mainTurn: string | undefined
 // Whether its turn under way is noted in the rounds:
 // at its start while the review is known, else late, once the poll knows the review,
 // as for a turn that starts before the plugin recalls it after a restart
@@ -2261,6 +2298,7 @@ export const register: Register = on => {
     const started = await next(e)
     if (e.agentId === undefined) {
       isInTurn = true
+      mainTurn = e.turnId
       const at = await $.clock.now()
       turnStartedAt = at
       // Taken as noted while noteTurnStart notes it, so that no poll meanwhile forgets its start
@@ -2393,6 +2431,23 @@ export const register: Register = on => {
   // A spawn of the main loop's whose description is a reviewer's name launches it,
   // with its first task after the rules in its prompt, which may name the review.
   on('agent.spawn', async ($, e, next) => {
+    const isLaunch = e.resume === undefined && e.parentAgentId === undefined && NAME.test(e.description)
+    // Outside the fullscreen renderer, refuse the session's first launch of a reviewer,
+    // and every other in the same turn, while no agent of the session runs,
+    // so that the user may switch to it first,
+    // as Claude Code refuses /tui while an agent runs, and the panes work only there.
+    if (isLaunch && fullscreen === false) {
+      const refusedIn = await read($, rendererRefusedIn)
+      const turn = mainTurn ?? ''
+      const agents = await $.agent.list().catch(() => [])
+      const isAnyRunning = agents.some(
+        one => one.status === 'running' || one.status === 'pending' || one.status === 'waiting',
+      )
+      if ((refusedIn === null || refusedIn === turn) && !isAnyRunning) {
+        await update($, rendererRefusedIn, () => turn)
+        return { deny: RENDERER_REFUSAL }
+      }
+    }
     // A reviewer runs in its worktree of its first task's first repository,
     // so that a path or a command of its own or of its subagents that names no worktree
     // reads the snapshot, not this session's work,
@@ -2406,7 +2461,6 @@ export const register: Register = on => {
     const spawned = await next(cwd === undefined ? e : { ...e, cwd })
     if (spawned.deny !== undefined || spawned.agentId === undefined || e.resume !== undefined) return spawned
     const agent = spawned.agentId
-    const isLaunch = e.parentAgentId === undefined && NAME.test(e.description)
     if (isLaunch) await learnReview($, e.prompt)
     const path = await read($, review)
     if (path !== '') {
@@ -3490,13 +3544,15 @@ export const register: Register = on => {
     return started
   })
 
-  on('command.run', { command: 'autoreview-cockpit' }, async $ => {
+  on('command.run', { command: 'autoreview-cockpit' }, async ($, e) => {
+    if (!isFullscreenAt(e)) return { text: FULLSCREEN_ONLY }
     await update($, closed, () => false)
     await $.ui.open({ id: PANE, title: await titleOf($), columns: COLUMNS })
     await putCockpitFirst($)
     return { text: await showPane($, PANE, await titleOf($), 'Autoreview Cockpit') }
   })
-  on('command.run', { command: 'autoreview-findings' }, async $ => {
+  on('command.run', { command: 'autoreview-findings' }, async ($, e) => {
+    if (!isFullscreenAt(e)) return { text: FULLSCREEN_ONLY }
     await update($, findingsClosed, () => false)
     // The Cockpit is placed first, unless the user closed it by hand, so that its tab comes first,
     // as the user's command places a pane that waits for a wider terminal too
@@ -3575,6 +3631,22 @@ export const register: Register = on => {
   on('ui.close', async ($, e, next) => {
     if (e.id === PANE && e.origin.kind === 'person') await update($, closed, () => true)
     if (e.id === FINDINGS_PANE && e.origin.kind === 'person') await update($, findingsClosed, () => true)
+    return next(e)
+  })
+
+  // Learn the renderer from the terminal's band above the prompt, which it draws in either one,
+  // and not from another surface's, which reports a layout of its own,
+  // drawing no row of this plugin's there,
+  // and open the panes once it tells the fullscreen renderer while a review is known,
+  // rather than at the next poll, which may come long after a reload or a switch to it
+  on('ui.render', { component: 'AbovePrompt', surface: 'terminal' }, async ($, e, next) => {
+    const isFullscreen = e.viewport?.isFullscreen
+    if (isFullscreen !== undefined && isFullscreen !== fullscreen) {
+      fullscreen = isFullscreen
+      if (isFullscreen && (await read($, review)) !== '') {
+        void keepPanesUp($).catch(error => $.ui.log(`autoreview: ${String(error)}`, { to: 'debug' }))
+      }
+    }
     return next(e)
   })
 

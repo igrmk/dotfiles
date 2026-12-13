@@ -34,3 +34,8 @@ What it costs:
 - A subagent's prompt cache lasts five minutes, less than a reviewer waits between tasks,
   so the plugin gives reviewers an agent type, `autoreview:reviewer`, whose cache lasts an hour,
   or five minutes while the Claude subscription uses usage credits.
+- Claude Code refuses to switch renderers with `/tui` while a reviewer runs,
+  and the Cockpit works only in its fullscreen renderer,
+  so in another renderer, the plugin refuses the first reviewers' launches until the next turn,
+  for the user to switch first, as later the user can switch only while no reviewer runs,
+  as after a round that leaves nothing or once a pause has had every reviewer drop its task.

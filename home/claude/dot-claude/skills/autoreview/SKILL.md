@@ -806,8 +806,25 @@ or a task or a withdrawal goes to it;
 else as full review or verifying while on its task,
 talking or finishing while busy with no task out, paused, failed,
 finished once it has ended a round, here or before its adoption, or else ready, as a new one.
-The panes open by themselves in a wide enough terminal,
-and `/autoreview-cockpit` and `/autoreview-findings` open them at any width.
+The panes work only in Claude Code's fullscreen renderer,
+which shows them beside the transcript in a terminal of 110 columns or more, else above the prompt.
+In that renderer, the plugin opens them by itself in a wide enough terminal,
+and `/autoreview-cockpit` and `/autoreview-findings` open them at any width;
+in another, those commands say that the panes work only in fullscreen.
+Claude Code refuses to switch renderers with `/tui` while a reviewer runs,
+so the plugin refuses a session's first launch of a reviewer outside the fullscreen renderer,
+and every other launch in its turn, when no agent of the session runs:
+then tell the user that the panes work only in fullscreen,
+ask whether to switch first with `/tui fullscreen`, which restarts this session,
+and start no reviewer until the user has switched or chosen to stay in this renderer,
+then start it again with the same Agent call, its letter and worktree as they stand.
+Once reviewers run, the user can switch only while none runs,
+as after a round that leaves nothing, or once a pause has had every reviewer drop its task,
+as Claude Code holds a command typed during a turn until the turn ends,
+which, in a round that leaves something, comes after the next report has started the reviewers.
+When the user asks for the panes while a reviewer runs, tell the user to pause the review,
+and once every reviewer that had a task out has confirmed its withdrawal or handed back its result,
+tell the user to run `/tui fullscreen` and then resume the review.
 
 Claude Code loads the plugin as a session starts and on `/reload-plugins`, which only the user runs,
 so a session started before the plugin was installed, or before it had its agent type,

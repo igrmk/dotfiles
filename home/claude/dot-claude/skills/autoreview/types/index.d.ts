@@ -231,6 +231,10 @@ declare module 'claude-code' {
       // Whether the Cockpit shows tokens as input and output,
       // with each agent's estimated cost beside them, or the estimated costs in their place
       unit: Shaped<'tokens' | 'dollars'>
+      // The main loop's turn in which the plugin refused this session's first launch of a reviewer
+      // outside Claude Code's fullscreen renderer, by its ID, '' for one before any turn,
+      // as it refuses every other launch of that turn too; null until then
+      rendererRefusedIn: Shaped<string | null>
       // For each reviewer told of as quiet, by name: when its tree last did anything then,
       // which marks its quiet stretch, and how long quiet it is to be before the next notice
       quietTold: Shaped<Record<string, { activeAt: number; due: number }>>
