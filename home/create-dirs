@@ -4,6 +4,7 @@ set -euo pipefail
 dirs=(
 	"$HOME/.claude"
 	"$HOME/.claude/skills"
+	"$HOME/.claude/themes"
 	"$HOME/.colima/_templates"
 	"$HOME/.config/environment.d"
 	"$HOME/.config/git"
