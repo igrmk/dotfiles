@@ -53,8 +53,8 @@ const SETTLED = {
   statuses: { fixed: BOARD.statuses.fixed, accepted: BOARD.statuses.accepted, declined: BOARD.statuses.declined },
 }
 
-const COCKPIT = { id: 'autoreview', title: 'Autoreview Cockpit' }
-const FINDINGS = { id: 'autoreview-findings', title: 'Autoreview Findings' }
+const COCKPIT = { id: 'autoreview', title: 'A-rev Cockpit' }
+const FINDINGS = { id: 'autoreview-findings', title: 'A-rev Findings' }
 
 // The lines a pane draws for a board in a dock of so many columns,
 // alone or with the other pane open beside it, drawn as a tab or waiting undrawn,

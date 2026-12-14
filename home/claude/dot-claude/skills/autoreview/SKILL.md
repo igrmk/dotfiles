@@ -781,6 +781,7 @@ Once the same lacks have stood a minute between this session's turns,
 the plugin sends this session a message that names them, once for each set of them,
 unless the review is paused.
 Then fix the review file per the review-file skill.
+The two panes' tabs read A-rev Cockpit and A-rev Findings, short beside other plugins' tabs.
 The Cockpit shows this session as fixing during its turns once a result of a round found something,
 until the next round starts, a reviewer is launched on a full review with no task out,
 or the review pauses, and as listening otherwise, between its turns too, for results and messages.

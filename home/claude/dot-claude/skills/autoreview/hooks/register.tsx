@@ -4,7 +4,7 @@ import type { AgentInfo, EngineInterface, Register, SessionRateLimit, Timer } fr
 import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } from '../types'
 
 const PANE = 'autoreview'
-const TITLE = 'Autoreview Cockpit'
+const TITLE = 'A-rev Cockpit'
 // The width the pane asks for, as a dock may be as narrow as 24 columns,
 // though a dock gets at most 45% of the terminal's columns, and a width the user gave it wins:
 // that of its longest row, a row of the rounds table, with its label column's header of 5,
@@ -23,7 +23,7 @@ const COLUMNS = 82
 // as the two share the dock, which each open makes as wide as it asks,
 // and whose findings and categories tables fill that width, as the rounds table does
 const FINDINGS_PANE = 'autoreview-findings'
-const FINDINGS_TITLE = 'Autoreview Findings'
+const FINDINGS_TITLE = 'A-rev Findings'
 
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
