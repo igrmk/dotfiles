@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { rewoundOf } from './register'
+
 type Engine = Parameters<TestBody>[0]
 
 // Draw the terminal's band above the prompt, which tells the plugin the renderer
@@ -164,7 +166,7 @@ test("the questions passed open the pane, and a question's Send sends its answer
   await ui.press({ key: 'Q2:option:Colors' })
   await ui.press({ key: 'Q2:option:Hotkeys' })
   expect((await ui.find({ type: 'Button', key: 'Q1:option:Classic' }))?.text).toBe('( ) Classic')
-  expect((await ui.find({ type: 'Button', key: 'Q2:option:Colors' }))?.text).toBe('[x] Colors')
+  expect((await ui.find({ type: 'Button', key: 'Q2:option:Colors' }))?.text).toBe('[✔] Colors')
   expect((await ui.find({ type: 'Button', key: 'Q2:send' }))?.text).toBe('Send Q2')
 
   await ui.press({ key: 'Q2:send' })
@@ -172,19 +174,19 @@ test("the questions passed open the pane, and a question's Send sends its answer
   // The question sent stays as answered, with its answer, and those not sent keep their picks
   expect(panes.get('questions')).toBe("Claude's Qs (2)")
   expect(await ui.find({ type: 'Button', key: 'Q2:option:Colors' })).toBeUndefined()
-  expect((await ui.find({ type: 'Text', text: /^✓ / }))?.text).toBe('✓ Hotkeys, Colors')
+  expect((await ui.find({ type: 'Text', text: /^✔ / }))?.text).toBe('✔ Hotkeys, Colors')
   // A question answered is drawn dim, its answer too, and an open one in normal weight
   expect((await ui.find({ type: 'Text', text: /Which extras/ }))?.props.dimColor).toBe(true)
-  expect((await ui.find({ type: 'Text', text: /^✓ / }))?.props.dimColor).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /^✔ / }))?.props.dimColor).toBe(true)
   const renderer = await ui.find({ type: 'Text', text: /^Q1 Which renderer/ })
   expect([renderer?.text, renderer?.props.bold, renderer?.props.dimColor]).toEqual([
     'Q1 Which renderer?',
     undefined,
-    undefined,
+    false,
   ])
   // Neither an open question's number nor an answer's check mark has a color of its own
   expect(await ui.find({ type: 'Text', text: /^Q1$/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^✓$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^✔$/ })).toBeUndefined()
   // A question's text is drawn in italic, as a quote, whether open or answered
   expect((await ui.find({ type: 'Text', text: /^Which extras\?$/ }))?.props.italic).toBe(true)
   expect((await ui.find({ type: 'Text', text: /^Which renderer\?$/ }))?.props.italic).toBe(true)
@@ -208,7 +210,7 @@ test('All picks every option, a typed answer stands in for a pick, and Enter in 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
 
   await ui.press({ key: 'Q2:all' })
-  expect((await ui.find({ type: 'Button', key: 'Q2:all' }))?.text).toBe('[x] All')
+  expect((await ui.find({ type: 'Button', key: 'Q2:all' }))?.text).toBe('[✔] All')
   await ui.press({ key: 'Q2:all' })
   expect((await ui.find({ type: 'Button', key: 'Q2:option:Chips' }))?.text).toBe('[ ] Chips')
   await ui.press({ key: 'Q2:option:Chips' })
@@ -227,8 +229,8 @@ test('All picks every option, a typed answer stands in for a pick, and Enter in 
   ])
   // Every question stays as answered
   expect(panes.get('questions')).toBe("Claude's Qs")
-  const answers = await ui.findAll({ type: 'Text', text: /^✓ / })
-  expect(answers.map(one => one.text)).toEqual(['✓ Questions', '✓ Chips', '✓ Both'])
+  const answers = await ui.findAll({ type: 'Text', text: /^✔ / })
+  expect(answers.map(one => one.text)).toEqual(['✔ Questions', '✔ Chips', '✔ Both'])
   await ui.unmount()
 })
 
@@ -245,7 +247,7 @@ test('a press shows the question answered before the prompt enters, and a refuse
   const pressed = ui.press({ key: 'Q1:send' })
   await retitled
   expect(panes.get('questions')).toBe("Claude's Qs (2)")
-  expect((await ui.find({ type: 'Text', text: /^✓ / }))?.text).toBe('✓ Classic')
+  expect((await ui.find({ type: 'Text', text: /^✔ / }))?.text).toBe('✔ Classic')
   enter(undefined)
   await pressed
   expect(prompts).toEqual(['Q1 (Which renderer?): Classic'])
@@ -258,7 +260,7 @@ test('a press shows the question answered before the prompt enters, and a refuse
   enter('the session is stopping')
   await refused
   expect(panes.get('questions')).toBe("Claude's Qs (2)")
-  expect((await ui.find({ type: 'Button', key: 'Q2:option:Chips' }))?.text).toBe('[x] Chips')
+  expect((await ui.find({ type: 'Button', key: 'Q2:option:Chips' }))?.text).toBe('[✔] Chips')
   await ui.unmount()
 })
 
@@ -290,7 +292,8 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
     "Claude's Qs shows 1 to answer: Q1. User's Qs shows 1 to answer: Q4. A new question takes Q5.",
   )
   expect(panes.get('questions')).toBe("Claude's Qs (1)")
-  expect(panes.get('questions-users')).toBe("User's Qs (1)")
+  // The tab counts the answers to read, not those Claude owes
+  expect(panes.get('questions-users')).toBe("User's Qs")
 
   // The pane of the questions to answer leaves it out
   const asked = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -304,12 +307,19 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
     surface: 'terminal',
   })
   expect(await users.find({ type: 'Input' })).toBeUndefined()
-  expect(await users.find({ type: 'Button' })).toBeUndefined()
-  expect((await users.find({ type: 'Text', text: /owes/ }))?.text).toBe('Claude owes the answer.')
+  // With nothing to read, Read all is checked and dim, and no question has a box
+  const boxes = await users.findAll({ type: 'Button' })
+  expect(boxes.map(one => [one.text, one.props.dimColor])).toEqual([['[✔] Read all', true]])
+  const owed = await users.find({ type: 'Text', text: /owes/ })
+  expect([owed?.text, owed?.props.color]).toEqual(['Claude owes the answer.', 'warning'])
+  expect((await users.find({ type: 'Text', text: /○/ }))?.props.color).toBe('warning')
   expect((await users.find({ type: 'Text', text: /^Why fullscreen\?$/ }))?.props.italic).toBe(true)
   expect(await users.find({ type: 'Text', text: /^Q4$/ })).toBeUndefined()
-  const open = await users.find({ type: 'Text', text: /^Q4 Why fullscreen/ })
-  expect([open?.text, open?.props.bold]).toEqual(['Q4 Why fullscreen?', undefined])
+  // The question leaves room for its box on its first line
+  const open = await users.find({ type: 'Text', text: /^ {4}Q4 Why fullscreen/ })
+  expect([open?.text, open?.props.bold]).toEqual(['    Q4 Why fullscreen?', undefined])
+  // One whose answer Claude owes is not dim
+  expect(open?.props.dimColor).toBe(false)
   // What an open question is about is drawn in normal text, not dim
   const about = await users.find({ type: 'Text', text: 'The panes need it.' })
   expect(about?.text).toBe('The panes need it.')
@@ -321,14 +331,137 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
     tool_use_id: 't2',
     questions: [QUESTIONS[0], { ...mine, answer: 'It docks the pane.' }],
   } as never)
-  expect(panes.get('questions-users')).toBe("User's Qs")
-  expect((await users.find({ type: 'Text', text: /^✓ / }))?.text).toBe('✓ It docks the pane.')
-  // The question answered is drawn in normal text, as the pane is there to read it again
-  const question = await users.find({ type: 'Text', text: /Why fullscreen/ })
-  expect(question?.text).toBe('Q4 Why fullscreen?')
-  expect(question?.props.dimColor).toBeUndefined()
+  expect(panes.get('questions-users')).toBe("User's Qs (1)")
+  const answer = async () => users.find({ type: 'Text', text: 'It docks the pane.' })
+  const box = async () => users.find({ type: 'Button', key: 'Q4:read' })
+  expect((await box())?.text).toBe('[ ]')
+  // The question and its answer are drawn in normal text while to read, and dim once read
+  const heading = async () => users.find({ type: 'Text', text: /^ {4}Q4 Why fullscreen/ })
+  expect((await heading())?.text).toBe('    Q4 Why fullscreen?')
+  expect((await heading())?.props.dimColor).toBe(false)
+  expect((await answer())?.props.dimColor).toBe(false)
+  await users.press({ key: 'Q4:read' })
+  expect((await heading())?.props.dimColor).toBe(true)
+  expect((await answer())?.props.dimColor).toBe(true)
+  expect([(await box())?.text, (await box())?.props.dimColor]).toEqual(['[✔]', true])
   expect((await users.find({ type: 'Text', text: /^Why fullscreen\?$/ }))?.props.italic).toBe(true)
   await users.unmount()
+})
+
+test('an answer to the user stays unread until its box or Read all is checked, and the tab counts the unread', async ($, on) => {
+  const { panes } = engine(on)
+  await drawBand($, true)
+  const mine = (id: string, answer?: string) => ({ id, question: `${id}?`, options: [], isUsers: true, answer })
+  const pass = (questions: object[]) => $.tool.run({ tool: TOOL, tool_use_id: 't1', questions } as never)
+  const title = () => panes.get('questions-users')
+  await pass([mine('Q1', 'One.'), mine('Q2', 'Two.'), mine('Q3', 'Three.'), mine('Q4', ''), mine('Q5')])
+  // An empty answer, as of a question no longer to answer, leaves nothing to read
+  expect(title()).toBe("User's Qs (3)")
+
+  const users = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  const unchecked = async () =>
+    (await users.findAll({ type: 'Button' })).filter(one => one.text.startsWith('[ ]')).map(one => one.key)
+  expect(await unchecked()).toEqual(['read', 'Q3:read', 'Q2:read', 'Q1:read'])
+  expect((await users.find({ type: 'Text', text: 'Answered' }))?.props.dimColor).toBe(true)
+  expect(await users.find({ type: 'Button', key: 'Q4:read' })).toBeUndefined()
+  // Each question has its box laid over the start of its line, newest first:
+  // a circle while Claude owes the answer, and a checked dim one for an empty answer
+  const laid = (await users.findAll({ type: 'Box' })).filter(one => one.props.position === 'absolute')
+  expect(laid.map(one => one.text)).toEqual([' ○', '[✔]', '[ ]', '[ ]', '[ ]'])
+  expect(laid.every(one => one.props.top === 0 && one.props.left === 0)).toBe(true)
+  expect((await users.find({ type: 'Text', text: /^\[✔\]$/ }))?.props.dimColor).toBe(true)
+  await users.press({ key: 'Q2:read' })
+  expect(title()).toBe("User's Qs (2)")
+  expect(await unchecked()).toEqual(['read', 'Q3:read', 'Q1:read'])
+  // A checked box takes the mark back
+  await users.press({ key: 'Q2:read' })
+  expect(title()).toBe("User's Qs (3)")
+  await users.press({ key: 'Q2:read' })
+
+  // Read all stays in its place, checked once nothing is left to read, when a press changes nothing
+  await users.press({ key: 'Q3:read' })
+  expect(await unchecked()).toEqual(['read', 'Q1:read'])
+  await users.press({ key: 'Q1:read' })
+  await users.press({ key: 'read' })
+  expect(title()).toBe("User's Qs")
+  expect(await unchecked()).toEqual([])
+  expect((await users.find({ type: 'Button', key: 'read' }))?.text).toBe('[✔] Read all')
+
+  // The same answer passed again stays read, and another one is to read again
+  await pass([mine('Q1', 'One.'), mine('Q2', 'Two, corrected.'), mine('Q5', 'Five.')])
+  expect(title()).toBe("User's Qs (2)")
+  expect(await unchecked()).toEqual(['read', 'Q5:read', 'Q2:read'])
+  // An unread answer passed again stays unread
+  await pass([mine('Q5', 'Five.')])
+  expect(title()).toBe("User's Qs (2)")
+  await users.press({ key: 'read' })
+  expect(title()).toBe("User's Qs")
+  expect(await unchecked()).toEqual([])
+  await users.unmount()
+
+  // Claude's Qs counts the questions to answer, and its answers are not to read
+  await pass([{ ...QUESTIONS[0], id: 'Q6', answer: 'Classic' }])
+  expect(panes.get('questions')).toBe("Claude's Qs")
+})
+
+test("an answer to read opens User's Qs again, and /questions does not say there is nothing", async ($, on) => {
+  const { panes } = engine(on)
+  await drawBand($, true)
+  const mine = { id: 'Q1', question: 'Why?', options: [], isUsers: true }
+  const pass = (one: object) => $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [one] } as never)
+  await pass(mine)
+  panes.delete('questions-users')
+  await pass({ ...mine, answer: 'Because.' })
+  expect(panes.get('questions-users')).toBe("User's Qs (1)")
+  const run = await $.command.run({ command: 'questions', presentation: { isFullscreen: true, columns: 200 } } as never)
+  expect(run.text).toMatch(/^The panes are open\./)
+  // One that Claude owes an answer again does not wait for the user
+  panes.delete('questions-users')
+  await pass(mine)
+  expect(panes.has('questions-users')).toBe(false)
+})
+
+test('Read all marks the answers drawn, and an unread answer outlasts the read ones', async ($, on) => {
+  const { panes } = engine(on)
+  on('session.end', () => ({ sessionId: 's1' }))
+  await drawBand($, true)
+  const many = (from: number, count: number, extra: object) =>
+    Array.from({ length: count }, (_, i) => ({ id: `Q${from + i}`, question: 'Why?', options: [], ...extra }))
+  const pass = (questions: object[]) => $.tool.run({ tool: TOOL, tool_use_id: 't1', questions } as never)
+  await pass(many(1, 100, { isUsers: true, answer: 'x'.repeat(600) }))
+  const users = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  const unchecked = async () => (await users.findAll({ type: 'Button', text: /^\[ \]$/ })).length
+  const drawn = await unchecked()
+  expect(drawn).toBeLessThan(100)
+  // Those left out come next, still unread
+  await users.press({ key: 'read' })
+  expect(panes.get('questions-users')).toBe(`User's Qs (${100 - drawn})`)
+  expect(await unchecked()).toBe(100 - drawn)
+  await users.unmount()
+
+  // The list past its bound drops the read answers before the older unread one
+  await $.session.end({ reason: 'clear' } as never)
+  await pass([{ id: 'Q1', question: 'Why?', options: [], isUsers: true, answer: 'Because.' }])
+  await pass(many(2, 119, { answer: 'x'.repeat(800) }))
+  expect(panes.get('questions-users')).toBe("User's Qs (1)")
+})
+
+test('a rewind keeps what the user read and knows of', () => {
+  const one = (id: string, extra: object = {}) => ({ id, question: `${id}?`, options: [], isUsers: true, ...extra })
+  const unread = { answer: 'A.', isUnread: true }
+  const before = [one('Q1', { answer: 'A.' }), one('Q2', unread), one('Q3', unread), one('Q5')]
+  const restored = [one('Q1', unread), one('Q2', unread), one('Q3'), one('Q4')]
+  expect(rewoundOf(before, restored)).toEqual([
+    // Read since
+    one('Q1', { answer: 'A.' }),
+    one('Q2', unread),
+    // Answered since
+    one('Q3', { ...unread, isRewound: true }),
+    // Held by the list put back alone
+    one('Q4'),
+    // Asked since
+    one('Q5', { isRewound: true }),
+  ])
 })
 
 test('a question passed with its answer shows as answered, one left out stays, and /clear empties the pane', async ($, on) => {
@@ -350,8 +483,8 @@ test('a question passed with its answer shows as answered, one left out stays, a
   } as never)
   expect(panes.get('questions')).toBe("Claude's Qs (1)")
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const answers = await ui.findAll({ type: 'Text', text: /^✓ / })
-  expect(answers.map(one => one.text)).toEqual(['✓ Answered', '✓ Classic, said in the chat'])
+  const answers = await ui.findAll({ type: 'Text', text: /^✔ / })
+  expect(answers.map(one => one.text)).toEqual(['✔ Answered', '✔ Classic, said in the chat'])
 
   // A question passed again with no answer is one to answer again
   await $.tool.run({ tool: TOOL, tool_use_id: 't4', questions: [QUESTIONS[1]] } as never)
@@ -467,6 +600,7 @@ test("a pane full of short questions draws a tree within the engine's bound", as
   // The engine bounds a tree at 100,000 characters serialized
   const answered = many(1200, i => ({ answer: 'A', isUsers: i % 2 === 1 }))
   expect(await sizeOf('questions', answered)).toBeLessThan(100_000)
+  // All of them unread, each with its box
   expect(await sizeOf('questions-users', answered)).toBeLessThan(100_000)
   const options = ['A', 'B', 'C', 'D'].map(label => ({ label, description: 'E' }))
   const open = many(400, i => ({
@@ -510,7 +644,7 @@ test('/questions opens both panes, which stay until their last question goes', a
   const mine = { id: 'Q1', question: 'Why?', options: [], isUsers: true, answer: 'Because.' }
   await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [mine] } as never)
   expect(panes.get('questions')).toBe("Claude's Qs")
-  expect(panes.get('questions-users')).toBe("User's Qs")
+  expect(panes.get('questions-users')).toBe("User's Qs (1)")
 
   // `/clear` closes the pane whose last question goes, and leaves the one that had none
   await $.session.end({ reason: 'clear' } as never)
@@ -576,7 +710,7 @@ test("a new question of the user, passed answered, opens User's Qs", async ($, o
   await drawBand($, true)
   const mine = { id: 'Q1', question: 'Why?', options: [], isUsers: true, answer: 'Because.' }
   await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [mine] } as never)
-  expect(panes.get('questions-users')).toBe("User's Qs")
+  expect(panes.get('questions-users')).toBe("User's Qs (1)")
   expect(panes.has('questions')).toBe(false)
   panes.delete('questions-users')
   // The same list leaves it closed
@@ -751,7 +885,7 @@ test('an answer stays answered while it is sent, and is sent while the session i
   // leaves it answered
   await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: QUESTIONS } as never)
   expect(panes.get('questions')).toBe("Claude's Qs (2)")
-  expect((await ui.find({ type: 'Text', text: /^✓ / }))?.text).toBe('✓ Classic')
+  expect((await ui.find({ type: 'Text', text: /^✔ / }))?.text).toBe('✔ Classic')
   enter(undefined)
   await pressed
 

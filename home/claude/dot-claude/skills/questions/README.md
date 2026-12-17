@@ -31,12 +31,20 @@ and User's Qs, those the user asked Claude, with Claude's answers.
 - Each pane shows the conversation's questions of its side newest first,
   each with its header, a word or two the model gives it,
   drawn as a chip in front, such as `[Merge]`, and its text in italic, as a quote,
-  and those answered with their answers,
-  dim, answers included, in Claude's Qs,
-  and in normal text in User's Qs, which is there to read them:
-  one the model passes with an answer counts as answered,
+  and those answered with their answers.
+  One that waits for nothing is dim, its answer included:
+  one answered in Claude's Qs, or read in User's Qs.
+- A question the model passes with an answer counts as answered,
   as with Claude's answer to each question the user asked,
   and one passed with an empty answer, as one no longer to answer, shows as just answered.
+- In User's Qs, each answer is unread until the user marks it read,
+  with the box in front of its question, which takes the mark back too, or with `Read all`,
+  as the plugin cannot tell what the user has read, in the pane or in the chat.
+  Marking one read moves nothing in a pane that draws all its questions,
+  and `Read all` stays, checked, with nothing to read.
+  One passed again with another answer is unread again.
+- A pane's tab counts what waits for the user there:
+  the questions to answer in Claude's Qs, and the unread answers in User's Qs.
 - Before a compaction of the main conversation, the plugin tells the summarizer:
   to keep the open questions whole, as the JSON the tool takes, and the highest number used,
   as the model passes an open question again whole once it changes or is answered,
@@ -46,20 +54,24 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   so `--resume` brings the questions back, and `/clear` and another session start without them.
   The plugin keeps up to 90,000 characters of it,
   below the 100,000 past which the engine refuses a kept value,
-  and drops the oldest answered questions past that, counting them in the pane's last line,
-  and leaving them out when the model passes them again.
+  and drops the oldest answered questions past that, the unread ones last,
+  counting them in the pane's last line, and leaving them out when the model passes them again.
 - A rewind brings back the list as it stood then, and keeps the questions that came later,
   or changed later, as they are, marked `· rewound`,
   as the user still knows of them though the model no longer does.
+  An answer read since then stays read.
   The tool names those still to answer to the model, with their words,
   and tells it the number a new question takes, after the highest kept,
   and a new question that takes the number of a rewound one
   moves the rewound one to a number of its own.
-- A pane draws what fits in about 90,000 characters serialized,
+- A pane draws its questions newest first, as many as fit in about 90,000 characters serialized,
   below the 100,000 characters serialized that bound a tree:
-  its open questions first, then its answered ones, newest first,
-  and a last line that counts the rest, such as `+20 more answered questions`.
-- A pane opens when a question new to it comes, answered or not, or one becomes one to answer,
+  the open ones take the room first, then the unread ones, then the other answered ones,
+  and a last line counts the rest, such as `+20 more answered questions`.
+  `Read all` marks the answers drawn, and those left out take their room, still unread.
+  An answer marked read with its box may leave such a pane too, its box with it.
+- A pane opens when a question new to it comes, answered or not,
+  or one comes to wait for the user there, as the tab counts them,
   and closes once its last question goes, as at `/clear`.
   `/questions` opens both, with or without questions,
   with the tab of Claude's Qs first and shown, as autoreview's commands do for its Cockpit,

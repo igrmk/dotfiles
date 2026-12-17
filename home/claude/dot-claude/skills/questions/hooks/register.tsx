@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, ToolCheckResult } from 'claude-code'
+import type { Elements, EngineInterface, Register, ToolCheckResult } from 'claude-code'
 
 import type { Question } from '../types'
 
@@ -30,8 +30,8 @@ const NAME = `mcp__questions__${TOOL}`
 // The hotkeys of the options' buttons, in the order they are drawn
 const HOTKEYS = '123456789abcdefghijklmnopqrstuvwxyz'
 
-// Change a tag when its value's fields change:
-// it declines what an earlier version stored, which outlives a reload.
+// Change a tag when this version would misread a value an earlier version stored:
+// it declines that value, which outlives a reload.
 // The shape tag of the list, which the hook that takes a kept list back checks too
 const SHAPE = 'questions-3'
 const questions = atom({ plugin: 'questions', key: 'questions' } as const, [] as Question[], { shape: SHAPE })
@@ -248,11 +248,20 @@ function questionsOf(list: unknown[], isStored = false): Question[] {
         multiSelect: one.multiSelect === true ? true : undefined,
         isUsers: one.isUsers === true ? true : undefined,
         answer: one.answer == null ? undefined : String(one.answer),
+        isUnread: isStored && one.isUnread === true ? true : undefined,
         isRewound: isStored && one.isRewound === true ? true : undefined,
       }),
     )
   }
   return kept
+}
+
+// Return a question the model passed, marked unread when it brings the user an answer to read:
+// one to a question the user asked, unless the pane already held it as read
+function arrivedOf(one: Question, old?: Question): Question {
+  if (!one.isUsers || !one.answer) return one
+  const isSame = old?.question === one.question && old.answer === one.answer
+  return isSame && !old.isUnread ? one : { ...one, isUnread: true }
 }
 
 // Return the questions the pane holds, oldest first, with the questions the model passed merged in:
@@ -267,9 +276,9 @@ function mergedOf(held: Question[], passed: Question[]): Question[] {
     const one = byId.get(old.id)
     if (one === undefined) return old
     if (old.isRewound && one.question !== old.question) moved.push({ ...old, id: `Q${++free}` })
-    return one
+    return arrivedOf(one, old)
   })
-  const added = passed.filter(one => !held.some(old => old.id === one.id))
+  const added = passed.filter(one => !held.some(old => old.id === one.id)).map(one => arrivedOf(one))
   return [...merged, ...added, ...moved].sort((a, b) => numberOf(a) - numberOf(b))
 }
 
@@ -284,14 +293,16 @@ function withSent(list: Question[]): Question[] {
 
 // Return the list a rewind leaves:
 // the one it put back, with each question that stood before it and differs from the one put back,
-// asked or answered past the point it went back to, kept as it stood, marked rewound
-function rewoundOf(before: Question[], restored: Question[]): Question[] {
-  const later = before.flatMap(old => {
+// asked or answered past the point it went back to, kept as it stood, marked rewound.
+// An answer read since stays read, as the user still knows of it, and does not count as a change.
+export function rewoundOf(before: Question[], restored: Question[]): Question[] {
+  const wordsOf = (one: Question) => JSON.stringify({ ...one, isUnread: undefined })
+  const stood = before.map(old => {
     const back = restored.find(one => one.id === old.id)
-    return back !== undefined && JSON.stringify(back) === JSON.stringify(old) ? [] : [{ ...old, isRewound: true }]
+    return back !== undefined && wordsOf(back) === wordsOf(old) ? old : { ...old, isRewound: true }
   })
-  const kept = restored.filter(one => !later.some(old => old.id === one.id))
-  return [...kept, ...later].sort((a, b) => numberOf(a) - numberOf(b))
+  const others = restored.filter(one => !stood.some(old => old.id === one.id))
+  return [...others, ...stood].sort((a, b) => numberOf(a) - numberOf(b))
 }
 
 // Return the highest number of a list's questions, 0 for none
@@ -317,6 +328,12 @@ function chipOf(one: Question): string {
   return one.header === undefined ? '' : `[${one.header}] `
 }
 
+// Return the box of a choice that stands on its own, checked or not,
+// as the question dialog draws it
+function boxOf(isOn: boolean): string {
+  return isOn ? '[✔]' : '[ ]'
+}
+
 // The characters a pane's tree takes serialized at most,
 // below the 100,000 characters serialized that bound a tree,
 // leaving room for the line that counts the questions left out
@@ -326,27 +343,28 @@ const BUDGET = 90_000
 // the texts it draws, an option's label twice, as its button's key holds it too,
 // and the types, props and keys of the elements around them,
 // more for an open question, which draws its options, `All` where it takes several,
-// its field and its Send
+// its field and its Send, and for an answered one of User's Qs, which draws its box
 function lengthOf(one: Question): number {
   const isOpen = one.answer === undefined
   const texts = [one.header, one.id, one.question, one.answer]
   if (isOpen) texts.push(one.about)
   if (isOpen) for (const option of one.options) texts.push(option.label, option.label, option.description)
   const isAll = one.multiSelect === true && one.options.length > 1
-  const marks = isOpen ? 850 + 320 * one.options.length + (isAll ? 150 : 0) : 400
+  const marks = isOpen ? 850 + 320 * one.options.length + (isAll ? 150 : 0) : one.isUsers ? 800 : 400
   return texts.reduce((sum, text) => sum + (text?.length ?? 0), 0) + marks
 }
 
 // Return the questions a pane draws, newest first, and those it leaves out:
 // the open ones, newest first, while they fit in the budget, as each needs its controls,
-// then the answered ones, newest first, while they fit in what is left
+// then the unread ones, and then the other answered ones, each while they fit in what is left
 function shownOf(list: Question[]): { shown: Question[]; left: Question[] } {
   const newest = [...list].reverse()
   const kept = new Set<string>()
   let room = BUDGET
-  for (const isOpen of [true, false]) {
+  const rankOf = (one: Question) => (one.answer === undefined ? 0 : one.isUnread ? 1 : 2)
+  for (const rank of [0, 1, 2]) {
     for (const one of newest) {
-      if ((one.answer === undefined) !== isOpen) continue
+      if (rankOf(one) !== rank) continue
       room -= lengthOf(one)
       if (room < 0) break
       kept.add(one.id)
@@ -372,16 +390,16 @@ function leftOf(left: Question[], gone: number): string {
 // below the 100,000 past which the engine refuses a kept value
 const KEPT = 90_000
 
-// Return the list to keep with the conversation: the list given,
-// less its oldest answered questions while it takes more than its bound,
-// and whether it fits, as its open questions alone may not
+// Return the list to keep with the conversation:
+// the list given, less its oldest answered questions while it takes more than its bound,
+// those with an unread answer last, and whether it fits, as its open questions alone may not
 function keptOf(list: Question[]): { kept: Question[]; fits: boolean } {
   const sizes = new Map(list.map(one => [one.id, JSON.stringify(one).length + 1]))
   let size = JSON.stringify(list).length
   const gone = new Set<string>()
-  for (const one of list) {
+  const done = list.filter(one => one.answer !== undefined && !one.isUnread)
+  for (const one of [...done, ...unreadOf(list)]) {
     if (size <= KEPT) break
-    if (one.answer === undefined) continue
     gone.add(one.id)
     size -= sizes.get(one.id) ?? 0
   }
@@ -391,6 +409,24 @@ function keptOf(list: Question[]): { kept: Question[]; fits: boolean } {
 // Return the questions of a list still to answer
 function openOf(list: Question[]): Question[] {
   return list.filter(one => one.answer === undefined)
+}
+
+// Return the questions of a list whose answers the user has yet to read
+function unreadOf(list: Question[]): Question[] {
+  return list.filter(one => one.isUnread)
+}
+
+// Draw a question's line after the room given, which a box is laid over,
+// all dim for one that waits for nothing: one answered in Claude's Qs, or read in User's Qs
+function drawHeading({ Text }: Pick<Elements['terminal'], 'Text'>, one: Question, isDone: boolean, room = '') {
+  return (
+    <Text dimColor={isDone}>
+      {room}
+      {isDone ? chipOf(one) : <Text color="suggestion">{chipOf(one)}</Text>}
+      {one.id} <Text italic>{one.question}</Text>
+      {one.isRewound && <Text dimColor>{REWOUND}</Text>}
+    </Text>
+  )
 }
 
 // Return whether a check asks about the tool as someone chose:
@@ -436,12 +472,18 @@ function sideOf(list: Question[], side: Side): Question[] {
   return list.filter(one => (one.isUsers === true) === side.isUsers)
 }
 
-// Open a side's pane, or retitle it, with the number of its questions still to answer,
+// Return the questions of a list that wait for the user in a side's pane:
+// those to answer in Claude's Qs, and those with an answer to read in User's Qs
+function waitingOf(list: Question[], side: Side): Question[] {
+  return (side.isUsers ? unreadOf : openOf)(sideOf(list, side))
+}
+
+// Open a side's pane, or retitle it, with the number of questions that wait for the user there,
 // raising it with the keys when asked to focus it
 async function openSide($: EngineInterface, side: Side, list: Question[], isFocused = false): Promise<void> {
   // A pane opened anew draws each field anew, from the typed text
   if (side === CLAUDES && !(await $.ui.panes()).some(pane => pane.id === side.id)) fields.clear()
-  const count = openOf(sideOf(list, side)).length
+  const count = waitingOf(list, side).length
   const title = count === 0 ? side.title : `${side.title} (${count})`
   await $.ui.open({ id: side.id, title, columns: COLUMNS, ...(isFocused ? { focus: true as const } : {}) })
 }
@@ -487,8 +529,9 @@ function answerOf(question: Question, picked: string[], text: string): string {
 }
 
 // Show the list in the panes:
-// open each when a question new to it comes, or one becomes one to answer, or when asked,
-// even with no question, in the fullscreen renderer alone, once the drawing tells it,
+// open each when a question new to it comes, or one comes to wait for the user there,
+// or when asked, even with no question,
+// in the fullscreen renderer alone, once the drawing tells it,
 // retitle it while it is up, and close it once its last question goes, as at `/clear`.
 // An open the user did not ask for waits for a wide enough terminal.
 async function showList($: EngineInterface, list: Question[], before: Question[], isAsked: boolean): Promise<void> {
@@ -503,11 +546,11 @@ async function showList($: EngineInterface, list: Question[], before: Question[]
       if (isUp && had.length > 0) await $.ui.close({ id: side.id })
       continue
     }
-    const was = openOf(had)
+    const was = waitingOf(before, side)
     const isDue =
       isAsked ||
       now.some(one => !had.some(old => old.id === one.id)) ||
-      openOf(now).some(one => !was.some(old => old.id === one.id))
+      waitingOf(list, side).some(one => !was.some(old => old.id === one.id))
     if (isUp || (isDue && fullscreen === true)) await openSide($, side, list)
     else if (isDue && fullscreen === undefined) openDue.add(side.id)
   }
@@ -591,6 +634,16 @@ async function setList(
   for (const one of open) if (!isSame(one) && fields.has(one.id)) retype(one.id, '')
   await showList($, list, before, isAsked)
   return list
+}
+
+// Mark the answers of the questions given read, or unread, as they were drawn:
+// one that changed since stays as it is
+async function markRead($: EngineInterface, drawn: Question[], isRead: boolean): Promise<void> {
+  const answers = new Map(drawn.map(one => [one.id, one.answer]))
+  const isUnread = isRead ? undefined : true
+  await setList($, held =>
+    held.map(one => (one.answer && answers.get(one.id) === one.answer ? definedOf({ ...one, isUnread }) : one)),
+  )
 }
 
 // Send the answer the user gave in the pane to the question of the ID given, as the user's prompt,
@@ -757,7 +810,8 @@ export const register: Register = on => {
       submitLater($, FILL, 'The panes could not ask Claude to fill them', () => (isFilling = false))
       return { text: `Claude fills the panes on its next turn.${keys}` }
     }
-    return { text: `${openOf(list).length === 0 ? 'No questions to answer.' : 'The panes are open.'}${keys}` }
+    const isWaiting = SIDES.some(side => waitingOf(list, side).length > 0)
+    return { text: `${isWaiting ? 'The panes are open.' : 'No questions to answer.'}${keys}` }
   })
 
   // Learn the renderer from the terminal's band above the prompt, which it draws in either one,
@@ -916,11 +970,14 @@ export const register: Register = on => {
     return set
   })
 
-  // Draw the questions the user asked newest first, with Claude's answers
+  // Draw the questions the user asked newest first, with Claude's answers,
+  // each with a box in front that marks it read or unread,
+  // or a circle while Claude owes the answer, and each read one dim
   on('ui.render', { component: 'Pane', requestId: USERS.id }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const list = sideOf(await read($, questions), USERS)
     const { shown, left } = shownOf(list)
+    const unread = unreadOf(list)
     const gone = ((await read($, dropped))[USERS.id] ?? []).length
     const isUnfilledNow = await isUnfilled($)
     return (
@@ -929,26 +986,45 @@ export const register: Register = on => {
             a plugin cannot tell whether other plugins' panes make the tabs show */}
         <Text> </Text>
         {list.length === 0 && <Text dimColor>{isUnfilledNow ? UNFILLED : USERS.none}</Text>}
-        {shown.map(one => (
-          <Box flexDirection="column" marginBottom={1}>
-            <Text>
-              {one.header !== undefined && <Text color="suggestion">{chipOf(one)}</Text>}
-              {one.id} <Text italic>{one.question}</Text>
-              {one.isRewound && <Text dimColor>{REWOUND}</Text>}
-            </Text>
-            {one.answer !== undefined && (
-              <Text>
-                <Text color="success">✓</Text> {one.answer === '' ? 'Answered' : one.answer}
-              </Text>
-            )}
-            {one.answer === undefined && one.about !== undefined && one.about !== '' && <Text>{one.about}</Text>}
-            {one.answer === undefined && (
-              <Text dimColor italic>
-                Claude owes the answer.
-              </Text>
-            )}
+        {/* Keep the box with nothing to read, dim, so that the questions under it stay in place */}
+        {list.length > 0 && (
+          <Box marginBottom={1}>
+            <Button
+              key="read"
+              label={`${boxOf(unread.length === 0)} Read all`}
+              plain
+              dimColor={unread.length === 0}
+              onPress={() => markRead($, unreadOf(shown), true)}
+            />
           </Box>
-        ))}
+        )}
+        {shown.map(one => {
+          const isOwed = one.answer === undefined
+          const isRead = !isOwed && !one.isUnread
+          return (
+            <Box flexDirection="column" marginBottom={1}>
+              {drawHeading({ Text }, one, isRead, ' '.repeat(boxOf(isRead).length + 1))}
+              {isOwed && one.about !== undefined && one.about !== '' && <Text>{one.about}</Text>}
+              {isOwed && <Text color="warning">Claude owes the answer.</Text>}
+              {!isOwed && <Text dimColor={isRead}>{one.answer || 'Answered'}</Text>}
+              {/* Lay the box over the room the question leaves for it, as a Text holds no Button,
+                  so that a long question's other lines start at the left edge */}
+              <Box position="absolute" top={0} left={0}>
+                {isOwed && <Text color="warning"> ○</Text>}
+                {one.answer === '' && <Text dimColor>{boxOf(true)}</Text>}
+                {one.answer && (
+                  <Button
+                    key={`${one.id}:read`}
+                    label={boxOf(isRead)}
+                    plain
+                    dimColor={isRead}
+                    onPress={() => markRead($, [one], !isRead)}
+                  />
+                )}
+              </Box>
+            </Box>
+          )
+        })}
         {left.length + gone > 0 && <Text dimColor>{leftOf(left, gone)}</Text>}
       </Box>
     )
@@ -1018,12 +1094,8 @@ export const register: Register = on => {
           if (one.answer !== undefined) {
             return (
               <Box flexDirection="column" marginBottom={1}>
-                <Text dimColor>
-                  {chipOf(one)}
-                  {one.id} <Text italic>{one.question}</Text>
-                  {one.isRewound && REWOUND}
-                </Text>
-                <Text dimColor>✓ {one.answer === '' ? 'Answered' : one.answer}</Text>
+                {drawHeading({ Text }, one, true)}
+                <Text dimColor>✔ {one.answer === '' ? 'Answered' : one.answer}</Text>
               </Box>
             )
           }
@@ -1031,14 +1103,10 @@ export const register: Register = on => {
           const hotkeys = [...(hotkeysOf.get(one.id) ?? [])]
           const field = fields.get(one.id) ?? { text: '', times: 0 }
           const isAll = one.options.length > 0 && one.options.every(option => labels.includes(option.label))
-          const mark = (isOn: boolean) => (one.multiSelect ? (isOn ? '[x]' : '[ ]') : isOn ? '(•)' : '( )')
+          const mark = (isOn: boolean) => (one.multiSelect ? boxOf(isOn) : isOn ? '(•)' : '( )')
           return (
             <Box flexDirection="column" marginBottom={1}>
-              <Text>
-                {one.header !== undefined && <Text color="suggestion">{chipOf(one)}</Text>}
-                {one.id} <Text italic>{one.question}</Text>
-                {one.isRewound && <Text dimColor>{REWOUND}</Text>}
-              </Text>
+              {drawHeading({ Text }, one, false)}
               {one.about !== undefined && one.about !== '' && <Text>{one.about}</Text>}
               <Box flexDirection="column">
                 {one.multiSelect && one.options.length > 1 && (

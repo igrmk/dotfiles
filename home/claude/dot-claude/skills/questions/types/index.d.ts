@@ -5,7 +5,7 @@ export type Option = {
   description?: string
 }
 
-// A question asked by or to the user that is still unanswered, as the model passed it
+// A question asked by or to the user, answered or not, as the model passed it
 export type Question = {
   // Its number, such as `Q1`, kept for the whole conversation
   id: string
@@ -23,6 +23,9 @@ export type Question = {
   // Its answer, once it is answered, as sent from the pane or passed with the question;
   // empty for one the model passed as no longer to answer
   answer?: string
+  // Whether the user has yet to read its answer, for one the user asked,
+  // until the user marks it read in the pane
+  isUnread?: boolean
   // Whether a rewind of the conversation went back past it, or past its answer,
   // so that the model no longer knows of it, which the pane marks
   isRewound?: boolean
