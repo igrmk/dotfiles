@@ -53,11 +53,13 @@ Every rendered finding carries every field:
   and report as another finding that this list lacks a category for it.
 - Severity comes after the category:
   critical when it breaks what the user relies on, or loses or exposes data,
-  major when it gives a wrong result in some cases, misleads the user,
+  major when it gives a wrong result, misleads the user,
   as a wrong doc or rule that someone follows, or costs much,
   and minor when it costs little, as an unclear comment, a wrong one that nothing acts on,
   style or a small simplification.
-  Mark a judgment call after it, e.g. `(style, minor, judgment call)`,
+  Rate a finding by what its code does with any input that can reach it, in any state it can reach:
+  a branch not merged or shipped yet, or defaults that hide the failure, make it no milder.
+  Mark a judgment call after the severity, e.g. `(style, minor, judgment call)`,
   and a finding that its review found only plausible so too, e.g. `(correctness, major, plausible)`.
   When none of them fits a finding, give it the closest,
   and report as another finding that this list lacks a severity for it.
