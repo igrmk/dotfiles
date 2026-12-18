@@ -1069,3 +1069,115 @@ test("a field keeps the user's typing until a pick clears it, and hotkeys stay w
   expect(await hotkey()).toBe(before)
   await ui.unmount()
 })
+
+test("a call auto mode blocks in the main conversation becomes a question in Claude's Qs, once while open", async ($, on) => {
+  const { panes, prompts, setIdle } = engine(on)
+  const session = mock.session(on)
+  // Stand in for the classifier
+  let verdict: 'allow' | 'deny' = 'deny'
+  let reason = 'Unauthorized Access'
+  on('tool.judge', () => ({ decision: verdict, reason }))
+  await drawBand($, true)
+  const told = () =>
+    session
+      .appended()
+      .map(row => row.message.content.map(block => (block.type === 'text' ? block.text : '')).join(''))
+      .filter(text => text.startsWith('Auto mode'))
+  const command = 'chrome --headless --dump-dom https://example.com'
+  const judge = (extra: object = {}, description = 'Fetch two papers') =>
+    $.tool.judge({ tool: 'Bash', input: { command, description }, tool_use_id: 't9', ...extra } as never)
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: QUESTIONS } as never)
+
+  // The block stands, and the question takes an ID after the highest number,
+  // which Claude never takes
+  expect((await judge()).decision).toBe('deny')
+  expect(panes.get('questions')).toBe("Claude's Qs (4)")
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const question = 'Allow the Bash call that auto mode blocked: Fetch two papers?'
+  expect(await ui.find({ type: 'Text', text: `Q3a ${question}` })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: `${command}\nAuto mode: Unauthorized Access` })).toBeDefined()
+  expect(told()).toEqual([
+    `Auto mode blocked the Bash call, so the questions plugin put it to the user in Claude's Qs as Q3a: ${question} ` +
+      "The answer from the pane comes as the user's prompt.",
+  ])
+  const ran = (await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: [] } as never)) as { result: string }
+  expect(ran.result).toMatch(/A new question takes Q4\.$/)
+
+  // The same command blocked again adds no question, whatever its description and reason,
+  // and shows the latest reason, and neither does an allowed call or a subagent's
+  reason = 'The command fetches pages outside the task'
+  await judge({}, 'Get the papers')
+  expect(told()[1]).toMatch(
+    /^Auto mode blocked the Bash call, so the questions plugin still has it to answer in .* as Q3a:/,
+  )
+  expect(await ui.find({ type: 'Text', text: `${command}\nAuto mode: ${reason}` })).toBeDefined()
+  verdict = 'allow'
+  await judge()
+  verdict = 'deny'
+  await judge({ agentId: 'a1' })
+  expect(panes.get('questions')).toBe("Claude's Qs (4)")
+  expect(told()).toHaveLength(2)
+
+  // The answer goes as the user's prompt, and the call blocked once more is put to the user again
+  setIdle(true)
+  await ui.press({ key: 'Q3a:option:Allow' })
+  await ui.press({ key: 'Q3a:send' })
+  expect(prompts).toEqual([`Q3a (${question}): Allow`])
+  await judge()
+  expect(panes.get('questions')).toBe("Claude's Qs (4)")
+  expect(told()[2]).toMatch(/as Q3b: /)
+  await ui.unmount()
+})
+
+test("a blocked call's answer waits for the turn to end, and its question keeps its ID beside Claude's", async ($, on) => {
+  const { panes, prompts, hold } = engine(on)
+  const session = mock.session(on)
+  on('tool.judge', () => ({ decision: 'deny', reason: 'Unauthorized Access' }))
+  await drawBand($, true)
+  const blocked = 'Allow the Bash call that auto mode blocked: rm -rf build?'
+  const judge = () => $.tool.judge({ tool: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 't9' } as never)
+  await judge()
+  expect(panes.get('questions')).toBe("Claude's Qs (1)")
+
+  // A new question Claude passes in the same response, which knows no ID yet,
+  // takes a number of its own
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't1',
+    questions: [{ id: 'Q1', question: 'Which branch?', options: [] }],
+  } as never)
+  expect(panes.get('questions')).toBe("Claude's Qs (2)")
+  // Passed again, it stays a blocked call's question
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't2',
+    questions: [{ id: 'Q0a', question: blocked, options: ['Allow', "Don't allow"] }],
+  } as never)
+
+  // Its answer, sent while Claude works, waits for the turn to end,
+  // and the press does not wait for it;
+  // the kit shows no hook whether a prompt goes as the user's own act
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'Q0a:option:Allow' })
+  const enter = hold()
+  await ui.press({ key: 'Q0a:send' })
+  expect(prompts).toEqual([`Q0a (${blocked}): Allow`])
+  expect(panes.get('questions')).toBe("Claude's Qs (1)")
+
+  // The same call blocked again meanwhile adds no question, and Claude is told the answer comes
+  await judge()
+  expect(panes.get('questions')).toBe("Claude's Qs (1)")
+  const last = session.appended().at(-1)?.message.content[0]
+  expect(last?.type === 'text' ? last.text : '').toMatch(
+    /has it answered in Claude's Qs as Q0a: .* The user answered "Allow", which comes as the user's prompt once the turn ends\.$/,
+  )
+  // A new question of Claude's keeps its own answer field while the answer waits
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't3',
+    questions: [{ id: 'Q2', question: 'Which file?', options: [] }],
+  } as never)
+  expect(panes.get('questions')).toBe("Claude's Qs (2)")
+  enter(undefined)
+  await ui.unmount()
+})

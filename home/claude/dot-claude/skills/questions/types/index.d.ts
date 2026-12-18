@@ -26,6 +26,10 @@ export type Question = {
   // Whether the user has yet to read its answer, for one the user asked,
   // until the user marks it read in the pane
   isUnread?: boolean
+  // The call auto mode blocked, for a question the plugin put to the user about it:
+  // its tool and its command or input, cut to 600,
+  // as its answer goes as the user's own act, which alone can allow the call
+  call?: string
   // Whether a rewind of the conversation went back past it, or past its answer,
   // so that the model no longer knows of it, which the pane marks
   isRewound?: boolean

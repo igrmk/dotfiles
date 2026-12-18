@@ -249,6 +249,7 @@ function questionsOf(list: unknown[], isStored = false): Question[] {
         isUsers: one.isUsers === true ? true : undefined,
         answer: one.answer == null ? undefined : String(one.answer),
         isUnread: isStored && one.isUnread === true ? true : undefined,
+        call: isStored && typeof one.call === 'string' ? one.call : undefined,
         isRewound: isStored && one.isRewound === true ? true : undefined,
       }),
     )
@@ -267,7 +268,8 @@ function arrivedOf(one: Question, old?: Question): Question {
 // Return the questions the pane holds, oldest first, with the questions the model passed merged in:
 // a question passed takes its place, or joins by its number, and one left out stays as it is.
 // A rewound question whose number a new question takes moves to a number of its own,
-// as the model no longer knows of it.
+// as the model no longer knows of it,
+// and a blocked call's question passed again keeps its call.
 function mergedOf(held: Question[], passed: Question[]): Question[] {
   const byId = new Map(passed.map(one => [one.id, one]))
   let free = highestOf([...held, ...passed])
@@ -276,7 +278,8 @@ function mergedOf(held: Question[], passed: Question[]): Question[] {
     const one = byId.get(old.id)
     if (one === undefined) return old
     if (old.isRewound && one.question !== old.question) moved.push({ ...old, id: `Q${++free}` })
-    return arrivedOf(one, old)
+    const arrived = arrivedOf(one, old)
+    return old.call === undefined ? arrived : { ...arrived, call: old.call }
   })
   const added = passed.filter(one => !held.some(old => old.id === one.id)).map(one => arrivedOf(one))
   return [...merged, ...added, ...moved].sort((a, b) => numberOf(a) - numberOf(b))
@@ -314,6 +317,20 @@ function highestOf(list: Question[]): number {
 // such as `Q4` after `Q3`
 function nextIdOf(list: Question[]): string {
   return `Q${highestOf(list) + 1}`
+}
+
+// Return the ID of a question the plugin adds, which the model never takes:
+// the highest number of a list with the first letters after it that no question has,
+// such as `Q3a` after `Q3`, then `Q3b`, so that it sorts after the questions it came after
+function addedIdOf(list: Question[]): string {
+  const base = `Q${highestOf(list)}`
+  for (let index = 0; ; index++) {
+    let letters = ''
+    for (let rest = index; rest >= 0; rest = Math.floor(rest / 26) - 1) {
+      letters = String.fromCharCode(97 + (rest % 26)) + letters
+    }
+    if (!list.some(one => one.id === base + letters)) return base + letters
+  }
 }
 
 // Return the number of a question's ID, such as 2 for `Q2`, which orders the questions,
@@ -520,6 +537,33 @@ async function showClaudes($: EngineInterface, list: Question[]): Promise<string
   return ` ${CLAUDES.title} stays behind another tab.`
 }
 
+// Return the text given, cut to the length given with an ellipsis
+function cutOf(text: string, most: number): string {
+  return text.length > most ? `${text.slice(0, most - 1)}…` : text
+}
+
+// Return the question that puts a call auto mode's classifier blocked to the user,
+// with the ID given:
+// it names the call by what it says it does, else by its command or its input,
+// and gives its command or input, cut to 600, and the classifier's reason as what it is about
+function blockedOf(call: { tool: string; input: unknown }, reason: string | undefined, id: string): Question {
+  const input = (call.input ?? {}) as { command?: unknown; description?: unknown }
+  const given = cutOf(typeof input.command === 'string' ? input.command : JSON.stringify(call.input), 600)
+  const said = typeof input.description === 'string' && input.description !== '' ? input.description : given
+  const why = reason === undefined || reason === '' ? '' : `\nAuto mode: ${reason}`
+  return {
+    id,
+    header: 'Blocked',
+    question: `Allow the ${call.tool} call that auto mode blocked: ${cutOf(said, 200)}?`,
+    about: `${given}${why}`,
+    call: `${call.tool} ${given}`,
+    options: [
+      { label: 'Allow', description: 'Claude makes the call again, as you allowed it' },
+      { label: "Don't allow", description: 'Claude goes on without it' },
+    ],
+  }
+}
+
 // Return a question's answer as the user gave it in the pane:
 // the labels picked, in the options' order, then the text typed; empty for none
 function answerOf(question: Question, picked: string[], text: string): string {
@@ -652,10 +696,13 @@ async function markRead($: EngineInterface, drawn: Question[], isRead: boolean):
 // a prompt that does not enter makes it one to answer again, with the answer the user gave.
 // While the session is idle, it goes as the user's own act,
 // which counts as the user's approval, as of an action auto mode refused;
-// else it goes into the running turn, as a typed prompt goes, which a prompt sent so cannot.
+// else it goes into the running turn, as a typed prompt goes, which a prompt sent so cannot,
+// but for the answer to a blocked call's question, which waits for the turn to end,
+// as only the user's own act can allow the call, and the press does not wait for it.
 async function send($: EngineInterface, id: string): Promise<void> {
   if (sending.has(id)) return
   sending.set(id, undefined)
+  let isHanded = false
   try {
     if (await read($, dialog)) return
     const list = await read($, questions)
@@ -672,16 +719,35 @@ async function send($: EngineInterface, id: string): Promise<void> {
     const prompt = `${id} (${one.question}): ${answer}`
     const isIdle = (await $.session.info()).state?.status === 'idle'
     const submitted = (
-      isIdle
+      isIdle || one.call !== undefined
         ? $.prompt.submit({ text: prompt, asUser: true, consent: `Sent the answer to ${id} from Claude's Qs` })
         : $.prompt.submit({ text: prompt, asUser: true, wait: false })
     ).catch((error: unknown) => ({ drop: String(error) }))
     await setList($, held => held.map(each => (each.id === id ? { ...each, answer } : each)))
+    const entered = afterSent($, id, answer, picked, text, submitted)
+    isHanded = true
+    if (isIdle || one.call === undefined) await entered
+  } finally {
+    if (!isHanded) sending.delete(id)
+  }
+}
+
+// Wait for the answer sent to a question to enter, keeping it answered meanwhile,
+// and make the question one to answer again, with the answer the user gave, when it does not,
+// unless the model passed it since
+async function afterSent(
+  $: EngineInterface,
+  id: string,
+  answer: string,
+  picked: string[],
+  text: string,
+  submitted: Promise<{ drop?: string }>,
+): Promise<void> {
+  try {
     const sent = await submitted
     if (sent.drop === undefined) return
     sending.delete(id)
     $.ui.toast(`The answer was not sent: ${sent.drop}`)
-    // Make it one to answer again, unless the model passed it since
     let isReopened = false
     await setList($, held => {
       isReopened = held.find(each => each.id === id)?.answer === answer
@@ -790,6 +856,39 @@ export const register: Register = on => {
       dialogs -= 1
       if (dialogs === 0) await update($, dialog, () => false)
     }
+  })
+
+  // Put a call of the main conversation that auto mode's classifier blocks to the user
+  // in Claude's Qs, once while it is still to answer or its answer is still to enter,
+  // as the block tells Claude not to ask the user about it, and the user may miss it otherwise,
+  // and tell Claude its ID, which Claude never gives a question of its own;
+  // the answer sent from the pane is the user's own act, which can allow the call
+  on('tool.judge', async ($, e, next) => {
+    const judged = await next(e)
+    if (judged.decision !== 'deny' || judged.plugin !== undefined || e.agentId !== undefined) return judged
+    let asked = blockedOf(e, judged.reason, '')
+    let isNew = false
+    const list = await setList($, held => {
+      const one = blockedOf(e, judged.reason, addedIdOf(held))
+      const isDue = (each: Question) => each.answer === undefined || sending.has(each.id)
+      const old = sideOf(held, CLAUDES).find(each => each.call === one.call && isDue(each))
+      asked = old === undefined ? one : { ...old, about: one.about }
+      isNew = old === undefined
+      return isNew ? [...held, one] : held.map(each => (each === old ? asked : each))
+    })
+    const isOpen = asked.answer === undefined
+    const where = isNew ? 'put it to the user' : isOpen ? 'still has it to answer' : 'has it answered'
+    const then = isOpen
+      ? " The answer from the pane comes as the user's prompt."
+      : ` The user answered "${asked.answer}", which comes as the user's prompt once the turn ends.`
+    const unshown = isOpenUnplaced(list, await unplacedOf($, list)) ? ` The panes are not shown${whyUnshown()}.` : ''
+    const text =
+      `Auto mode blocked the ${e.tool} call, so the questions plugin ${where} in ${CLAUDES.title} ` +
+      `as ${asked.id}: ${asked.question}${then}${unshown}`
+    await $.session
+      .append({ message: { type: 'user', content: [{ type: 'text', text }] } })
+      .catch(error => $.ui.log(`questions: ${String(error)}`, { to: 'debug' }))
+    return judged
   })
 
   // Open both panes, with the tab of Claude's Qs first and shown,

@@ -43,6 +43,17 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   Marking one read moves nothing in a pane that draws all its questions,
   and `Read all` stays, checked, with nothing to read.
   One passed again with another answer is unread again.
+- A call of the main conversation that auto mode's classifier blocks
+  becomes a question in Claude's Qs, headed `[Blocked]`,
+  whether to allow it, with its command or input and the classifier's reason under it,
+  as the block tells Claude not to ask the user about it, and the user may miss it otherwise.
+  Its ID is the highest number with a letter after it, such as `Q3a`, which Claude never takes,
+  and the plugin tells Claude that ID.
+  The same command or input blocked again, whatever its description and reason,
+  makes no second question while the first is open or its answer is still to enter,
+  and the open one shows the latest reason.
+  Its answer goes as the user's own act, which auto mode reads as the user allowing the call or not,
+  so one sent while Claude works waits for the turn to end.
 - A pane's tab counts what waits for the user there:
   the questions to answer in Claude's Qs, and the unread answers in User's Qs.
 - Before a compaction of the main conversation, the plugin tells the summarizer:
