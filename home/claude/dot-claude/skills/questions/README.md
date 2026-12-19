@@ -34,6 +34,18 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   and those answered with their answers.
   One that waits for nothing is dim, its answer included:
   one answered in Claude's Qs, or read in User's Qs.
+- What a question is about and Claude's answers in User's Qs draw as Markdown,
+  as Claude Code draws a reply: lists, tables, bold, code and links.
+  A table wider than the pane draws as a list of its rows,
+  each by its first cell, with its other cells under it, each by its column's heading,
+  as the terminal sizes a table to its own width, not to a pane's, and the pane would wrap it.
+  On the terminal, a read answer's table that fits draws as a dim grid of text,
+  laid out as Claude Code lays out a table, its cells in their styles and with their links,
+  as Claude Code draws a table bright whatever the plugin asks;
+  another surface draws it as a reply, as its text need not keep to a grid of cells.
+  The headers, the questions and the options draw as written,
+  as do the user's answers and the plugin's own text of a blocked call,
+  whose command's `*` or `#` would read as Markdown.
 - A question the model passes with an answer counts as answered,
   as with Claude's answer to each question the user asked,
   and one passed with an empty answer, as one no longer to answer, shows as just answered.

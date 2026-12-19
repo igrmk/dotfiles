@@ -156,8 +156,8 @@ test("the questions passed open the pane, and a question's Send sends its answer
       '( ) Fullscreen (Recommended)',
     )
     expect((await ui.find({ type: 'Button', key: 'Q2:option:Hotkeys' }))?.text).toBe('[ ] Hotkeys')
-    // What an open question is about is drawn in normal text, not dim
-    const about = await ui.find({ type: 'Text', text: 'The pane docks beside the transcript.' })
+    // What an open question is about is drawn in Markdown, in normal text, not dim
+    const about = await ui.find({ type: 'Markdown', text: 'The pane docks beside the transcript.' })
     expect(about?.text).toBe('The pane docks beside the transcript.')
     expect(about?.props.dimColor).toBeUndefined()
     // All shows only for a question that takes several answers
@@ -328,8 +328,8 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
   expect([open?.text, open?.props.bold]).toEqual(['    Q4 Why fullscreen?', undefined])
   // One whose answer Claude owes is not dim
   expect(open?.props.dimColor).toBe(false)
-  // What an open question is about is drawn in normal text, not dim
-  const about = await users.find({ type: 'Text', text: 'The panes need it.' })
+  // What an open question is about is drawn in Markdown, in normal text, not dim
+  const about = await users.find({ type: 'Markdown', text: 'The panes need it.' })
   expect(about?.text).toBe('The panes need it.')
   expect(about?.props.dimColor).toBeUndefined()
 
@@ -340,7 +340,7 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
     questions: [QUESTIONS[0], { ...mine, answer: 'It docks the pane.' }],
   } as never)
   expect(panes.get('questions-users')).toBe("User's Qs (1)")
-  const answer = async () => users.find({ type: 'Text', text: 'It docks the pane.' })
+  const answer = async () => users.find({ type: 'Markdown', text: 'It docks the pane.' })
   const box = async () => users.find({ type: 'Button', key: 'Q4:read' })
   expect((await box())?.text).toBe('[ ]')
   // The question and its answer are drawn in normal text while to read, and dim once read
@@ -354,6 +354,108 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
   expect([(await box())?.text, (await box())?.props.dimColor]).toEqual(['[✔]', true])
   expect((await users.find({ type: 'Text', text: /^Why fullscreen\?$/ }))?.props.italic).toBe(true)
   await users.unmount()
+})
+
+test("Claude's texts draw as Markdown, with a table too wide for the pane as a list of its rows", async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  const wide = [
+    '| Model | Input price | Output price | Best for |',
+    '|---|:-:|---|---|',
+    '| **Opus** | $5 | $25 | hard reasoning and long agentic work |',
+    '| Haiku | $1 | | fast `cheap` tasks |',
+  ].join('\n')
+  const listed = [
+    '- **Opus**',
+    '  - Input price: $5',
+    '  - Output price: $25',
+    '  - Best for: hard reasoning and long agentic work',
+    '- Haiku',
+    '  - Input price: $1',
+    '  - Best for: fast `cheap` tasks',
+  ].join('\n')
+  // A code span counts by its text as written, a link by its text, as the terminal draws them,
+  // and emphasis and strikethrough without their marks, each in a column whose width it sets
+  const link = '[Haiku](https://docs.example.com/models/haiku/overview)'
+  const rows = [
+    '| Opus | $5 | 2 * 3 * 4 |',
+    `| ${link} | ~~*$1 or $2*~~ | ` + '`a \\| b` |',
+    '| __Sonnet__ | $3* \\| $4 | `__x__ or *y*` |',
+  ]
+  const narrow = `| Model | Input | Note |\n|---|--:|:-:|\n${rows.join('\n')}`
+  const listedNarrow = [
+    '- Opus\n  - Input: $5\n  - Note: 2 * 3 * 4',
+    `- ${link}\n  - Input: ~~*$1 or $2*~~\n  - Note: ` + '`a \\| b`',
+    '- __Sonnet__\n  - Input: $3* \\| $4\n  - Note: `__x__ or *y*`',
+  ].join('\n')
+  const fenced = '```\n' + wide + '\n```'
+  const answer = `Prices:\n\n${wide}\n\nAll per million tokens.\n\n${narrow}`
+  const about = `Pick **one**:\n\n${wide}\n\n${fenced}`
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't1',
+    questions: [
+      { id: 'Q1', question: 'Which model?', about, options: [{ label: 'Opus' }, { label: 'Haiku' }] },
+      { id: 'Q2', question: 'What do they cost?', options: [], isUsers: true, answer },
+    ],
+  } as never)
+  const users = { ...PANE, requestId: 'questions-users', props: { ...PANE.props, title: "User's Qs" } }
+  const drawn = async (pane: typeof PANE | typeof users, surface: 'terminal' | 'desktop', bodyColumns: number) => {
+    const ui = await $.ui.mount({ ...pane, props: { ...pane.props, bodyColumns }, surface })
+    const texts = (await ui.findAll({ type: 'Markdown' })).map(one => one.text)
+    await ui.unmount()
+    return texts
+  }
+  // The table that the pane's 60 columns cannot hold draws as a list,
+  // the narrow and the fenced ones as written
+  expect(await drawn(users, 'terminal', 60)).toEqual([`Prices:\n\n${listed}\n\nAll per million tokens.\n\n${narrow}`])
+  expect(await drawn(PANE, 'terminal', 60)).toEqual([`Pick **one**:\n\n${listed}\n\n${fenced}`])
+  // The narrow table takes 36 columns
+  expect(await drawn(users, 'terminal', 36)).toEqual([`Prices:\n\n${listed}\n\nAll per million tokens.\n\n${narrow}`])
+  expect(await drawn(users, 'terminal', 35)).toEqual([
+    `Prices:\n\n${listed}\n\nAll per million tokens.\n\n${listedNarrow}`,
+  ])
+  // A pane of 77 columns holds the wide one, and another surface draws it as it draws a reply
+  expect(await drawn(users, 'terminal', 77)).toEqual([answer])
+  expect(await drawn(PANE, 'terminal', 76)).toEqual([`Pick **one**:\n\n${listed}\n\n${fenced}`])
+  expect(await drawn(users, 'desktop', 60)).toEqual([answer])
+  expect(await drawn(PANE, 'desktop', 60)).toEqual([about])
+
+  // Once read, the table that fits draws as a dim grid of text,
+  // as the terminal draws a table bright whatever its Markdown's dimness,
+  // laid out as the terminal lays out a table, after the rest of the answer, dim
+  const read = await $.ui.mount({ ...users, surface: 'terminal' })
+  await read.press({ key: 'Q2:read' })
+  const markdowns = await read.findAll({ type: 'Markdown' })
+  expect(markdowns.map(one => [one.text, one.props.dimColor])).toEqual([
+    [`Prices:\n\n${listed}\n\nAll per million tokens.`, true],
+  ])
+  const grid = await read.find({ type: 'Text', text: /^┌/ })
+  expect(grid?.props.dimColor).toBe(true)
+  expect(grid?.text.split('\n')).toEqual([
+    '┌────────┬──────────┬──────────────┐',
+    '│ Model  │  Input   │     Note     │',
+    '├────────┼──────────┼──────────────┤',
+    '│ Opus   │       $5 │  2 * 3 * 4   │',
+    '├────────┼──────────┼──────────────┤',
+    '│ Haiku  │ $1 or $2 │    a | b     │',
+    '├────────┼──────────┼──────────────┤',
+    '│ Sonnet │ $3* | $4 │ __x__ or *y* │',
+    '└────────┴──────────┴──────────────┘',
+  ])
+  // Its cells keep their styles and their links, and a mark with no pair stays as written
+  const struck = await read.find({ type: 'Text', text: /^\$1 or \$2$/ })
+  expect([struck?.props.strikethrough, struck?.props.italic, struck?.props.bold]).toEqual([true, true, undefined])
+  expect((await read.find({ type: 'Text', text: /^Sonnet$/ }))?.props.bold).toBe(true)
+  const linked = await read.find({ type: 'Link' })
+  expect([linked?.text, linked?.props.href]).toEqual(['Haiku', 'https://docs.example.com/models/haiku/overview'])
+  await read.unmount()
+  // Another surface draws the read answer as it draws a reply, dim
+  const elsewhere = await $.ui.mount({ ...users, surface: 'desktop' })
+  const dim = await elsewhere.findAll({ type: 'Markdown' })
+  expect(dim.map(one => [one.text, one.props.dimColor])).toEqual([[answer, true]])
+  expect(await elsewhere.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
+  await elsewhere.unmount()
 })
 
 test('an answer to the user stays unread until its box or Read all is checked, and the tab counts the unread', async ($, on) => {
@@ -619,6 +721,85 @@ test("a pane full of short questions draws a tree within the engine's bound", as
   }))
   expect(await sizeOf('questions', open)).toBeLessThan(100_000)
   expect(await sizeOf('questions-users', open)).toBeLessThan(100_000)
+})
+
+test("a read answer's table counts in its pane's text budget as the grid it draws as", async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  // A grid pads each cell to its column's width and draws a line between each two rows
+  const head = '| Heading one, long and wide | Heading two, long and wide |'
+  const table = `${head}\n|---|---|\n${Array.from({ length: 1000 }, () => '| a | b |').join('\n')}`
+  expect(table.length).toBeLessThan(20_000)
+  const answered = { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: table }
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [answered] } as never)
+  const ui = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  await ui.press({ key: 'Q1:read' })
+  expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+  expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch(/^\+1 more/)
+  // and each styled run of a cell counts as the element it draws as
+  const styled = `| A | B |\n|---|---|\n${Array.from({ length: 1000 }, () => '| **a** | *b* |').join('\n')}`
+  expect(styled.length).toBeLessThan(20_000)
+  const bold = { id: 'Q2', question: 'Q2?', options: [], isUsers: true, answer: styled }
+  await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: [bold] } as never)
+  expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  await ui.press({ key: 'Q2:read' })
+  expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+  expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
+  // and each link of a cell counts as the element it draws as, with its target
+  const url = `https://github.com/${'a'.repeat(170)}`
+  const links = `| A | B |\n|---|---|\n${Array.from({ length: 400 }, () => `| [a](${url}) | b |`).join('\n')}`
+  expect(links.length).toBeLessThan(85_000)
+  const linked = { id: 'Q3', question: 'Q3?', options: [], isUsers: true, answer: links }
+  await $.tool.run({ tool: TOOL, tool_use_id: 't3', questions: [linked] } as never)
+  expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  await ui.press({ key: 'Q3:read' })
+  expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+  expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test("a read answer's grid counts in its pane's text budget as it serializes, its line breaks too", async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  // A line break serializes as two characters,
+  // and a grid of one narrow column is mostly line breaks
+  const tableOf = (count: number) => `| A |\n|---|\n${Array.from({ length: count }, () => '| a |').join('\n')}`
+  expect(JSON.stringify(tableOf(7400)).length).toBeLessThan(60_000)
+  const answered = { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: tableOf(6000) }
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [answered] } as never)
+  const ui = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  await ui.press({ key: 'Q1:read' })
+  expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+  expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeDefined()
+  await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: [{ ...answered, answer: tableOf(7400) }] } as never)
+  expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  await ui.press({ key: 'Q1:read' })
+  expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+  expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch(/^\+1 more/)
+  await ui.unmount()
+})
+
+test('a table too wide for the pane counts in its text budget as the list it draws as', async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  // A list repeats the table's headings in each row
+  const heading = (n: number) => `Heading number ${n} of the table, long`
+  const rows = Array.from({ length: 1000 }, () => '| a | b | c | d |').join('\n')
+  const table = `| ${[1, 2, 3, 4].map(heading).join(' | ')} |\n|---|---|---|---|\n${rows}`
+  expect(table.length).toBeLessThan(50_000)
+  const answered = { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: table }
+  const about = { id: 'Q2', question: 'Q2?', options: [], about: table }
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [answered, about] } as never)
+  for (const requestId of ['questions-users', 'questions']) {
+    const ui = await $.ui.mount({ ...PANE, requestId, surface: 'terminal' })
+    expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+    expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch(/^\+1 more/)
+    await ui.unmount()
+  }
 })
 
 test('a pane the user closed opens again for a new question or when asked', async ($, on) => {

@@ -152,7 +152,9 @@ const INPUT_SCHEMA = {
           },
           about: {
             type: 'string',
-            description: 'What it is about, in a sentence or two, so that it reads without scrolling back',
+            description:
+              'What it is about, in a sentence or two, so that it reads without scrolling back, ' +
+              'in Markdown, which the pane draws as it draws a reply',
           },
           options: {
             type: 'array',
@@ -178,7 +180,8 @@ const INPUT_SCHEMA = {
             type: 'string',
             description:
               'Its answer, for a question answered in the chat, which the pane shows: ' +
-              "for a question the user asked, Claude's answer in a sentence or two; " +
+              "for a question the user asked, Claude's answer in a sentence or two, " +
+              'or a list or a table where it has several parts, in Markdown, which the pane draws as it draws a reply; ' +
               'empty for one no longer to answer',
           },
         },
@@ -358,25 +361,182 @@ function boxOf(isOn: boolean): string {
 // leaving room for the line that counts the questions left out
 const BUDGET = 90_000
 
+// A run of a table cell's text and how the terminal draws it:
+// bold, italic, struck through or as a link
+type Run = { text: string; isBold?: boolean; isItalic?: boolean; isStruck?: boolean; href?: string }
+
+// A part of what Claude wrote and the pane draws:
+// Markdown, or a pipe table's grid drawn as text, with its runs
+type Piece = { isGrid: boolean; text: string; runs?: Run[] }
+
+// Return whether a run draws in a style
+function isStyled(run: Run): boolean {
+  return run.isBold === true || run.isItalic === true || run.isStruck === true
+}
+
+// Return whether a run draws as plain text
+function isPlain(run: Run): boolean {
+  return !isStyled(run) && run.href === undefined
+}
+
+// Return a table cell's runs as the terminal draws them:
+// a code span's text as written, a link by its text,
+// the text between a pair of the marks of emphasis or strikethrough in its style,
+// a mark with no pair as written, and each pipe without its escape
+function runsOf(cell: string, style: Omit<Run, 'text'> = {}): Run[] {
+  const found = /`([^`]*)`|\[([^\]]*)\]\(([^)]*)\)|(\*\*|__|~~|\*)(?=\S)(.*?\S)\4/.exec(cell)
+  if (found === null) return cell === '' ? [] : [{ ...style, text: cell.replace(/\\\|/g, '|') }]
+  const [whole, code, label, href, mark, inner = ''] = found
+  const marked = mark === '~~' ? { isStruck: true } : mark === '*' ? { isItalic: true } : { isBold: true }
+  const middle =
+    code !== undefined
+      ? [{ ...style, text: code.replace(/\\\|/g, '|') }]
+      : label !== undefined
+        ? runsOf(label, { ...style, href })
+        : runsOf(inner, { ...style, ...marked })
+  const after = cell.slice(found.index + whole.length)
+  return [...runsOf(cell.slice(0, found.index), style), ...middle, ...runsOf(after, style)]
+}
+
+// Return the pieces that draw Markdown:
+// its text, with each pipe table wider than the columns given as a list of its rows,
+// each by its first cell, with its other cells under it, each by its column's heading,
+// as the terminal sizes a table to its own width, not to a pane's,
+// and the pane wraps a table wider than itself,
+// and for a dim one on the terminal, whose pane gives the columns, each table that fits as a grid,
+// as the terminal draws a table bright whatever its Markdown's dimness
+function piecesOf(text: string, columns: number, isDim: boolean): Piece[] {
+  const lines = text.split('\n')
+  const cellsOf = (line: string) =>
+    line
+      .trim()
+      .replace(/^\||\|$/g, '')
+      .split(/(?<!\\)\|/)
+      .map(cell => cell.trim())
+  const isRule = (line: string) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(line)
+  // Return a cell's text as the terminal draws it
+  const drawnOf = (cell: string) =>
+    runsOf(cell)
+      .map(run => run.text)
+      .join('')
+  const pieces: Piece[] = []
+  let kept: string[] = []
+  // Put the lines kept so far in a piece of Markdown, without the blank lines at its ends
+  const flush = () => {
+    while ((kept[0] ?? 'x').trim() === '') kept.shift()
+    while ((kept[kept.length - 1] ?? 'x').trim() === '') kept.pop()
+    if (kept.length > 0) pieces.push({ isGrid: false, text: kept.join('\n') })
+    kept = []
+  }
+  let isFenced = false
+  for (let at = 0; at < lines.length; at++) {
+    const line = lines[at] ?? ''
+    if (/^\s*(```|~~~)/.test(line)) isFenced = !isFenced
+    const head = cellsOf(line)
+    const rule = lines[at + 1] ?? ''
+    if (isFenced || !line.includes('|') || !isRule(rule) || cellsOf(rule).length !== head.length) {
+      kept.push(line)
+      continue
+    }
+    let end = at + 2
+    while ((lines[end] ?? '').includes('|')) end++
+    const rows = lines.slice(at + 2, end).map(cellsOf)
+    // Count each cell as the terminal draws it, padded by a space and a border on each side
+    const widths = head.map((_, column) => Math.max(...[head, ...rows].map(row => drawnOf(row[column] ?? '').length)))
+    const width = widths.reduce((sum, each) => sum + each + 3, 1)
+    if (width > columns) {
+      for (const row of rows) {
+        kept.push(`- ${row[0] ?? ''}`.trimEnd())
+        for (let column = 1; column < head.length; column++)
+          if ((row[column] ?? '') !== '') kept.push(`  - ${head[column]}: ${row[column]}`)
+      }
+    } else if (isDim && Number.isFinite(columns)) {
+      // Draw the grid as the terminal draws a table:
+      // its headings centered, its cells aligned as its rule says, in their styles,
+      // and a line between each two rows
+      const aligns = cellsOf(rule).map(cell => (/^:-+:$/.test(cell) ? 'center' : /-:$/.test(cell) ? 'right' : 'left'))
+      const padOf = (cell: string, column: number, align: string): Run[] => {
+        const room = (widths[column] ?? 0) - drawnOf(cell).length
+        const before = align === 'right' ? room : align === 'center' ? Math.floor(room / 2) : 0
+        return [{ text: ' '.repeat(before) }, ...runsOf(cell), { text: ' '.repeat(room - before) }]
+      }
+      const rowOf = (row: string[], isHead: boolean): Run[] => [
+        { text: '│ ' },
+        ...head.flatMap((_, column) => [
+          ...(column === 0 ? [] : [{ text: ' │ ' }]),
+          ...padOf(row[column] ?? '', column, isHead ? 'center' : (aligns[column] ?? 'left')),
+        ]),
+        { text: ' │' },
+      ]
+      const ruleOf = (left: string, middle: string, right: string): Run[] => [
+        { text: `${left}${widths.map(each => '─'.repeat(each + 2)).join(middle)}${right}` },
+      ]
+      const between = ruleOf('├', '┼', '┤')
+      const grid = [
+        ruleOf('┌', '┬', '┐'),
+        rowOf(head, true),
+        ...rows.flatMap(row => [between, rowOf(row, false)]),
+        ruleOf('└', '┴', '┘'),
+      ].flatMap((line, at) => [...(at === 0 ? [] : [{ text: '\n' }]), ...line])
+      // Join the plain runs next to each other, line breaks included,
+      // as each run draws as an element of its own
+      const runs = grid.reduce<Run[]>((all, run) => {
+        const last = all[all.length - 1]
+        if (last !== undefined && isPlain(last) && isPlain(run)) all[all.length - 1] = { text: last.text + run.text }
+        else if (run.text !== '') all.push(run)
+        return all
+      }, [])
+      flush()
+      pieces.push({ isGrid: true, text: runs.map(run => run.text).join(''), runs })
+    } else kept.push(...lines.slice(at, end))
+    at = end - 1
+  }
+  flush()
+  return pieces
+}
+
+// Return Markdown with each pipe table wider than the columns given as a list of its rows,
+// as `piecesOf` gives it
+function narrowedOf(text: string, columns: number): string {
+  return piecesOf(text, columns, false)
+    .map(piece => piece.text)
+    .join('\n')
+}
+
+// Return a text's characters serialized, its quotes and escapes included
+function sizeOf(text: string): number {
+  return JSON.stringify(text).length
+}
+
 // Return about the characters a question's elements take serialized, with room to spare:
-// the texts it draws, an option's label twice, as its button's key holds it too,
+// the texts it draws, its tables too wide for the pane's columns given drawn as lists,
+// and a read answer's other tables as grids,
+// each styled run of their cells an element of its own, and each link one with its target,
+// an option's label twice, as its button's key holds it too,
 // and the types, props and keys of the elements around them,
 // more for an open question, which draws its options, `All` where it takes several,
 // its field and its Send, and for an answered one of User's Qs, which draws its box
-function lengthOf(one: Question): number {
+function lengthOf(one: Question, columns: number): number {
   const isOpen = one.answer === undefined
-  const texts = [one.header, one.id, one.question, one.answer]
-  if (isOpen) texts.push(one.about)
+  const pieces = one.isUsers && one.answer ? piecesOf(one.answer, columns, !one.isUnread) : []
+  const answer = one.isUsers && one.answer ? pieces.map(piece => piece.text).join('') : one.answer
+  const runs = pieces.flatMap(piece => piece.runs ?? [])
+  const texts = [one.header, one.id, one.question, answer]
+  if (isOpen) texts.push(one.about && one.call === undefined ? narrowedOf(one.about, columns) : one.about)
   if (isOpen) for (const option of one.options) texts.push(option.label, option.label, option.description)
   const isAll = one.multiSelect === true && one.options.length > 1
-  const marks = isOpen ? 850 + 320 * one.options.length + (isAll ? 150 : 0) : one.isUsers ? 800 : 400
-  return texts.reduce((sum, text) => sum + (text?.length ?? 0), 0) + marks
+  const marks =
+    (isOpen ? 850 + 320 * one.options.length + (isAll ? 150 : 0) : one.isUsers ? 800 : 400) +
+    80 * pieces.length +
+    runs.reduce((sum, run) => sum + (isStyled(run) ? 80 : 0) + (run.href === undefined ? 0 : 80 + sizeOf(run.href)), 0)
+  return texts.reduce((sum, text) => sum + (text === undefined ? 0 : sizeOf(text)), 0) + marks
 }
 
 // Return the questions a pane draws, newest first, and those it leaves out:
 // the open ones, newest first, while they fit in the budget, as each needs its controls,
-// then the unread ones, and then the other answered ones, each while they fit in what is left
-function shownOf(list: Question[]): { shown: Question[]; left: Question[] } {
+// then the unread ones, and then the other answered ones, each while they fit in what is left,
+// in the pane's columns given
+function shownOf(list: Question[], columns: number): { shown: Question[]; left: Question[] } {
   const newest = [...list].reverse()
   const kept = new Set<string>()
   let room = BUDGET
@@ -384,7 +544,7 @@ function shownOf(list: Question[]): { shown: Question[]; left: Question[] } {
   for (const rank of [0, 1, 2]) {
     for (const one of newest) {
       if (rankOf(one) !== rank) continue
-      room -= lengthOf(one)
+      room -= lengthOf(one, columns)
       if (room < 0) break
       kept.add(one.id)
     }
@@ -1154,11 +1314,14 @@ export const register: Register = on => {
 
   // Draw the questions the user asked newest first, with Claude's answers,
   // each with a box in front that marks it read or unread,
-  // or a circle while Claude owes the answer, and each read one dim
+  // or a circle while Claude owes the answer, and each read one dim,
+  // the answers in Markdown, as a reply, but for a table too wide for the pane, drawn as a list,
+  // and for a read one's other tables, drawn dim as grids of text
   on('ui.render', { component: 'Pane', requestId: USERS.id }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Markdown, Link } = $.ui.resolve(e)
+    const columns = e.surface === 'terminal' ? e.props.bodyColumns : Infinity
     const list = sideOf(await read($, questions), USERS)
-    const { shown, left } = shownOf(list)
+    const { shown, left } = shownOf(list, columns)
     const unread = unreadOf(list)
     const gone = ((await read($, dropped))[USERS.id] ?? []).length
     const isUnfilledNow = await isUnfilled($)
@@ -1186,9 +1349,35 @@ export const register: Register = on => {
           return (
             <Box flexDirection="column" marginBottom={1}>
               {drawHeading({ Text }, one, isRead, ' '.repeat(boxOf(isRead).length + 1))}
-              {isOwed && one.about !== undefined && one.about !== '' && <Text>{one.about}</Text>}
+              {isOwed && one.about !== undefined && one.about !== '' && (
+                <Markdown text={narrowedOf(one.about, columns)} />
+              )}
               {isOwed && <Text color="warning">Claude owes the answer.</Text>}
-              {!isOwed && <Text dimColor={isRead}>{one.answer || 'Answered'}</Text>}
+              {one.answer === '' && <Text dimColor={isRead}>Answered</Text>}
+              {one.answer && (
+                <Box flexDirection="column" gap={1}>
+                  {piecesOf(one.answer, columns, isRead).map(piece =>
+                    piece.isGrid ? (
+                      <Text dimColor>
+                        {(piece.runs ?? []).map(run => {
+                          const styled = isStyled(run) ? (
+                            <Text bold={run.isBold} italic={run.isItalic} strikethrough={run.isStruck}>
+                              {run.text}
+                            </Text>
+                          ) : (
+                            run.text
+                          )
+                          if (run.href === undefined) return styled
+                          if (typeof styled === 'string') return <Link href={run.href} label={styled} />
+                          return <Link href={run.href}>{styled}</Link>
+                        })}
+                      </Text>
+                    ) : (
+                      <Markdown text={piece.text} dimColor={isRead} />
+                    ),
+                  )}
+                </Box>
+              )}
               {/* Lay the box over the room the question leaves for it, as a Text holds no Button,
                   so that a long question's other lines start at the left edge */}
               <Box position="absolute" top={0} left={0}>
@@ -1212,11 +1401,16 @@ export const register: Register = on => {
     )
   })
 
-  // Draw the questions Claude asked the user newest first, those answered dim, with their answers
+  // Draw the questions Claude asked the user newest first, those answered dim, with their answers,
+  // and what each open one is about in Markdown, as a reply,
+  // with a table too wide for the pane as a list,
+  // but for the plugin's own text of a blocked call,
+  // as its command's `*` or `#` would read as Markdown
   on('ui.render', { component: 'Pane', requestId: CLAUDES.id }, async ($, e) => {
-    const { Box, Text, Button, Input } = $.ui.resolve(e)
+    const { Box, Text, Button, Input, Markdown } = $.ui.resolve(e)
+    const columns = e.surface === 'terminal' ? e.props.bodyColumns : Infinity
     const list = sideOf(await read($, questions), CLAUDES)
-    const { shown, left } = shownOf(list)
+    const { shown, left } = shownOf(list, columns)
     const gone = ((await read($, dropped))[CLAUDES.id] ?? []).length
     const isUnfilledNow = await isUnfilled($)
     const picked = await read($, picks)
@@ -1289,7 +1483,13 @@ export const register: Register = on => {
           return (
             <Box flexDirection="column" marginBottom={1}>
               {drawHeading({ Text }, one, false)}
-              {one.about !== undefined && one.about !== '' && <Text>{one.about}</Text>}
+              {one.about !== undefined &&
+                one.about !== '' &&
+                (one.call === undefined ? (
+                  <Markdown text={narrowedOf(one.about, columns)} />
+                ) : (
+                  <Text>{one.about}</Text>
+                ))}
               <Box flexDirection="column">
                 {one.multiSelect && one.options.length > 1 && (
                   <Button
