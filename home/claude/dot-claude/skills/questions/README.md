@@ -45,11 +45,16 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   One passed again with another answer is unread again.
 - A call of the main conversation that auto mode's classifier blocks
   becomes a question in Claude's Qs, headed `[Blocked]`,
-  whether to allow it, with its command or input and the classifier's reason under it,
-  as the block tells Claude not to ask the user about it, and the user may miss it otherwise.
+  whether to allow it, as the block tells Claude not to ask the user about it,
+  and the user may miss it otherwise.
+  It names the call by its tool and, quoted, by the description Claude gave its command
+  and its command's start, as two commands may share a description,
+  else by its command or input, and by the fields beside a command,
+  and under it says what the call does, in a sentence Haiku writes from its input once it comes,
+  why the classifier blocked it, and its command, after the fields beside it, or its input.
   Its ID is the highest number with a letter after it, such as `Q3a`, which Claude never takes,
   and the plugin tells Claude that ID.
-  The same command or input blocked again, whatever its description and reason,
+  The same call blocked again, whatever the description Claude gave its command and the reason,
   makes no second question while the first is open or its answer is still to enter,
   and the open one shows the latest reason.
   Its answer goes as the user's own act, which auto mode reads as the user allowing the call or not,

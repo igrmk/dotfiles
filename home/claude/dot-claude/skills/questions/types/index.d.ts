@@ -27,7 +27,7 @@ export type Question = {
   // until the user marks it read in the pane
   isUnread?: boolean
   // The call auto mode blocked, for a question the plugin put to the user about it:
-  // its tool and its command or input, cut to 600,
+  // its tool and the SHA-256 of its input as JSON, but for the description Claude gave its command,
   // as its answer goes as the user's own act, which alone can allow the call
   call?: string
   // Whether a rewind of the conversation went back past it, or past its answer,

@@ -27,6 +27,8 @@ async function drawBand($: Engine, isFullscreen: boolean): Promise<void> {
 }
 
 const TOOL = 'mcp__questions__update'
+// What a model call costs, as the tests' stand-in for Haiku reports it
+const USAGE = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
 const PANE = {
   plugin: 'questions',
   component: 'Pane',
@@ -56,6 +58,12 @@ const QUESTIONS = [
   },
   { id: 'Q3', question: 'What should the title say?', options: [] },
 ]
+
+// Wait for a pane to draw the text given, as work after a hook goes on in the background
+async function settled(ui: { find: (query: { type: 'Text'; text: string }) => Promise<unknown> }, text: string) {
+  for (let tries = 0; tries < 100; tries++) if ((await ui.find({ type: 'Text', text })) !== undefined) return
+  throw new Error(`The pane never drew: ${text}`)
+}
 
 // Stand in for the engine: keep the open panes and the prompts submitted,
 // which enter at once unless the test holds them, and tell each open of a pane
@@ -1077,6 +1085,20 @@ test("a call auto mode blocks in the main conversation becomes a question in Cla
   let verdict: 'allow' | 'deny' = 'deny'
   let reason = 'Unauthorized Access'
   on('tool.judge', () => ({ decision: verdict, reason }))
+  // Stand in for Haiku, which answers once told to
+  const asks: string[] = []
+  let sumUp: (text: string) => void = () => {}
+  const summed = new Promise<void>(resolve => {
+    on('model.complete', (_, e) => {
+      asks.push(e.prompt)
+      return new Promise(answer => {
+        sumUp = text => {
+          answer({ value: { isAnswered: true, text: ` ${text}\n`, usage: USAGE } })
+          resolve()
+        }
+      })
+    })
+  })
   await drawBand($, true)
   const told = () =>
     session
@@ -1085,7 +1107,12 @@ test("a call auto mode blocks in the main conversation becomes a question in Cla
       .filter(text => text.startsWith('Auto mode'))
   const command = 'chrome --headless --dump-dom https://example.com'
   const judge = (extra: object = {}, description = 'Fetch two papers') =>
-    $.tool.judge({ tool: 'Bash', input: { command, description }, tool_use_id: 't9', ...extra } as never)
+    $.tool.judge({
+      tool: 'Bash',
+      input: { command, description, dangerouslyDisableSandbox: true },
+      tool_use_id: 't9',
+      ...extra,
+    } as never)
   await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: QUESTIONS } as never)
 
   // The block stands, and the question takes an ID after the highest number,
@@ -1093,9 +1120,22 @@ test("a call auto mode blocks in the main conversation becomes a question in Cla
   expect((await judge()).decision).toBe('deny')
   expect(panes.get('questions')).toBe("Claude's Qs (4)")
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const question = 'Allow the Bash call that auto mode blocked: Fetch two papers?'
+  const question =
+    'Allow the Bash call that auto mode blocked, which Claude describes as "Fetch two papers", ' +
+    `running "${command}", with "dangerouslyDisableSandbox: true"?`
   expect(await ui.find({ type: 'Text', text: `Q3a ${question}` })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: `${command}\nAuto mode: Unauthorized Access` })).toBeDefined()
+  // The fields beside a command go before it, as they may change where it runs
+  const given = `dangerouslyDisableSandbox: true\nCommand: ${command}`
+  expect(await ui.find({ type: 'Text', text: `Why auto mode blocked it: Unauthorized Access\n${given}` })).toBeDefined()
+  // Haiku reads the call without the description Claude gave it,
+  // and what it says goes first once it comes
+  expect(asks).toHaveLength(1)
+  expect(asks[0]).toContain(command)
+  expect(asks[0]).not.toContain('Fetch two papers')
+  sumUp('It loads example.com in headless Chrome and prints the page.')
+  await summed
+  const summary = "Haiku's summary: It loads example.com in headless Chrome and prints the page."
+  await settled(ui, `${summary}\nWhy auto mode blocked it: Unauthorized Access\n${given}`)
   expect(told()).toEqual([
     `Auto mode blocked the Bash call, so the questions plugin put it to the user in Claude's Qs as Q3a: ${question} ` +
       "The answer from the pane comes as the user's prompt.",
@@ -1104,13 +1144,17 @@ test("a call auto mode blocks in the main conversation becomes a question in Cla
   expect(ran.result).toMatch(/A new question takes Q4\.$/)
 
   // The same command blocked again adds no question, whatever its description and reason,
-  // and shows the latest reason, and neither does an allowed call or a subagent's
+  // and shows the latest reason, with no second ask of Haiku,
+  // and neither does an allowed call or a subagent's
   reason = 'The command fetches pages outside the task'
   await judge({}, 'Get the papers')
   expect(told()[1]).toMatch(
     /^Auto mode blocked the Bash call, so the questions plugin still has it to answer in .* as Q3a:/,
   )
-  expect(await ui.find({ type: 'Text', text: `${command}\nAuto mode: ${reason}` })).toBeDefined()
+  expect(
+    await ui.find({ type: 'Text', text: `${summary}\nWhy auto mode blocked it: ${reason}\n${given}` }),
+  ).toBeDefined()
+  expect(asks).toHaveLength(1)
   verdict = 'allow'
   await judge()
   verdict = 'deny'
@@ -1129,14 +1173,100 @@ test("a call auto mode blocks in the main conversation becomes a question in Cla
   await ui.unmount()
 })
 
+test("a blocked command's other fields make another call, and its line stays under long ones", async ($, on) => {
+  const { panes } = engine(on)
+  mock.session(on)
+  on('tool.judge', () => ({ decision: 'deny', reason: 'Unauthorized Access' }))
+  const asks: string[] = []
+  on('model.complete', (_, e) => {
+    asks.push(e.prompt)
+    return { value: { isAnswered: false, reason: 'empty-reply', usage: USAGE } }
+  })
+  await drawBand($, true)
+  const exec = (input: object) => $.tool.judge({ tool: 'mcp__ssh__exec', input, tool_use_id: 't1' } as never)
+
+  // The same command on another host is another call, with a question and a summary of its own
+  await exec({ host: 'staging', command: 'systemctl restart pg', stdin: 'y\ny' })
+  await exec({ host: 'prod-db', command: 'systemctl restart pg' })
+  expect(panes.get('questions')).toBe("Claude's Qs (2)")
+  expect(asks).toHaveLength(2)
+  // and so it is past the length the pane shows of a command
+  const long = `psql <<'EOF'\n${'SELECT 1;\n'.repeat(100)}EOF`
+  await exec({ command: long, host: 'staging' })
+  await exec({ command: long, host: 'prod-db' })
+  expect(panes.get('questions')).toBe("Claude's Qs (4)")
+  expect(asks).toHaveLength(4)
+
+  // Long fields beside a command are cut first, so that the command's line stays
+  await exec({ env: 'x'.repeat(700), command: 'rm -rf /srv/data', description: 'Clean the cache' })
+  // Two commands Claude describes alike read apart by their starts, on one line and cut to 80
+  await exec({ command: 'curl -s https://a.example', description: 'Fetch the page' })
+  await exec({ command: `curl -s https://b.example/${'x'.repeat(80)}\n| head`, description: 'Fetch the page' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const fetched = 'Allow the mcp__ssh__exec call that auto mode blocked, which Claude describes as "Fetch the page"'
+  expect((await ui.find({ type: 'Text', text: `Q0f ${fetched}` }))?.text).toBe(
+    `[Blocked] Q0f ${fetched}, running "curl -s https://a.example"?`,
+  )
+  expect((await ui.find({ type: 'Text', text: `Q0g ${fetched}` }))?.text).toBe(
+    `[Blocked] Q0g ${fetched}, running "curl -s https://b.example/${'x'.repeat(53)}…"?`,
+  )
+  // The two restarts' questions name the fields beside the command, on one line,
+  // so that the answers read apart
+  const restart = 'Allow the mcp__ssh__exec call that auto mode blocked, "systemctl restart pg", with "host:'
+  expect((await ui.find({ type: 'Text', text: `Q0a ${restart}` }))?.text).toBe(
+    `[Blocked] Q0a ${restart} staging, stdin: y y"?`,
+  )
+  expect((await ui.find({ type: 'Text', text: `Q0b ${restart}` }))?.text).toBe(`[Blocked] Q0b ${restart} prod-db"?`)
+  const about = await ui.find({ type: 'Text', text: 'Command: rm -rf /srv/data' })
+  expect(about?.text).toMatch(/^Why auto mode blocked it: Unauthorized Access\nenv: x+…\nCommand: rm -rf \/srv\/data$/)
+  await ui.unmount()
+})
+
 test("a blocked call's answer waits for the turn to end, and its question keeps its ID beside Claude's", async ($, on) => {
   const { panes, prompts, hold } = engine(on)
   const session = mock.session(on)
-  on('tool.judge', () => ({ decision: 'deny', reason: 'Unauthorized Access' }))
+  // Stand in for the classifier, which gives no reason for a Write
+  on('tool.judge', (_, e) => ({ decision: 'deny', reason: e.tool === 'Write' ? undefined : 'Unauthorized Access' }))
+  // Haiku gives no summary, so a later block asks it again
+  const asks: string[] = []
+  on('model.complete', (_, e) => {
+    asks.push(e.prompt)
+    return { value: { isAnswered: false, reason: 'empty-reply', usage: USAGE } }
+  })
   await drawBand($, true)
-  const blocked = 'Allow the Bash call that auto mode blocked: rm -rf build?'
+  // A call with a command but no description is named by its command,
+  // and a call of no command by its input's fields, on one line
+  const blocked = 'Allow the Bash call that auto mode blocked, "rm -rf build"?'
   const judge = () => $.tool.judge({ tool: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 't9' } as never)
   await judge()
+  expect(panes.get('questions')).toBe("Claude's Qs (1)")
+  const fetched = 'Allow the WebFetch call that auto mode blocked, "url: https://one.example.com, prompt: Read it"?'
+  const fetch = { url: 'https://one.example.com', prompt: 'Read\n\nit' }
+  await $.tool.judge({ tool: 'WebFetch', input: fetch, tool_use_id: 't7' } as never)
+  // A call of no command shows its input, a field a line,
+  // and its description field is no description of Claude's, as it may hold what the call sends
+  const write = { file_path: '/a.md', content: 'one\ntwo', description: 'Save the notes' }
+  await $.tool.judge({ tool: 'Write', input: write, tool_use_id: 't8' } as never)
+  const written =
+    'Allow the Write call that auto mode blocked, "file_path: /a.md, content: one two, description: Save the notes"?'
+  const drawn = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const command = (await drawn.find({ type: 'Text', text: 'Command: rm -rf build' }))?.text
+  expect(command).toBe('Why auto mode blocked it: Unauthorized Access\nCommand: rm -rf build')
+  expect(await drawn.find({ type: 'Text', text: `Q0b ${fetched}` })).toBeDefined()
+  expect(await drawn.find({ type: 'Text', text: `Q0c ${written}` })).toBeDefined()
+  const input =
+    'Why auto mode blocked it: it gave no reason\nInput:\nfile_path: /a.md\ncontent: one\ntwo\ndescription: Save the notes'
+  expect((await drawn.find({ type: 'Text', text: 'Input:' }))?.text).toBe(input)
+  await drawn.unmount()
+  expect(asks[2]).toContain('Save the notes')
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't0',
+    questions: [
+      { id: 'Q0b', question: fetched, options: [], answer: '' },
+      { id: 'Q0c', question: written, options: [], answer: '' },
+    ],
+  } as never)
   expect(panes.get('questions')).toBe("Claude's Qs (1)")
 
   // A new question Claude passes in the same response, which knows no ID yet,
@@ -1167,6 +1297,7 @@ test("a blocked call's answer waits for the turn to end, and its question keeps 
   // The same call blocked again meanwhile adds no question, and Claude is told the answer comes
   await judge()
   expect(panes.get('questions')).toBe("Claude's Qs (1)")
+  expect(asks).toHaveLength(4)
   const last = session.appended().at(-1)?.message.content[0]
   expect(last?.type === 'text' ? last.text : '').toMatch(
     /has it answered in Claude's Qs as Q0a: .* The user answered "Allow", which comes as the user's prompt once the turn ends\.$/,
