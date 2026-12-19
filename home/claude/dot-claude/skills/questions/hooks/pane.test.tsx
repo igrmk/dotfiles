@@ -556,6 +556,69 @@ test('Read all marks the answers drawn, and an unread answer outlasts the read o
   expect(panes.get('questions-users')).toBe("User's Qs (1)")
 })
 
+test('a question the user asked draws as the newest once its words or answer change, as by a follow-up', async ($, on) => {
+  const { panes } = engine(on)
+  await drawBand($, true)
+  const mine = (id: string, answer?: string, question = `${id}?`) => ({
+    id,
+    question,
+    options: [],
+    isUsers: true,
+    answer,
+  })
+  const asked = (id: string, question = `${id}?`) => ({ id, question, options: [{ label: 'Yes' }] })
+  const pass = (questions: object[]) => $.tool.run({ tool: TOOL, tool_use_id: 't1', questions } as never)
+  await pass([mine('Q1', 'One.'), mine('Q2', 'Two.'), asked('Q3'), asked('Q4')])
+  const users = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  const claudes = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const orderOf = async (ui: typeof users) =>
+    (await ui.findAll({ type: 'Text', text: /^ *Q\d+ / })).map(one => /Q\d+/.exec(one.text)?.[0])
+  expect(await orderOf(users)).toEqual(['Q2', 'Q1'])
+  expect(await orderOf(claudes)).toEqual(['Q4', 'Q3'])
+
+  // A follow-up merged into the first question moves it to the top, with its answer to read
+  await users.press({ key: 'read' })
+  await pass([mine('Q1', 'One, and more.', 'Q1, and more?')])
+  expect(await orderOf(users)).toEqual(['Q1', 'Q2'])
+  expect(panes.get('questions-users')).toBe("User's Qs (1)")
+  // and the one followed up last goes above it, whatever their numbers
+  await pass([mine('Q2', 'Two, and more.', 'Q2, and more?')])
+  expect(await orderOf(users)).toEqual(['Q2', 'Q1'])
+  await pass([mine('Q1', 'One, and more again.', 'Q1, and more?')])
+  expect(await orderOf(users)).toEqual(['Q1', 'Q2'])
+  // A question asked after it goes above it
+  await pass([mine('Q5', 'Five.')])
+  expect(await orderOf(users)).toEqual(['Q5', 'Q1', 'Q2'])
+  // One passed again unchanged, or with an empty answer, as one no longer to answer,
+  // stays where it is
+  await pass([mine('Q1', 'One, and more again.', 'Q1, and more?'), mine('Q2', 'Two, and more.', 'Q2, and more?')])
+  await pass([mine('Q2', '')])
+  expect(await orderOf(users)).toEqual(['Q5', 'Q1', 'Q2'])
+  // One whose words alone change moves too
+  await pass([mine('Q1', 'One, and more again.', 'Q1, and more, and more?')])
+  expect(await orderOf(users)).toEqual(['Q1', 'Q5', 'Q2'])
+  // Claude's Qs keeps the order of the numbers
+  await pass([asked('Q3', 'Q3, changed?')])
+  expect(await orderOf(claudes)).toEqual(['Q4', 'Q3'])
+  await users.unmount()
+  await claudes.unmount()
+})
+
+test('the list past its bound drops the oldest answers by where they stand, not by their numbers', async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  const mine = (id: string, answer: string) => ({ id, question: `${id}?`, options: [], isUsers: true, answer })
+  const pass = (questions: object[]) => $.tool.run({ tool: TOOL, tool_use_id: 't1', questions } as never)
+  await pass([mine('Q1', 'Because.'), ...Array.from({ length: 60 }, (_, i) => mine(`Q${i + 2}`, 'x'.repeat(600)))])
+  // A follow-up puts the first question past the 61st
+  await pass([mine('Q1', 'Because, and more.')])
+  await pass(Array.from({ length: 3 }, (_, i) => mine(`Q${i + 62}`, 'y'.repeat(20_000))))
+  const users = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  expect(await users.find({ type: 'Markdown', text: 'Because, and more.' })).toBeDefined()
+  expect(await users.find({ type: 'Text', text: /^\+\d+ more/ })).toBeDefined()
+  await users.unmount()
+})
+
 test('a rewind keeps what the user read and knows of', () => {
   const one = (id: string, extra: object = {}) => ({ id, question: `${id}?`, options: [], isUsers: true, ...extra })
   const unread = { answer: 'A.', isUnread: true }

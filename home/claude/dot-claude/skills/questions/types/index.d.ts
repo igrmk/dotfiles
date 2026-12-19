@@ -30,6 +30,11 @@ export type Question = {
   // its tool and the SHA-256 of its input as JSON, but for the description Claude gave its command,
   // as its answer goes as the user's own act, which alone can allow the call
   call?: string
+  // Where User's Qs draws a question the user asked whose words or answer changed,
+  // as by a follow-up:
+  // past every other place but below the next number,
+  // so that it draws as the newest until a question asked after it or another one changed
+  place?: number
   // Whether a rewind of the conversation went back past it, or past its answer,
   // so that the model no longer knows of it, which the pane marks
   isRewound?: boolean

@@ -49,6 +49,13 @@ and User's Qs, those the user asked Claude, with Claude's answers.
 - A question the model passes with an answer counts as answered,
   as with Claude's answer to each question the user asked,
   and one passed with an empty answer, as one no longer to answer, shows as just answered.
+- The model passes a follow-up of the user to a question in User's Qs,
+  such as one asking it again or asking more of it, as the tool's description asks,
+  as that question changed, under its number, reworded to cover both,
+  with its answer grown to answer both, so that the pane holds no near-copies of it.
+  A question the user asked whose words or answer change draws as the newest,
+  until a question asked after it, but for one passed with an empty answer,
+  and the list past its bound drops the oldest answers by where they stand, not by their numbers.
 - In User's Qs, each answer is unread until the user marks it read,
   with the box in front of its question, which takes the mark back too, or with `Read all`,
   as the plugin cannot tell what the user has read, in the pane or in the chat.

@@ -123,6 +123,9 @@ const DESCRIPTION =
   'as for each question the user asked, once Claude answers it, ' +
   'or with an empty `answer` for one no longer to answer. ' +
   'A question left out stays as it is. ' +
+  "Pass a follow-up of the user to a question in User's Qs, such as one asking it again or asking more of it, " +
+  'as that question changed, under its number, reworded to cover both, with its answer grown to answer both, ' +
+  'rather than as a new question, and the pane shows it as the newest. ' +
   'When you have not called it yet in a conversation that already has questions, ' +
   'as when the plugin was just installed or reloaded, call it first in your next turn ' +
   'with every question still open and the 10 latest answered ones of each pane, each with its `answer`, ' +
@@ -274,16 +277,23 @@ function arrivedOf(one: Question, old?: Question): Question {
 // a question passed takes its place, or joins by its number, and one left out stays as it is.
 // A rewound question whose number a new question takes moves to a number of its own,
 // as the model no longer knows of it,
+// a question the user asked whose words or answer changed, as by a follow-up merged in,
+// takes a place past every other place but below the next number, which User's Qs draws it at,
+// as the newest, but for one no longer to answer,
 // and a blocked call's question passed again keeps its call.
 function mergedOf(held: Question[], passed: Question[]): Question[] {
   const byId = new Map(passed.map(one => [one.id, one]))
-  let free = highestOf([...held, ...passed])
+  const highest = highestOf([...held, ...passed])
+  const top = Math.max(highest, ...held.map(one => one.place ?? 0))
+  let free = highest
   const moved: Question[] = []
   const merged = held.map(old => {
     const one = byId.get(old.id)
     if (one === undefined) return old
     if (old.isRewound && one.question !== old.question) moved.push({ ...old, id: `Q${++free}` })
-    const arrived = arrivedOf(one, old)
+    const isChanged =
+      one.isUsers === true && one.answer !== '' && (one.question !== old.question || one.answer !== old.answer)
+    const arrived = definedOf({ ...arrivedOf(one, old), place: isChanged ? (top + highest + 1) / 2 : old.place })
     return old.call === undefined ? arrived : { ...arrived, call: old.call }
   })
   const added = passed.filter(one => !held.some(old => old.id === one.id)).map(one => arrivedOf(one))
@@ -343,6 +353,11 @@ function addedIdOf(list: Question[]): string {
 function numberOf(one: Question): number {
   const found = /\d+/.exec(one.id)
   return found === null ? Number.MAX_SAFE_INTEGER : Number(found[0])
+}
+
+// Return where a question stands among the others: its place, else its number
+function placeOf(one: Question): number {
+  return one.place ?? numberOf(one)
 }
 
 // Return a question's chip, its header in brackets with a space after, or nothing with no header
@@ -570,14 +585,16 @@ function leftOf(left: Question[], gone: number): string {
 const KEPT = 90_000
 
 // Return the list to keep with the conversation:
-// the list given, less its oldest answered questions while it takes more than its bound,
-// those with an unread answer last, and whether it fits, as its open questions alone may not
+// the list given, less its oldest answered questions, by their places,
+// while it takes more than its bound, those with an unread answer last,
+// and whether it fits, as its open questions alone may not
 function keptOf(list: Question[]): { kept: Question[]; fits: boolean } {
   const sizes = new Map(list.map(one => [one.id, JSON.stringify(one).length + 1]))
   let size = JSON.stringify(list).length
   const gone = new Set<string>()
   const done = list.filter(one => one.answer !== undefined && !one.isUnread)
-  for (const one of [...done, ...unreadOf(list)]) {
+  const byPlace = (some: Question[]) => [...some].sort((a, b) => placeOf(a) - placeOf(b))
+  for (const one of [...byPlace(done), ...byPlace(unreadOf(list))]) {
     if (size <= KEPT) break
     gone.add(one.id)
     size -= sizes.get(one.id) ?? 0
@@ -646,9 +663,9 @@ function whyUnshown(isOne = false): string {
   return `, as ${isOne ? 'it works' : 'they work'} only in Claude Code's fullscreen renderer`
 }
 
-// Return the questions of a list that a side's pane shows
+// Return the questions of a list that a side's pane shows, oldest first, by their places
 function sideOf(list: Question[], side: Side): Question[] {
-  return list.filter(one => (one.isUsers === true) === side.isUsers)
+  return list.filter(one => (one.isUsers === true) === side.isUsers).sort((a, b) => placeOf(a) - placeOf(b))
 }
 
 // Return the questions of a list that wait for the user in a side's pane:
