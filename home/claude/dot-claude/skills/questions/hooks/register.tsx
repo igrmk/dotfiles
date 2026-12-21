@@ -77,8 +77,8 @@ let fullscreen: boolean | undefined
 // The panes to open once the drawing tells the fullscreen renderer,
 // as their lists gained a question, or the panes were asked for, before it told
 const openDue = new Set<string>()
-// The mark after a question that a rewind went back past
-const REWOUND = ' · rewound'
+// The mark of a question that a rewind went back past
+const REWOUND = 'rewound'
 // What Claude's Qs says while the question dialog is open, which takes the keys
 const IN_DIALOG = 'Answer in the question dialog: Send comes back once it closes.'
 // The questions that stood before a rewind of the conversation,
@@ -260,6 +260,7 @@ export function questionsOf(list: unknown[], isStored = false): Question[] {
         isUnread: isStored && one.isUnread === true ? true : undefined,
         call: isStored && typeof one.call === 'string' ? one.call : undefined,
         place: isStored && Number.isFinite(one.place) ? (one.place as number) : undefined,
+        askedAt: isStored && Number.isFinite(one.askedAt) ? (one.askedAt as number) : undefined,
         isRewound: isStored && one.isRewound === true ? true : undefined,
       }),
     )
@@ -278,27 +279,34 @@ function arrivedOf(one: Question, old?: Question): Question {
 // Return the questions the pane holds, oldest first, with the questions the model passed merged in:
 // a question passed takes its place, or joins by its number, and one left out stays as it is.
 // A rewound question whose number a new question takes moves to a number of its own,
-// as the model no longer knows of it,
+// as the model no longer knows of it, and keeps where it draws,
+// and the new one joins as any new one does, but past every other place, as the newest,
 // a question the user asked whose words or answer changed, as by a follow-up merged in,
 // takes a place past every other place but below the next number, which User's Qs draws it at,
 // as the newest, but for one no longer to answer,
-// and a blocked call's question passed again keeps its call.
-function mergedOf(held: Question[], passed: Question[]): Question[] {
+// a blocked call's question passed again keeps its call,
+// and each question keeps the time the pane first held it, which a new one takes from now.
+export function mergedOf(held: Question[], passed: Question[], now: number): Question[] {
   const byId = new Map(passed.map(one => [one.id, one]))
   const highest = highestOf([...held, ...passed])
   const top = Math.max(highest, ...held.map(one => one.place ?? 0))
   let free = highest
   const moved: Question[] = []
+  const addedOf = (one: Question) => ({ ...arrivedOf(one), askedAt: now })
   const merged = held.map(old => {
     const one = byId.get(old.id)
     if (one === undefined) return old
-    if (old.isRewound && one.question !== old.question) moved.push({ ...old, id: `Q${++free}` })
+    if (old.isRewound && one.question !== old.question) {
+      moved.push({ ...old, id: `Q${++free}`, place: placeOf(old) })
+      return { ...addedOf(one), place: (top + highest + 1) / 2 }
+    }
     const isChanged =
       one.isUsers === true && one.answer !== '' && (one.question !== old.question || one.answer !== old.answer)
-    const arrived = definedOf({ ...arrivedOf(one, old), place: isChanged ? (top + highest + 1) / 2 : old.place })
+    const place = isChanged ? (top + highest + 1) / 2 : old.place
+    const arrived = definedOf({ ...arrivedOf(one, old), place, askedAt: old.askedAt })
     return old.call === undefined ? arrived : { ...arrived, call: old.call }
   })
-  const added = passed.filter(one => !held.some(old => old.id === one.id)).map(one => arrivedOf(one))
+  const added = passed.filter(one => !held.some(old => old.id === one.id)).map(addedOf)
   return [...merged, ...added, ...moved].sort((a, b) => numberOf(a) - numberOf(b))
 }
 
@@ -530,7 +538,7 @@ function sizeOf(text: string): number {
 // the texts it draws, its tables too wide for the pane's columns given drawn as lists,
 // and a read answer's other tables as grids,
 // each styled run of their cells an element of its own, and each link one with its target,
-// an option's label twice, as its button's key holds it too,
+// an option's label twice, as its button's key holds it too, the marks at its heading's end,
 // and the types, props and keys of the elements around them,
 // more for an open question, which draws its options, `All` where it takes several,
 // its field and its Send, and for an answered one of User's Qs, which draws its box
@@ -546,6 +554,7 @@ function lengthOf(one: Question, columns: number): number {
   const marks =
     (isOpen ? 850 + 320 * one.options.length + (isAll ? 150 : 0) : one.isUsers ? 800 : 400) +
     80 * pieces.length +
+    (one.askedAt === undefined && !one.isRewound ? 0 : 300) +
     runs.reduce((sum, run) => sum + (isStyled(run) ? 80 : 0) + (run.href === undefined ? 0 : 80 + sizeOf(run.href)), 0)
   return texts.reduce((sum, text) => sum + (text === undefined ? 0 : sizeOf(text)), 0) + marks
 }
@@ -615,16 +624,52 @@ function unreadOf(list: Question[]): Question[] {
   return list.filter(one => one.isUnread)
 }
 
+// The months as the panes name them, as in `Dec 19`
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// Return a time in local time, such as `14:05`,
+// after its day when that is not the day of now, as `Dec 19 14:05`,
+// and its year when that is not the year of now, as `Dec 19 2025 14:05`
+export function timeOf(at: number, now: number): string {
+  const date = new Date(at)
+  const today = new Date(now)
+  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  if (date.toDateString() === today.toDateString()) return time
+  const day = `${MONTHS[date.getMonth()]} ${date.getDate()}`
+  return date.getFullYear() === today.getFullYear() ? `${day} ${time}` : `${day} ${date.getFullYear()} ${time}`
+}
+
 // Draw a question's line after the room given, which a box is laid over,
-// all dim for one that waits for nothing: one answered in Claude's Qs, or read in User's Qs
-function drawHeading({ Text }: Pick<Elements['terminal'], 'Text'>, one: Question, isDone: boolean, room = '') {
-  return (
+// all dim for one that waits for nothing: one answered in Claude's Qs, or read in User's Qs.
+// Its marks draw dim at its right end,
+// in a column of their own at least two spaces past the question's lines:
+// the time the pane first held it, as of now, and whether a rewind went back past it
+function drawHeading(
+  { Box, Text }: Pick<Elements['terminal'], 'Box' | 'Text'>,
+  one: Question,
+  isDone: boolean,
+  now: number,
+  room = '',
+) {
+  const heading = (
     <Text dimColor={isDone}>
       {room}
       {isDone ? chipOf(one) : <Text color="suggestion">{chipOf(one)}</Text>}
       {one.id} <Text italic>{one.question}</Text>
-      {one.isRewound && <Text dimColor>{REWOUND}</Text>}
     </Text>
+  )
+  const time = one.askedAt === undefined ? undefined : timeOf(one.askedAt, now)
+  const marks = [time, one.isRewound ? REWOUND : undefined].filter(mark => mark !== undefined)
+  if (marks.length === 0) return heading
+  return (
+    <Box flexDirection="row" justifyContent="space-between">
+      {heading}
+      <Box flexDirection="column" flexShrink={0} alignItems="flex-end" marginLeft={2}>
+        {marks.map(mark => (
+          <Text dimColor>{mark}</Text>
+        ))}
+      </Box>
+    </Box>
   )
 }
 
@@ -1031,7 +1076,8 @@ async function serve($: EngineInterface, e: unknown): Promise<{ result: string }
   const gone = new Set(Object.values(await read($, dropped)).flat())
   const passed = questionsOf(given).filter(one => one.answer === undefined || !gone.has(one.id))
   const isAsked = (e as { open?: unknown }).open === true
-  const list = await setList($, held => withSent(mergedOf(held, passed)), isAsked)
+  const now = await $.clock.now()
+  const list = await setList($, held => withSent(mergedOf(held, passed, now)), isAsked)
   const open = openOf(list)
   const ids = (side: Side) => openOf(sideOf(list, side)).map(one => one.id)
   const unplaced = await unplacedOf($, list)
@@ -1130,8 +1176,9 @@ export const register: Register = on => {
     if (!isSummed) summaries.set(key, '')
     let asked = blockedOf(e, judged.reason, '', key)
     let isNew = false
+    const now = await $.clock.now()
     const list = await setList($, held => {
-      const one = blockedOf(e, judged.reason, addedIdOf(held), key, summaries.get(key))
+      const one = { ...blockedOf(e, judged.reason, addedIdOf(held), key, summaries.get(key)), askedAt: now }
       const isDue = (each: Question) => each.answer === undefined || sending.has(each.id)
       const old = sideOf(held, CLAUDES).find(each => each.call === one.call && isDue(each))
       asked = old === undefined ? one : { ...old, about: one.about }
@@ -1255,13 +1302,14 @@ export const register: Register = on => {
   })
 
   // Have the summary of a compaction of the main conversation keep its questions still open, whole,
+  // in the shape the model passes them, without the fields the plugin sets,
   // and the highest number used, as the model passes one again whole when it changes or answers it,
   // and numbers a new question after the highest
   on('session.compact', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
     const list = await read($, questions)
     if (list.length === 0) return next(e)
-    const open = openOf(list).map(one => JSON.stringify(definedOf({ ...one, isRewound: undefined })))
+    const open = questionsOf(openOf(list)).map(one => JSON.stringify(one))
     // Say whether the panes show them, as the tool's result does:
     // the summary replaces the results and notes that told the model so
     const unplaced = await unplacedOf($, list)
@@ -1341,6 +1389,7 @@ export const register: Register = on => {
     const { Box, Text, Button, Markdown, Link } = $.ui.resolve(e)
     const columns = e.surface === 'terminal' ? e.props.bodyColumns : Infinity
     const list = sideOf(await read($, questions), USERS)
+    const now = await $.clock.now()
     const { shown, left } = shownOf(list, columns)
     const unread = unreadOf(list)
     const gone = ((await read($, dropped))[USERS.id] ?? []).length
@@ -1368,7 +1417,7 @@ export const register: Register = on => {
           const isRead = !isOwed && !one.isUnread
           return (
             <Box flexDirection="column" marginBottom={1}>
-              {drawHeading({ Text }, one, isRead, ' '.repeat(boxOf(isRead).length + 1))}
+              {drawHeading({ Box, Text }, one, isRead, now, ' '.repeat(boxOf(isRead).length + 1))}
               {isOwed && one.about !== undefined && one.about !== '' && (
                 <Markdown text={narrowedOf(one.about, columns)} />
               )}
@@ -1430,6 +1479,7 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Markdown } = $.ui.resolve(e)
     const columns = e.surface === 'terminal' ? e.props.bodyColumns : Infinity
     const list = sideOf(await read($, questions), CLAUDES)
+    const now = await $.clock.now()
     const { shown, left } = shownOf(list, columns)
     const gone = ((await read($, dropped))[CLAUDES.id] ?? []).length
     const isUnfilledNow = await isUnfilled($)
@@ -1490,7 +1540,7 @@ export const register: Register = on => {
           if (one.answer !== undefined) {
             return (
               <Box flexDirection="column" marginBottom={1}>
-                {drawHeading({ Text }, one, true)}
+                {drawHeading({ Box, Text }, one, true, now)}
                 <Text dimColor>✔ {one.answer === '' ? 'Answered' : one.answer}</Text>
               </Box>
             )
@@ -1502,7 +1552,7 @@ export const register: Register = on => {
           const mark = (isOn: boolean) => (one.multiSelect ? boxOf(isOn) : isOn ? '(•)' : '( )')
           return (
             <Box flexDirection="column" marginBottom={1}>
-              {drawHeading({ Text }, one, false)}
+              {drawHeading({ Box, Text }, one, false, now)}
               {one.about !== undefined &&
                 one.about !== '' &&
                 (one.call === undefined ? (

@@ -32,6 +32,11 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   each with its header, a word or two the model gives it,
   drawn as a chip in front, such as `[Merge]`, and its text in italic, as a quote,
   and those answered with their answers.
+  At the right end of its first line, dim, comes the local time the pane first held it,
+  such as `14:05`, with its day once that is not today, as `Dec 19 14:05`,
+  and its year once not this year, as of the pane's last drawing,
+  in a column of its own, at least two spaces past the question's lines, which wrap beside it,
+  and the time stays as the model changes the question or merges a follow-up into it.
   One that waits for nothing is dim, its answer included:
   one answered in Claude's Qs, or read in User's Qs.
 - What a question is about and Claude's answers in User's Qs draw as Markdown,
@@ -92,13 +97,13 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   and drops the oldest answered questions past that, the unread ones last,
   counting them in the pane's last line, and leaving them out when the model passes them again.
 - A rewind brings back the list as it stood then, and keeps the questions that came later,
-  or changed later, as they are, marked `· rewound`,
+  or changed later, as they are, marked `rewound` under their time,
   as the user still knows of them though the model no longer does.
   An answer read since then stays read.
   The tool names those still to answer to the model, with their words,
   and tells it the number a new question takes, after the highest kept,
-  and a new question that takes the number of a rewound one
-  moves the rewound one to a number of its own.
+  and a new question that takes the number of a rewound one draws as the newest,
+  and moves the rewound one to a number of its own, where it draws as it stood.
 - A pane draws its questions newest first, as many as fit in about 90,000 characters serialized,
   below the 100,000 characters serialized that bound a tree:
   the open ones take the room first, then the unread ones, then the other answered ones,

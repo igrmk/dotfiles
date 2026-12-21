@@ -35,6 +35,8 @@ export type Question = {
   // past every other place but below the next number,
   // so that it draws as the newest until a question asked after it or another one changed
   place?: number
+  // When the pane first held it, in milliseconds since the epoch, which the pane draws by it
+  askedAt?: number
   // Whether a rewind of the conversation went back past it, or past its answer,
   // so that the model no longer knows of it, which the pane marks
   isRewound?: boolean

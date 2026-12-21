@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { questionsOf, rewoundOf } from './register'
+import { mergedOf, questionsOf, rewoundOf, timeOf } from './register'
 
 type Engine = Parameters<TestBody>[0]
 
@@ -65,9 +65,16 @@ async function settled(ui: { find: (query: { type: 'Text'; text: string }) => Pr
   throw new Error(`The pane never drew: ${text}`)
 }
 
-// Stand in for the engine: keep the open panes and the prompts submitted,
-// which enter at once unless the test holds them, and tell each open of a pane
-function engine(on: On) {
+// The time the tests' clock reads, in local time, unless a test mocks the clock
+const NOW = new Date(2026, 11, 21, 14, 5).getTime()
+
+// Stand in for the engine:
+// keep the open panes and the prompts submitted, which enter at once unless the test holds them,
+// tell each open of a pane, and answer `clock.now` with `NOW` or the time `setNow` sets,
+// unless the test mocks the clock
+function engine(on: On, isClocked = true) {
+  let now = NOW
+  if (isClocked) on('clock.now', () => ({ value: now }))
   const panes = new Map<string, string>()
   const prompts: string[] = []
   // What each prompt carried beside its text for the model
@@ -126,6 +133,8 @@ function engine(on: On) {
     panes,
     prompts,
     notes,
+    // Set the time the clock reads
+    setNow: (at: number) => (now = at),
     // Hold the next prompts until the answer given, a drop's reason or undefined to enter
     hold: () => {
       let release: (drop: string | undefined) => void = () => {}
@@ -622,7 +631,7 @@ test('the list past its bound drops the oldest answers by where they stand, not 
 test("a rewind past none marks none, whatever order the pane set a question's fields in", () => {
   // Send in the pane sets an answer after the other fields,
   // and a blocked call's question has an order of its own
-  const sent = { ...{ id: 'Q1', question: 'Q1?', header: 'H', options: [] }, answer: 'A.' }
+  const sent = { ...{ id: 'Q1', question: 'Q1?', header: 'H', options: [], askedAt: NOW }, answer: 'A.' }
   const options = [{ label: 'Allow' }]
   const blocked = { header: 'Blocked', id: 'Q0a', question: 'Allow it?', about: 'Why.', call: 'Bash 0f', options }
   const before = [blocked, sent]
@@ -647,16 +656,93 @@ test('a rewind keeps what the user read and knows of', () => {
   ])
 })
 
-test('a list put back keeps where each question draws, so a rewind past none marks none', () => {
+test('a list put back keeps where each question draws and when it came, so a rewind past none marks none', () => {
   const before = [
-    { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: 'A.', place: 2.5 },
-    { id: 'Q2', question: 'Q2?', options: [] },
+    { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: 'A.', place: 2.5, askedAt: NOW },
+    { id: 'Q2', question: 'Q2?', options: [], askedAt: NOW },
   ]
   const restored = questionsOf(JSON.parse(JSON.stringify(before)), true)
   expect(restored).toEqual(before)
   expect(rewoundOf(before, restored)).toEqual(before)
-  // The model passes no place
-  expect(questionsOf(before)).toEqual(before.map(({ place, ...one }) => one))
+  // The model passes neither
+  expect(questionsOf(before)).toEqual(before.map(({ place, askedAt, ...one }) => one))
+})
+
+test("each question draws the local time the pane first held it, with its day and year once not now's", async ($, on) => {
+  engine(on, false)
+  const clock = mock.clock(on, { now: NOW })
+  on('tool.judge', () => ({ decision: 'deny', reason: 'Unauthorized Access' }))
+  on('model.complete', () => ({ value: { isAnswered: true, text: 'It lists the files.', usage: USAGE } }))
+  await drawBand($, true)
+  const claudes = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const users = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  // Return a question's heading and the marks at its right end, as the row of the two reads
+  const rowOf = async (ui: typeof claudes, id: string) => {
+    const heading = (await ui.find({ type: 'Text', text: `${id} ` }))?.text ?? ''
+    const rows = (await ui.findAll({ type: 'Box', text: heading })).map(row => row.text)
+    const row = rows.filter(text => text !== heading).sort((a, b) => a.length - b.length)[0] ?? ''
+    return [heading, row.slice(heading.length)]
+  }
+  const judge = () => $.tool.judge({ tool: 'Bash', input: { command: 'ls /srv' }, tool_use_id: 't9' } as never)
+  const asked = { id: 'Q2', question: 'Why?', options: [], isUsers: true, answer: 'Because.' }
+  // A time the model passes is not the pane's
+  const question = { ...QUESTIONS[0], askedAt: 0 }
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [question, asked] } as never)
+  await judge()
+  expect(await rowOf(claudes, 'Q1')).toEqual(['Q1 Which renderer?', '14:05'])
+  expect(await rowOf(users, 'Q2')).toEqual(['    Q2 Why?', '14:05'])
+  expect(await rowOf(claudes, 'Q2a')).toEqual([
+    '[Blocked] Q2a Allow the Bash call that auto mode blocked, "ls /srv"?',
+    '14:05',
+  ])
+  // and dim, also beside an open question's heading, which is not
+  expect((await claudes.find({ type: 'Text', text: /^14:05$/ }))?.props.dimColor).toBe(true)
+  // at least two spaces past the question's lines
+  expect((await claudes.find({ type: 'Box', text: /^14:05$/ }))?.props.marginLeft).toBe(2)
+  // The next morning a question changed keeps its time, and one asked then takes the time of then
+  await clock.advance(new Date(2026, 11, 22, 9, 30).getTime() - NOW)
+  const changed = [
+    { ...QUESTIONS[0], question: 'Which renderer now?' },
+    { ...asked, answer: 'Because, and more.' },
+  ]
+  const next = { id: 'Q3', question: 'And then?', options: [], isUsers: true, answer: 'Then.' }
+  await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: [...changed, next] } as never)
+  // as does a blocked call made again, which joins its question
+  await judge()
+  expect(await rowOf(claudes, 'Q1')).toEqual(['Q1 Which renderer now?', 'Dec 21 14:05'])
+  expect(await rowOf(users, 'Q2')).toEqual(['    Q2 Why?', 'Dec 21 14:05'])
+  expect(await rowOf(users, 'Q3')).toEqual(['    Q3 And then?', '09:30'])
+  expect((await rowOf(claudes, 'Q2a'))[1]).toBe('Dec 21 14:05')
+  // and a year on, each draws its year too
+  await clock.advance(new Date(2027, 0, 5, 8, 0).getTime() - new Date(2026, 11, 22, 9, 30).getTime())
+  await $.tool.run({ tool: TOOL, tool_use_id: 't3', questions: [{ ...next, answer: 'Then, a year on.' }] } as never)
+  expect(await rowOf(users, 'Q3')).toEqual(['    Q3 And then?', 'Dec 22 2026 09:30'])
+  await claudes.unmount()
+  await users.unmount()
+})
+
+test("a new question that takes a rewound one's number joins as the newest, and the rewound one stays as it was", () => {
+  const at = new Date(2026, 11, 21, 9, 0).getTime()
+  const rewound = { options: [], askedAt: at, isRewound: true }
+  // A follow-up drew one past the others, and the rewound Q3 drew below Q2, at a place of its own
+  const followed = { id: 'Q2', question: 'Why?', options: [], isUsers: true, answer: 'A.', askedAt: at, place: 4.5 }
+  const held = [
+    followed,
+    { id: 'Q3', question: 'Which DB?', ...rewound, place: 2.5 },
+    { id: 'Q4', question: 'Which port?', ...rewound },
+  ]
+  expect(mergedOf(held, [{ id: 'Q3', question: 'Which cache?', options: [] }], NOW)).toEqual([
+    followed,
+    { id: 'Q3', question: 'Which cache?', options: [], askedAt: NOW, place: 4.75 },
+    { id: 'Q4', question: 'Which port?', ...rewound },
+    { id: 'Q5', question: 'Which DB?', ...rewound, place: 2.5 },
+  ])
+})
+
+test('a time draws as the hour and minute of local time, after its day and year once not those of now', () => {
+  expect(timeOf(new Date(2026, 11, 21, 0, 0).getTime(), new Date(2026, 11, 21, 23, 59).getTime())).toBe('00:00')
+  expect(timeOf(new Date(2026, 11, 20, 23, 59).getTime(), new Date(2026, 11, 21, 0, 0).getTime())).toBe('Dec 20 23:59')
+  expect(timeOf(new Date(2025, 0, 3, 7, 4).getTime(), new Date(2026, 0, 3, 7, 4).getTime())).toBe('Jan 3 2025 07:04')
 })
 
 test('a question passed with its answer shows as answered, one left out stays, and /clear empties the pane', async ($, on) => {
@@ -775,7 +861,7 @@ test('a pane draws what fits in its text budget, open questions first, and count
 })
 
 test("a pane full of short questions draws a tree within the engine's bound", async ($, on) => {
-  engine(on)
+  const { setNow } = engine(on)
   await drawBand($, true)
   const sizeOf = async (requestId: string, questions: object[]) => {
     await $.tool.run({ tool: TOOL, tool_use_id: `t${questions.length}`, questions } as never)
@@ -796,6 +882,10 @@ test("a pane full of short questions draws a tree within the engine's bound", as
   const answered = many(1200, i => ({ answer: 'A', isUsers: i % 2 === 1 }))
   expect(await sizeOf('questions', answered)).toBeLessThan(100_000)
   // All of them unread, each with its box
+  expect(await sizeOf('questions-users', answered)).toBeLessThan(100_000)
+  // and a year on, each with its time drawn with its day and year
+  setNow(new Date(2027, 11, 22).getTime())
+  expect(await sizeOf('questions', answered)).toBeLessThan(100_000)
   expect(await sizeOf('questions-users', answered)).toBeLessThan(100_000)
   const options = ['A', 'B', 'C', 'D'].map(label => ({ label, description: 'E' }))
   const open = many(400, i => ({
@@ -935,8 +1025,8 @@ test('/questions opens both panes, which stay until their last question goes', a
 })
 
 test("/questions says where Claude's Qs went once the pane list reports it", async ($, on) => {
-  const { panes, setLag } = engine(on)
-  const clock = mock.clock(on)
+  const { panes, setLag } = engine(on, false)
+  const clock = mock.clock(on, { now: NOW })
   await drawBand($, true)
   const run = async () => {
     const running = $.command.run({ command: 'questions', presentation: { isFullscreen: true, columns: 200 } } as never)
@@ -953,8 +1043,8 @@ test("/questions says where Claude's Qs went once the pane list reports it", asy
 })
 
 test('/questions asks Claude to fill the panes it has not filled in a conversation that has gone on', async ($, on) => {
-  const { prompts, setTurns } = engine(on)
-  const clock = mock.clock(on)
+  const { prompts, setTurns } = engine(on, false)
+  const clock = mock.clock(on, { now: NOW })
   await drawBand($, true)
   const run = () => $.command.run({ command: 'questions', presentation: { isFullscreen: true, columns: 200 } } as never)
   // A new conversation has nothing to fill
@@ -993,8 +1083,8 @@ test("a new question of the user, passed answered, opens User's Qs", async ($, o
 })
 
 test('the pane opens in the fullscreen renderer alone', async ($, on) => {
-  const { panes, prompts } = engine(on)
-  const clock = mock.clock(on)
+  const { panes, prompts } = engine(on, false)
+  const clock = mock.clock(on, { now: NOW })
   // A question that comes before the drawing tells the renderer
   // opens the pane once it tells fullscreen
   await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: QUESTIONS.slice(0, 1) } as never)
@@ -1099,6 +1189,8 @@ test("a compaction's summary keeps the open questions and the highest number", a
     told = e.instructions
     return { skip: 'a test' }
   })
+  on('tool.judge', () => ({ decision: 'deny', reason: 'Unauthorized Access' }))
+  on('model.complete', () => ({ value: { isAnswered: true, text: 'It lists the files.', usage: USAGE } }))
   await drawBand($, true)
   const mine = { id: 'Q4', question: 'Why fullscreen?', options: [], isUsers: true }
   await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [QUESTIONS[0], mine] } as never)
@@ -1125,6 +1217,12 @@ test("a compaction's summary keeps the open questions and the highest number", a
   told = 'unset'
   await $.session.compact({ trigger: 'auto', agentId: 'a1', messages: SAID } as never)
   expect(told).toBeUndefined()
+  // The summary leaves out of each question what the plugin sets,
+  // as the time it came and a blocked call's key
+  await $.tool.judge({ tool: 'Bash', input: { command: 'ls /srv' }, tool_use_id: 't9' } as never)
+  await $.session.compact({ trigger: 'manual', messages: SAID } as never)
+  expect(told).toContain('{"id":"Q4a","question":"Allow the Bash call that auto mode blocked, \\"ls /srv\\"?",')
+  expect(told).not.toMatch(/"(call|askedAt|place|isUnread|isRewound)"/)
 })
 
 test('the tool is offered to the main conversation alone', async ($, on) => {
