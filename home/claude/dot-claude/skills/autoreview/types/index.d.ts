@@ -110,8 +110,8 @@ export type Developer = {
   subagents?: number
   // Its rounds: the reports it sent, one per round, as a /check-fixes task at a new snapshot,
   // or again at the round's snapshot to a reviewer that answered a task of the round,
-  // less those withdrawn, but for one whose late check came back before the next round began,
-  // and one withdrawn that no round went on with yet, which counts as the one under way,
+  // a paused one counting as the one under way until its late check comes back
+  // or the next round begins, which takes its number,
   // counted on in a later review of a file from one past the highest `- Round:` the file holds;
   // what it does in the round under way and since when,
   // as fixing during its turns, but for its waits on the user within them,
@@ -190,13 +190,20 @@ export type Board = {
   categories?: Record<string, Record<string, number>>
   // The findings that a count leaves out for what they lack,
   // each lack once with the first three findings that have it and how many more do,
-  // as "A1, A2, A3 and 642 more have no `- Status:` field under its heading":
+  // as "A1, A2, A3 and 642 more have no `- Status:` field under the heading":
   // a `- Status:` field under its heading with a status of the review-file skill's,
   // or a `- Severity:` or `- Category:` field with one of the format-findings skill's lists,
   // or in an older review file the same in the parentheses at the heading's end,
   // and those whose heading is in a code fence, which count as no finding.
+  // One with no letter in its ID is named for its status as any other,
+  // and for the missing letter too, which the message to this session leaves out,
+  // as the review-file skill allows such an ID.
   // The board holds neither these nor the counts while the review file has not read.
   uncounted?: string[]
+  // What names the review file's level-3 headings that name no finding, as set-fields reads them,
+  // as "`### Notes` names no finding, so set-fields edits nothing in the review file",
+  // which the board holds while it holds the counts
+  unnamed?: string
   // Whether the review file is a review of a colleague's MR,
   // by the sentence the review-human skill puts in its header,
   // for which the findings table shows the posted column, as it does once a finding is Posted
@@ -263,6 +270,10 @@ declare module 'claude-code' {
       // in milliseconds since the epoch, or 0 before one,
       // so that a turn whose process ended before the turn did counts no fixing
       notedTurn: Shaped<number>
+      // The findings that the review file at a path gave the status question, by their IDs,
+      // at its last read that worked, for a result that comes while the file does not read,
+      // after a reload too; null before such a read, and once the review is forgotten
+      questionsRead: Shaped<{ path: string; ids: string[] } | null>
     }
   }
 }

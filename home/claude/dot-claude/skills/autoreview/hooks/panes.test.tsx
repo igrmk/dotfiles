@@ -209,13 +209,12 @@ test('panes placed again come after the others', async ($, on) => {
   engine.isAsked = false
   await start($)
   await clock.advance(60000)
-  // The terminal narrows past where either is placed, which closes the findings pane,
-  // and widens again, which places the Cockpit, after which the findings pane opens
-  tabs.length = 0
+  // The terminal narrows past where the Cockpit is placed, while the findings pane stays placed,
+  // and widens again, which places the Cockpit after it
+  tabs.splice(tabs.indexOf(COCKPIT), 1)
   await clock.advance(60000)
   tabs.push(COCKPIT)
   await clock.advance(60000)
-  tabs.push(FINDINGS)
   engine.isAsked = true
   await $.command.run(run('autoreview-cockpit'))
   expect(tabs).toEqual([COCKPIT, FINDINGS])

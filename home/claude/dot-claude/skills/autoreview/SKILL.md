@@ -490,8 +490,11 @@ the rounds of each reviewer,
 from the tasks, pauses, drops and results that pass through this session,
 and the tokens, cost, model, context and activity of each reviewer and of this session,
 as the "Autoreview Cockpit" section counts them.
-It counts the rounds from the first task that passes through this session after the file is made,
-so a review begun before has none of its earlier rounds.
+It counts each reviewer's rounds from the first task that passes through this session
+after it makes the file,
+and this session's on from one past the highest `- Round:` the review file holds,
+so a review begun before has none of its reviewers' earlier rounds,
+but for one migrated from its rounds file, as below.
 Name both files in the review file's header, after its resume item, as the plugin's own,
 each path as the open command names the review file:
 relative to the directory that command enters when the file is under it, else absolute:
@@ -501,6 +504,23 @@ relative to the directory that command enters when the file is under it, else ab
   - Settings: `<path of the settings file>`
   - Stats: `<path of the stats file>`
 ```
+
+A review begun before the settings file keeps its settings in `<review>.state.json`
+and the plugin's figures in `<review>.rounds.json`, which the plugin reads no more,
+so it drops out of the plugin, the Cockpit and the usage limits.
+Migrate it as soon as this session finds those files, once no reviewer has a task out:
+rename the rounds file to the stats file,
+then write the settings file from the state file,
+with this session's ID as `devSession`, in place of its `sessions` list,
+and without its reviewers' `before` figures, which the settings file has no field for,
+then delete the state file,
+and name the settings file and the stats file in the review file's header in place of theirs.
+The rename comes first, as the plugin knows the review by its settings file alone,
+and would make stats anew for it, whose write could take the renamed file's place.
+The plugin reads the stats file by its shape,
+so it keeps the count of rounds,
+the reviewers' rounds and the last finding of each reviewer's letter,
+and drops what it has no field for.
 
 Create the review file when this session has none, in the default place, where the plugin finds it,
 so that the user can open it right away and watch the findings come in.
@@ -612,7 +632,8 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
 
 - Add them to the review file, one for all reviewers, per the `review-file` skill,
   each with the number of the round that brought it, as the Cockpit counts this session's rounds:
-  the stats file's `reports`, plus one while it holds a `withdrawnReport`,
+  the stats file's `reports`, plus one while it holds a `pausedReport`,
+  the snapshots of a report that a pause or a drop took back, until the next round starts,
   and so 0 for the findings of the first review of a file,
   as a later review of it counts on from one past the highest `- Round:` the file holds.
 - Fix the findings of each result as it arrives, in the working tree,
@@ -885,9 +906,12 @@ A second pane, Autoreview Findings, a tab beside the Cockpit, shows
 how many of the review file's findings have each status, by the letter or label they carry,
 and each severity, and in a table of their own, each category,
 and under its tables, for each thing some findings lack, such as the `- Status:` field,
-names the first three that lack it and how many more do, as a count leaves them out.
-Once the same lacks have stood a minute between this session's turns,
+names the first three that lack it and how many more do, as a count leaves them out,
+and then the first three level-3 headings that name no finding, as `### Notes` or `### A1 Missing`,
+and how many more there are, as set-fields edits nothing in the review file while it has one.
+Once the same lacks and headings have stood a minute between this session's turns,
 the plugin sends this session a message that names them, once for each set of them,
+but for a missing letter in an ID, which the review-file skill allows and the pane alone names,
 unless the review is paused.
 Then fix the review file per the review-file skill.
 The two panes' tabs read A-rev Cockpit and A-rev Findings, short beside other plugins' tabs.

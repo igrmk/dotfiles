@@ -79,8 +79,8 @@ test('countsOf names what each finding lacks and counts it only where it can', (
   expect(counts.severities).toEqual({ minor: { A: 1 } })
   expect(counts.categories).toEqual({ docs: { A: 1 } })
   expect(counts.uncounted).toEqual([
-    'A1 has no `- Status:` field under its heading',
-    'A2 has status pending',
+    'A1 has no `- Status:` field under the heading',
+    'A2 has the status "pending"',
     'A3 has no `- Severity:` field of the list',
     'A4 has no `- Category:` field of the list',
   ])
@@ -94,13 +94,13 @@ test('countsOf counts a status after a blank line under the heading, as Markdown
 
 test('countsOf reads no status quoted in a finding\'s details', () => {
   const counts = countsOf(file('### A1. Quoted\n- Category: docs\n- Severity: minor\n- Details: It says\n\n- Status: open'))
-  expect(counts.uncounted).toEqual(['A1 has no `- Status:` field under its heading'])
+  expect(counts.uncounted).toEqual(['A1 has no `- Status:` field under the heading'])
 })
 
 test('countsOf names the first three findings of a lack and how many more have it', () => {
   const ids = ['A1', 'A2', 'A3', 'A4', 'A5']
   const counts = countsOf(file(...ids.map(id => `### ${id}. No status\n- Category: docs\n- Severity: minor`)))
-  expect(counts.uncounted).toEqual(['A1, A2, A3 and 2 more have no `- Status:` field under its heading'])
+  expect(counts.uncounted).toEqual(['A1, A2, A3 and 2 more have no `- Status:` field under the heading'])
 })
 
 test('countsOf counts a comment for an MR by its status alone, as it has no rating', () => {
@@ -120,12 +120,245 @@ test('countsOf counts no heading quoted in a code fence, and names one that coun
   const quoting = `${finding('A1', 'fixed', 'docs', 'minor')}\n\n\`\`\`\n### A2. A summary of A2\n### A9. Only quoted\n\`\`\``
   const counts = countsOf(file(quoting, finding('A2', 'open', 'docs', 'minor')))
   expect(counts.statuses).toEqual({ fixed: { A: 1 }, open: { A: 1 } })
-  expect(counts.uncounted).toEqual(['A9 has its heading in a code fence'])
+  expect(counts.uncounted).toEqual(['A9 has the heading in a code fence'])
+})
+
+test("countsOf takes a finding's heading only with a space after its number's period, and names one with none", () => {
+  const unspaced = finding('A2', 'open', 'docs', 'minor').replace('### A2. ', '### A2.')
+  const counts = countsOf(file(finding('A1', 'open', 'docs', 'minor'), unspaced))
+  expect(counts.statuses).toEqual({ open: { A: 1 } })
+  expect(counts.uncounted).toEqual([])
+  const heading = unspaced.split('\n')[0]
+  expect(counts.unnamed).toBe(`\`${heading}\` names no finding, so set-fields edits nothing in the review file`)
+})
+
+test('countsOf reads a CRLF file as the findings and set-fields scripts do, its fences included', () => {
+  const quoting = `${finding('A1', 'open', 'docs', 'minor')}\n\n\`\`\`\n### A9. Only quoted\n\`\`\``
+  const counts = countsOf(file(quoting, finding('A2', 'fixed', 'docs', 'minor')).replaceAll('\n', '\r\n'))
+  expect(counts.statuses).toEqual({ open: { A: 1 }, fixed: { A: 1 } })
+  expect(counts.uncounted).toEqual(['A9 has the heading in a code fence'])
+})
+
+test('countsOf starts a finding only at a line that a `\\n` begins, not after a lone `\\r`', () => {
+  const lone = `${finding('A1', 'open', 'docs', 'minor')}\r### A3.No space\r### B9. After a lone return`
+  const counts = countsOf(file(lone))
+  expect(counts.statuses).toEqual({ open: { A: 1 } })
+  expect([counts.uncounted, counts.unnamed]).toEqual([[], undefined])
+})
+
+test('countsOf reads a field only at a line that a `\\n` begins, not after a lone `\\r` or a separator', () => {
+  for (const separator of ['\r', '\u2028', '\u2029']) {
+    // A1's Details line quotes a category and a severity, and A2's a status, after the separator
+    const quoting = [
+      '### A1. A summary',
+      '- Status: open',
+      `- Details: see${separator}- Category: correctness${separator}- Severity: major`,
+      '- Category: docs',
+      '- Severity: minor',
+    ].join('\n')
+    const quoted = ['### A2. Another', '- Category: docs', '- Severity: minor']
+    quoted.push(`- Details: see${separator}- Status: fixed`)
+    const counts = countsOf(file(quoting, quoted.join('\n')))
+    expect([counts.statuses, counts.categories, counts.severities]).toEqual([
+      { open: { A: 1 } },
+      { docs: { A: 1 } },
+      { minor: { A: 1 } },
+    ])
+    expect(counts.uncounted).toEqual(['A2 has no `- Status:` field under the heading'])
+  }
+})
+
+test('countsOf takes a category or a severity only on a line that a `\\n` ends, not a lone `\\r` or a separator', () => {
+  for (const separator of ['\r', '\u2028', '\u2029']) {
+    const fields = finding('A1', 'open', 'docs', 'minor')
+      .replace('- Category: docs', `- Category: docs${separator}more`)
+      .replace('- Severity: minor', `- Severity: minor${separator}more`)
+    const counts = countsOf(file(fields))
+    expect([counts.statuses, counts.categories, counts.severities]).toEqual([{ open: { A: 1 } }, {}, {}])
+  }
+})
+
+test('countsOf reads a status up to the `\\n` that ends its line, as set-fields does, past a lone `\\r` or a separator', () => {
+  for (const [separator, shown] of [['\r', '\\r'], ['\u2028', '\\u2028'], ['\u2029', '\\u2029']]) {
+    const joined = finding('A1', 'open', 'docs', 'minor').replace('- Status: open', `- Status: open${separator}fixed`)
+    const counts = countsOf(file(joined))
+    expect(counts.statuses).toEqual({})
+    expect(counts.uncounted).toEqual([`A1 has the status "open${shown}fixed"`])
+  }
+})
+
+test('countsOf names a heading with no space after its period by its text, though a counted finding has its ID', () => {
+  const typo = '### A1.Typo of a second heading\n- Status: open'
+  const counts = countsOf(file(finding('A1', 'open', 'docs', 'minor'), typo))
+  expect(counts.uncounted).toEqual([])
+  expect(counts.unnamed).toBe(
+    '`### A1.Typo of a second heading` names no finding, so set-fields edits nothing in the review file',
+  )
+})
+
+test('countsOf takes spaces and tabs alone for the indent of a fence, as the scripts do', () => {
+  // A line that a byte order mark begins opens no fence, so the fence after it never closes
+  const fence = '```'
+  const [a1, a9] = [finding('A1', 'open', 'docs', 'minor'), finding('A9', 'open', 'docs', 'minor')]
+  const counts = countsOf(file(a1, `\uFEFF${fence}`, a9, fence))
+  expect(counts.statuses).toEqual({ open: { A: 2 } })
+  expect(counts.uncounted).toEqual([])
+})
+
+test('countsOf names every level-3 heading outside fenced code that set-fields takes for no finding', () => {
+  for (const end of ['\n', '\r\n']) {
+    const headings = [
+      finding('A1', 'open', 'docs', 'minor'),
+      '### Notes',
+      // A heading that holds the ID of a counted finding
+      '### A1 Missing period',
+      '### A3.',
+      '### 12.x',
+      // A finding for set-fields alone, with no letter in its ID, and headings of other levels
+      '### 12. Numbered',
+      '#### Deeper',
+      '```\n### Quoted notes\n```',
+      // Headings named already
+      '### Notes',
+      '### 12. Numbered again',
+      finding('B2', 'open', 'docs', 'minor'),
+    ]
+    const counts = countsOf(file(...headings).replaceAll('\n', end))
+    expect(counts.statuses).toEqual({ open: { A: 1, B: 1 } })
+    // A heading that names no finding is named apart, by its text:
+    // one with no ID leaves no finding out, and one whose ID is written wrong leaves its own out,
+    // which its text shows.
+    // One that names a finding with no letter in its ID leaves it out of the counts
+    expect(counts.uncounted).toEqual(['12 has no letter in the ID', '12 has no `- Status:` field under the heading'])
+    expect(counts.unnamed).toBe(
+      '`### Notes`, `### A1 Missing period`, `### A3.` and 1 more name no finding, ' +
+        'so set-fields edits nothing in the review file',
+    )
+  }
+})
+
+test("countsOf ends a fence only at a mark with spaces, tabs or a `\\r` alone after it, as the scripts do", () => {
+  for (const other of ['\x1c', '\x85', '\u00A0', '\uFEFF']) {
+    // The fence in A1's Details goes on past a mark with another blank after it, to the bare mark
+    const quoting = `${finding('A1', 'open', 'docs', 'minor')}\n\n\`\`\`\n\`\`\`${other}\n### A9. Quoted\n\`\`\``
+    const counts = countsOf(file(quoting, finding('B2', 'open', 'docs', 'minor')))
+    expect(counts.statuses).toEqual({ open: { A: 1, B: 1 } })
+    expect(counts.uncounted).toEqual(['A9 has the heading in a code fence'])
+  }
+  for (const blank of [' ', '\t', '\r']) {
+    const quoting = `${finding('A1', 'open', 'docs', 'minor')}\n\n\`\`\`\n### A9. Quoted\n\`\`\`${blank}`
+    const counts = countsOf(file(quoting, finding('B2', 'open', 'docs', 'minor')))
+    expect(counts.statuses).toEqual({ open: { A: 1, B: 1 } })
+    expect(counts.uncounted).toEqual(['A9 has the heading in a code fence'])
+  }
+})
+
+// A finding whose Fix holds an indented fence, which a line of its own ends where it is not blank,
+// as one at a smaller indent,
+// so that a bare fence then opens a fence that quotes the heading of A9 after it
+const indentedBefore = (line: string) =>
+  [finding('A1', 'open', 'docs', 'minor'), '- Fix: Write it as', '  ```', '  code', line]
+    .concat('```', '### A9. Quoted', '```')
+    .join('\n')
+
+test('countsOf takes spaces, tabs and a `\\r` alone for blanks where an indented fence ends, as the scripts do', () => {
+  for (const other of ['\x1c', '\x85', '\u00A0', '\uFEFF']) {
+    const counts = countsOf(file(indentedBefore(other), finding('B2', 'open', 'docs', 'minor')))
+    expect(counts.statuses).toEqual({ open: { A: 1, B: 1 } })
+    expect(counts.uncounted).toEqual(['A9 has the heading in a code fence'])
+  }
+})
+
+test("countsOf takes spaces and tabs alone for a line's indent where an indented fence ends, as the scripts do", () => {
+  for (const other of ['\x1c', '\u00A0', '\uFEFF']) {
+    const counts = countsOf(file(indentedBefore(`${other}${other}y`), finding('B2', 'open', 'docs', 'minor')))
+    expect(counts.statuses).toEqual({ open: { A: 1, B: 1 } })
+    expect(counts.uncounted).toEqual(['A9 has the heading in a code fence'])
+  }
+})
+
+test('countsOf names the status a finding with no letter in its ID lacks, as set-fields refuses every edit for it', () => {
+  for (const [fields, lacks] of [
+    ['Some text', ['12 has no letter in the ID', '12 has no `- Status:` field under the heading']],
+    ['- Status: maybe', ['12 has no letter in the ID', '12 has the status "maybe"']],
+    ['- Status: open', ['12 has no letter in the ID']],
+  ] as const) {
+    const numbered = `### 12. Numbered\n${fields}`
+    const findings = [finding('A1', 'open', 'docs', 'minor'), numbered, finding('B2', 'open', 'docs', 'minor')]
+    const counts = countsOf(file(...findings))
+    expect(counts.statuses).toEqual({ open: { A: 1, B: 1 } })
+    expect(counts.uncounted).toEqual(lacks)
+  }
+})
+
+test('countsOf names the lack of any heading of an ID given twice, and an ID once for a lack', () => {
+  for (const id of ['12', 'A5']) {
+    const counts = countsOf(file(`### ${id}. First\n- Status: open`, `### ${id}. Second`, `### ${id}. Third`))
+    expect(counts.uncounted.filter(lack => lack.includes('Status'))).toEqual([
+      `${id} has no \`- Status:\` field under the heading`,
+    ])
+    expect(counts.uncounted.filter(lack => lack.includes(`${id}, ${id}`))).toEqual([])
+  }
+})
+
+test('countsOf names an odd status in quotes with what does not show escaped, as set-fields, and an empty one as such', () => {
+  for (const [status, lack] of [
+    ['', 'an empty `- Status:` field'],
+    [' \t', 'an empty `- Status:` field'],
+    [' may be', 'the status "may be"'],
+    [" don't", `the status "don't"`],
+    [' "don\'t"', `the status "\\"don't\\""`],
+    [' a\\b\tc\rd', 'the status "a\\\\b\\tc\\rd"'],
+    [' \u00e9\u200b\u{1F600}\x7f', 'the status "\\u00e9\\u200b\\ud83d\\ude00\\u007f"'],
+    [' \u00a0', 'the status "\\u00a0"'],
+    // A name that every object has is no status of the list
+    [' constructor', 'the status "constructor"'],
+  ] as const) {
+    const odd = finding('A1', 'open', 'docs', 'minor').replace('- Status: open', `- Status:${status}`)
+    expect(countsOf(file(odd)).uncounted).toEqual([`A1 has ${lack}`])
+  }
+})
+
+test('countsOf takes spaces, tabs and `\\r` alone for blanks at the ends of a category and a severity, as of a status', () => {
+  for (const blank of ['', '\t', '  ', '\r']) {
+    const rated = finding('A1', 'open', 'docs', 'minor').replaceAll(/^- (\w+): /gm, `- $1:${blank}`)
+    const counts = countsOf(file(rated))
+    expect(counts.uncounted).toEqual([])
+    expect([counts.severities, counts.categories]).toEqual([{ minor: { A: 1 } }, { docs: { A: 1 } }])
+  }
+  for (const [end, isBlank] of [[' \t\r', true], ['\u00A0', false], ['\uFEFF', false]] as const) {
+    for (const ends of [`$1$2${end}`, `$1${end}$2`]) {
+      const rated = finding('A1', 'open', 'docs', 'minor').replaceAll(/^(- (?:Category|Severity): )(.*)/gm, ends)
+      expect(countsOf(file(rated)).uncounted).toEqual(
+        isBlank ? [] : ['A1 has no `- Severity:` field of the list', 'A1 has no `- Category:` field of the list'],
+      )
+    }
+  }
+})
+
+test('countsOf takes a line of spaces, tabs or a `\\r` for a blank in an indented fence, as the scripts do', () => {
+  // So the indented fence goes on past it to the bare mark, which closes it,
+  // and A9's heading counts
+  const lf = file(indentedBefore(''), finding('B2', 'open', 'docs', 'minor'))
+  const counts = countsOf(lf)
+  expect(counts.uncounted).not.toContain('A9 has the heading in a code fence')
+  for (const blank of [' ', '\t']) {
+    expect(countsOf(file(indentedBefore(blank), finding('B2', 'open', 'docs', 'minor')))).toEqual(counts)
+  }
+  expect(countsOf(lf.replaceAll('\n', '\r\n'))).toEqual(counts)
 })
 
 test('countsOf takes a heading indented in a field for no heading at all', () => {
-  const quoting = finding('A1', 'fixed', 'docs', 'minor', '- Fix: Write it as\n  ### A9. Only quoted')
-  expect(countsOf(file(quoting)).uncounted).toEqual([])
+  const quoting = finding('A1', 'fixed', 'docs', 'minor', '- Fix: Write it as\n  ### A9. Only quoted\n  ### Notes')
+  const counts = countsOf(file(quoting))
+  expect([counts.uncounted, counts.unnamed]).toEqual([[], undefined])
+})
+
+test('countsOf names whole a heading whose ID has a small letter or no number, or that holds a separator', () => {
+  for (const heading of ['### a3. Small', '### A. No number', '### Notes\u2028and more']) {
+    const { unnamed } = countsOf(file(finding('A1', 'open', 'docs', 'minor'), heading))
+    expect(unnamed).toBe(`\`${heading}\` names no finding, so set-fields edits nothing in the review file`)
+  }
 })
 
 // A reviewer's result, opening with its result line, then its findings
@@ -171,6 +404,12 @@ test('assessedIn keeps the counts while the review file gives an unrated finding
   expect(assessedIn(counts, undefined, { A7: 'major', A8: 'minor' })).toEqual(counts)
 })
 
+test('assessedIn keeps the counts when the unrated findings it names are fewer than those counted', () => {
+  // A stats file, as edited by hand, names two unrated findings but counts three
+  const counts = { minor: 1, unrated: 3 }
+  expect(assessedIn(counts, ['A7', 'A8'], { A7: 'major', A8: 'minor' })).toEqual(counts)
+})
+
 test('newFindingsOf counts a finding once however often the result heads it', () => {
   const twice = result(finding('A7', 'open', 'docs', 'minor'), finding('A7', 'open', 'docs', 'minor'))
   expect(newFindingsOf(twice, 6, 'A').found).toEqual({ minor: 1 })
@@ -204,12 +443,55 @@ test('newFindingsOf counts a finding numbered as its last finding as no new one'
   expect(newFindingsOf(result(finding('A6', 'open', 'docs', 'minor')), 6, 'A').found).toEqual({})
 })
 
+test('countsOf reads a `- Severity:` field with a comma tail up to its `\\n`, past a lone `\\r` or a separator', () => {
+  for (const tail of ['\r- Round: 1', '\u2028more']) {
+    const severity = `- Severity: minor, a call${tail}`
+    const rated = finding('A1', 'open', 'docs', 'minor').replace('- Severity: minor', severity)
+    expect(countsOf(file(rated)).severities).toEqual({ minor: { A: 1 } })
+  }
+})
+
 test('lacksNotice names what the review file leaves out and asks for the fix', () => {
   expect(lacksNotice(['A1 has status pending', 'B2 has no `- Severity:` field of the list'])).toBe(
     "The review file leaves findings out of the Autoreview Findings pane's counts: " +
       'A1 has status pending; B2 has no `- Severity:` field of the list. ' +
       'Fix the review file per the review-file skill.',
   )
+})
+
+test('countsOf names the first three headings that name no finding and how many more there are', () => {
+  const headings = ['### Notes', '### Ideas', '### Links', '### Later', '### Done']
+  const counts = countsOf(file(...headings, finding('A1', 'open', 'docs', 'minor')))
+  expect(counts.unnamed).toBe(
+    '`### Notes`, `### Ideas`, `### Links` and 2 more name no finding, so set-fields edits nothing in the review file',
+  )
+})
+
+test('lacksNotice names the headings that name no finding apart from what the file leaves out', () => {
+  const unnamed = countsOf(file('### Notes', '### More notes', finding('A1', 'open', 'docs', 'minor'))).unnamed
+  const said = '`### Notes`, `### More notes` name no finding, so set-fields edits nothing in the review file. '
+  expect(lacksNotice([], unnamed)).toBe(`${said}Fix the review file per the review-file skill.`)
+  expect(lacksNotice(['A1 has status pending'], unnamed)).toBe(
+    "The review file leaves findings out of the Autoreview Findings pane's counts: A1 has status pending. " +
+      `${said}Fix the review file per the review-file skill.`,
+  )
+})
+
+test('countsOf reads a status as all that follows the colon, with spaces, tabs and `\\r` alone off its ends, as set-fields', () => {
+  for (const [line, status] of [
+    ['- Status:open', 'open'],
+    ['- Status: \topen \t', 'open'],
+    ['- Status:\ropen\r', 'open'],
+    ['- Status: open\x85', 'open\\u0085'],
+    ['- Status: open\x1c', 'open\\u001c'],
+    ['- Status: open\u00A0', 'open\\u00a0'],
+    ['- Status: open\uFEFF', 'open\\ufeff'],
+    ['- Status: \uFEFFopen', '\\ufeffopen'],
+    ['- Status: \u00A0open', '\\u00a0open'],
+  ] as const) {
+    const counts = countsOf(file(finding('A1', 'open', 'docs', 'minor').replace('- Status: open', line)))
+    expect(counts.uncounted).toEqual(status === 'open' ? [] : [`A1 has the status "${status}"`])
+  }
 })
 
 // The stretch of what the review file leaves out, and whether its message is due,

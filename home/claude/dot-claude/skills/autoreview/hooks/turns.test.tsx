@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { AgentInfo, On } from 'claude-code'
 
 import { noteResultIn, noteSentIn } from './register'
 import type { Stats } from './register'
@@ -17,16 +17,25 @@ const SETTINGS = '/repo/.claude/reviews/x.settings.json'
 // with the review the plugin recalls, as `review` gives it at each recall,
 // and a call before each stat, as to hold it there,
 // and the paths whose stats fail other than as missing, in `failing`,
-// and every path read, in `reads`
+// and every path read, in `reads`,
+// and the questions of the review file's last read that worked as a reload keeps them, to set,
+// in `kept`
 function filesOf(on: On, review: () => string | Promise<string>, beforeStat: (path: string) => unknown = () => {}) {
   const failing = new Set<string>()
-  // Files whose look works and whose read fails
+  // Files whose look works and whose read fails, and those that another hand deletes
+  // right before the next read of them
   const unreadable = new Set<string>()
+  const vanishing = new Set<string>()
   const reads: string[] = []
   const files = new Map<string, { text: string; mtimeMs: number }>()
   let tick = 0
   const put = (path: string, text: string) => files.set(path, { text, mtimeMs: (tick += 1) })
+  const kept: { questionsRead?: { path: string; ids: string[] } } = {}
   on('state.get', async ($, e, next) => {
+    const { questionsRead } = kept
+    if ((e as { key?: string }).key === 'questionsRead' && questionsRead !== undefined) {
+      return { value: { value: { shape: 'questions-read-1', value: questionsRead }, version: 1 } }
+    }
     if (!JSON.stringify(e).includes('"review"')) return next(e)
     return { value: { value: { shape: 'review-1', value: await review() }, version: 1 } }
   })
@@ -40,9 +49,18 @@ function filesOf(on: On, review: () => string | Promise<string>, beforeStat: (pa
   })
   on('fs.read', ($, e) => {
     reads.push(e.path)
+    if (vanishing.delete(e.path)) files.delete(e.path)
     if (unreadable.has(e.path)) return { deny: `read ${e.path} failed: EIO` }
     const file = files.get(e.path)
-    return file === undefined ? { deny: `read ${e.path} failed: ENOENT` } : { value: file.text }
+    if (file === undefined) return { deny: `read ${e.path} failed: ENOENT` }
+    // Its range alone when it names one, and a refusal of a file over 4 MiB read whole,
+    // as the engine gives them
+    const limit = 4 * 1024 * 1024
+    if (e.offset === undefined && e.length === undefined && file.text.length > limit) {
+      return { deny: `$.fs.read: ${e.path} refused: the file is over the ${limit}-byte limit` }
+    }
+    const offset = e.offset ?? 0
+    return { value: file.text.slice(offset, offset + (e.length ?? file.text.length)) }
   })
   on('fs.write', ($, e) => {
     put(e.path, String(e.text))
@@ -63,7 +81,7 @@ function filesOf(on: On, review: () => string | Promise<string>, beforeStat: (pa
     put(to, file.text)
     return ran(0)
   })
-  return { files, put, failing, unreadable, reads }
+  return { files, put, failing, unreadable, vanishing, reads, kept }
 }
 
 test('a turn that starts before the review is known counts from its own start, as the turn hooks note it', async ($, on) => {
@@ -87,14 +105,14 @@ test('a turn that starts before the review is known counts from its own start, a
 
 // The rest of an engine that a session.start, and so the polls, run against,
 // with no panes and no agents
-function started(on: On) {
+function started(on: On, agents: AgentInfo[] = []) {
   on('ui.log', () => ({ value: undefined }))
   on('ui.panes', () => ({ value: [] }))
   on('ui.open', () => ({ value: { isPlaced: false as const, reason: 'the test draws no pane' } }))
   on('env.get', () => ({ value: '/home/u' }))
   on('session.start', () => ({ cwd: '/repo' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
-  on('agent.list', () => ({ value: [] }))
+  on('agent.list', () => ({ value: agents }))
   on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
   on('session.id', () => ({ value: 's' }))
 }
@@ -153,6 +171,82 @@ test('a queued turn that starts inside the end of a turn not noted leaves that e
   await clock.settle()
   const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
   expect([stats.fixedMs / M, stats.turnAt / M]).toEqual([25, 545])
+})
+
+test('a wait whose end starts the fixing anew as its turn ends leaves no fixing under way after the turn', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  // The next look at the stats file, held while armed
+  let statsLeft = Infinity
+  const look = gate()
+  const { files, put } = filesOf(
+    on,
+    () => REVIEW,
+    async path => {
+      if (path === STATS && (statsLeft -= 1) === 0) await look.wait()
+    },
+  )
+  put(SETTINGS, '{}')
+  put(STATS, JSON.stringify({ reviewers: {}, firstResultAt: 500 * M }))
+  on('turn.start', () => ({ turnId: 't' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('session.state', ($, e) => ({ status: e.status }))
+  // 1m of fixing, then a wait of the main loop's own, 10m long
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  await clock.advance(M)
+  await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
+  await clock.advance(10 * M)
+  // The wait's end starts the fixing anew, held at its look at the stats file until the turn,
+  // 1m later, has ended
+  statsLeft = 1
+  const resumed = $.session.state({ status: 'busy' })
+  await look.reached
+  await clock.advance(M)
+  await $.turn.complete({ answer: 'done', durationMs: 12 * M, isAborted: false, turnId: 't1', reason: 'answer' })
+  look.release()
+  await resumed
+  await clock.settle()
+  const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
+  expect([stats.fixedMs / M, stats.turnAt]).toEqual([2, undefined])
+})
+
+test('a wait whose end starts the fixing anew once a queued turn started leaves that turn its own start', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  // The next look at the stats file, held while armed
+  let statsLeft = Infinity
+  const look = gate()
+  const { files, put } = filesOf(
+    on,
+    () => REVIEW,
+    async path => {
+      if (path === STATS && (statsLeft -= 1) === 0) await look.wait()
+    },
+  )
+  put(SETTINGS, '{}')
+  put(STATS, JSON.stringify({ reviewers: {}, firstResultAt: 500 * M }))
+  on('turn.start', () => ({ turnId: 't' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('session.state', ($, e) => ({ status: e.status }))
+  // 1m of fixing, then a wait of the main loop's own, 10m long
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  await clock.advance(M)
+  await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
+  await clock.advance(10 * M)
+  // The wait's end starts the fixing anew, held at its look at the stats file until the turn
+  // has ended, 1m later, and a queued turn has started, 1m after that, and run 1m
+  statsLeft = 1
+  const resumed = $.session.state({ status: 'busy' })
+  await look.reached
+  await clock.advance(M)
+  await $.turn.complete({ answer: 'done', durationMs: 12 * M, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(M)
+  await $.turn.start({ text: 'next', turnId: 't2' })
+  look.release()
+  await resumed
+  await clock.advance(M)
+  await $.turn.complete({ answer: 'done', durationMs: M, isAborted: false, turnId: 't2', reason: 'answer' })
+  await clock.settle()
+  const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
+  expect([stats.fixedMs / M, stats.turnAt]).toEqual([3, undefined])
 })
 
 test('a restart into a paused review counts the time the session was closed as no fixing', async ($, on) => {
@@ -1065,9 +1159,34 @@ test("a reviewer's row counts its unrated findings under the severities the revi
   expect(boards.at(-1)?.reviewers[0]?.lastSeverities).toEqual({ major: 1 })
 })
 
-test('a hand-back whose findings the review file asks the user about starts no fixing', async ($, on) => {
+for (const [how, details] of [
+  ['', ''],
+  [', in a review file too large for one read', `- Details: ${'x'.repeat(4.5 * 1024 * 1024)}\n`],
+] as const) {
+  test(`a hand-back whose findings the review file asks the user about starts no fixing${how}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 540 * M })
+    const { files, put } = filesOf(on, () => REVIEW)
+    const commit = 'a'.repeat(40)
+    put(SETTINGS, JSON.stringify({ devSession: 's', reviewers: [{ name: 'rw-a', agent: 'a1' }] }))
+    put(REVIEW, `# Review\n\n### A1. A question\n- Status: question\n${details}`)
+    const all: Stats = { reviewers: {} }
+    noteSentIn(all, 'rw-a', undefined, `Snapshot ${commit}: run /check-fixes on this report.\n/repo: ${commit}`, 500 * M, false, undefined)
+    put(STATS, JSON.stringify(all))
+    on('turn.complete', () => ({ text: 'done' }))
+    await $.turn.complete({
+      answer: `Result for snapshot ${commit}.\n\n## A1. A question (docs, minor)`,
+      durationMs: M, isAborted: false, turnId: 't1', reason: 'answer', agentId: 'a1',
+    })
+    await clock.settle()
+    const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
+    expect(stats.reviewers['rw-a'].rounds).toBe(1)
+    expect(stats.firstResultAt).toBeUndefined()
+  })
+}
+
+test('a hand-back whose findings the review file asked the user about starts no fixing while the file does not read', async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
-  const { files, put } = filesOf(on, () => REVIEW)
+  const { files, put, unreadable } = filesOf(on, () => REVIEW)
   const commit = 'a'.repeat(40)
   put(SETTINGS, JSON.stringify({ devSession: 's', reviewers: [{ name: 'rw-a', agent: 'a1' }] }))
   put(REVIEW, '# Review\n\n### A1. A question\n- Status: question\n')
@@ -1075,6 +1194,11 @@ test('a hand-back whose findings the review file asks the user about starts no f
   noteSentIn(all, 'rw-a', undefined, `Snapshot ${commit}: run /check-fixes on this report.\n/repo: ${commit}`, 500 * M, false, undefined)
   put(STATS, JSON.stringify(all))
   on('turn.complete', () => ({ text: 'done' }))
+  started(on)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  // A poll reads the review file, which then does not read at the hand-back
+  await clock.advance(M)
+  unreadable.add(REVIEW)
   await $.turn.complete({
     answer: `Result for snapshot ${commit}.\n\n## A1. A question (docs, minor)`,
     durationMs: M, isAborted: false, turnId: 't1', reason: 'answer', agentId: 'a1',
@@ -1083,6 +1207,117 @@ test('a hand-back whose findings the review file asks the user about starts no f
   const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
   expect(stats.reviewers['rw-a'].rounds).toBe(1)
   expect(stats.firstResultAt).toBeUndefined()
+})
+
+// A hand-back once the review file went missing or empty, or its settings file named no reviewer,
+// takes none of the questions it gave before: right after a poll read it,
+// or once a poll found it so, at its look or at its read, and it came back, not reading
+for (const [how, since] of [
+  ['gone', 'went missing right after a poll read it'],
+  ['look', "went missing at a poll's look"],
+  ['read', "went missing at a poll's read"],
+  ['empty', 'went empty right after a poll read it'],
+  ['empty read', "went empty at a poll's read"],
+  ['settings', 'lost its reviewers in its settings file'],
+] as const) {
+  test(`a hand-back after the review file ${since} takes none of its questions`, async ($, on) => {
+    const clock = mock.clock(on, { now: 540 * M })
+    const review = '# Review\n\n### A1. A question\n- Status: question\n'
+    // One that a read found gone comes back at the look after the one that told the read so
+    let looksGone = 0
+    const { files, put, unreadable, vanishing } = filesOf(on, () => REVIEW, path => {
+      if (how !== 'read' || path !== REVIEW || files.has(path) || ++looksGone < 2) return
+      put(REVIEW, review.replace('question', 'open'))
+      unreadable.add(REVIEW)
+    })
+    const commit = 'a'.repeat(40)
+    const settings = JSON.stringify({ devSession: 's', reviewers: [{ name: 'rw-a', agent: 'a1' }] })
+    put(SETTINGS, settings)
+    put(REVIEW, review)
+    const all: Stats = { reviewers: {} }
+    const task = `Snapshot ${commit}: run /check-fixes on this report.\n/repo: ${commit}`
+    noteSentIn(all, 'rw-a', undefined, task, 500 * M, false, undefined)
+    put(STATS, JSON.stringify(all))
+    on('turn.complete', () => ({ text: 'done' }))
+    started(on)
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    await clock.advance(M)
+    if (how === 'read') {
+      put(REVIEW, review)
+      vanishing.add(REVIEW)
+    } else if (how === 'empty' || how === 'empty read') put(REVIEW, '')
+    else if (how === 'settings') put(SETTINGS, JSON.stringify({ devSession: 's', reviewers: [] }))
+    else files.delete(REVIEW)
+    if (how !== 'gone' && how !== 'empty') await clock.advance(M)
+    if (how === 'settings') put(SETTINGS, settings)
+    if (how === 'look' || how === 'empty read' || how === 'settings') {
+      put(REVIEW, review.replace('question', 'open'))
+      unreadable.add(REVIEW)
+    }
+    await $.turn.complete({
+      answer: `Result for snapshot ${commit}.\n\n## A1. A question (docs, minor)`,
+      durationMs: M, isAborted: false, turnId: 't1', reason: 'answer', agentId: 'a1',
+    })
+    await clock.settle()
+    expect(JSON.parse(files.get(STATS)?.text ?? '{}').firstResultAt).toBeDefined()
+  })
+}
+
+test('a hand-back whose findings the review file asked the user about starts no fixing while the file does not read since a reload', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { files, put, unreadable, kept } = filesOf(on, () => REVIEW)
+  // The questions of the review file's last read that worked, which a reload of the plugin keeps
+  kept.questionsRead = { path: REVIEW, ids: ['A1'] }
+  const commit = 'a'.repeat(40)
+  put(SETTINGS, JSON.stringify({ devSession: 's', reviewers: [{ name: 'rw-a', agent: 'a1' }] }))
+  put(REVIEW, '# Review\n\n### A1. A question\n- Status: question\n')
+  unreadable.add(REVIEW)
+  const all: Stats = { reviewers: {} }
+  noteSentIn(all, 'rw-a', undefined, `Snapshot ${commit}: run /check-fixes on this report.\n/repo: ${commit}`, 500 * M, false, undefined)
+  put(STATS, JSON.stringify(all))
+  on('turn.complete', () => ({ text: 'done' }))
+  started(on)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.advance(M)
+  await $.turn.complete({
+    answer: `Result for snapshot ${commit}.\n\n## A1. A question (docs, minor)`,
+    durationMs: M, isAborted: false, turnId: 't1', reason: 'answer', agentId: 'a1',
+  })
+  await clock.settle()
+  const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
+  expect(stats.reviewers['rw-a'].rounds).toBe(1)
+  expect(stats.firstResultAt).toBeUndefined()
+})
+
+test("a hand-back for a review whose file does not read takes no questions from another review's file", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  let named = REVIEW
+  const { files, put, unreadable } = filesOf(on, () => named)
+  const other = { review: '/repo/.claude/reviews/y.review', stats: '/repo/.claude/reviews/y.stats.json' }
+  const commit = 'a'.repeat(40)
+  const settings = JSON.stringify({ devSession: 's', reviewers: [{ name: 'rw-a', agent: 'a1' }] })
+  put(SETTINGS, settings)
+  put('/repo/.claude/reviews/y.settings.json', settings)
+  // x's file asks the user about A1, which y's file gives as open
+  put(REVIEW, '# Review\n\n### A1. A question\n- Status: question\n')
+  put(other.review, '# Review\n\n### A1. A finding\n- Status: open\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  const all: Stats = { reviewers: {} }
+  noteSentIn(all, 'rw-a', undefined, `Snapshot ${commit}: run /check-fixes on this report.\n/repo: ${commit}`, 500 * M, false, undefined)
+  put(other.stats, JSON.stringify(all))
+  on('turn.complete', () => ({ text: 'done' }))
+  started(on)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  // A poll reads x's file, and y's does not read at the hand-back for y
+  await clock.advance(M)
+  named = other.review
+  unreadable.add(other.review)
+  await $.turn.complete({
+    answer: `Result for snapshot ${commit}.\n\n## A1. A finding (docs, minor)`,
+    durationMs: M, isAborted: false, turnId: 't1', reason: 'answer', agentId: 'a1',
+  })
+  await clock.settle()
+  expect(JSON.parse(files.get(other.stats)?.text ?? '{}').firstResultAt).toBeDefined()
 })
 
 test('a stats file that stays unreadable is reported in the pane and not written over', async ($, on) => {
@@ -1140,22 +1375,61 @@ function adopting(put: (path: string, text: string) => void): void {
   }))
 }
 
-test("a reviewer launched with an old agent's live context takes over its tree and its rounds", async ($, on) => {
-  const clock = mock.clock(on, { now: 540 * M })
-  const { files, put } = filesOf(on, () => REVIEW)
-  adopting(put)
-  started(on)
-  await launchWith($, on, 'The file /tmp/a.txt is your previous live context, from agent a1: read all of it.')
-  await clock.settle()
-  const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
-  expect(stats.agents.a1.parent).toBe('b1')
-  expect(stats.reviewers['rw-a']).toBeUndefined()
-  expect(stats.reviewers['rw-b']).toMatchObject({ rounds: 6, lastRoundMs: M, totalMs: 9 * M })
-  // A's last finding goes with A's name, not to B's
-  expect(stats.reviewers['rw-b'].lastFinding).toBeUndefined()
-  // Its first round counts from what the old tree spent
-  expect(stats.reviewers['rw-b'].tasks[0].start).toEqual({ input: 110, output: 22, cost: 1.5 })
-})
+for (const [how, id] of [
+  ['bare', 'a1'],
+  ['in backticks', '`a1`'],
+]) {
+  test(`a reviewer launched with an old agent's live context takes over its tree and its rounds, by its ID ${how}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 540 * M })
+    const { files, put } = filesOf(on, () => REVIEW)
+    adopting(put)
+    started(on)
+    await launchWith($, on, `The file /tmp/a.txt is your previous live context, from agent ${id}: read all of it.`)
+    await clock.settle()
+    const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
+    expect(stats.agents.a1.parent).toBe('b1')
+    expect(stats.reviewers['rw-a']).toBeUndefined()
+    expect(stats.reviewers['rw-b']).toMatchObject({ rounds: 6, lastRoundMs: M, totalMs: 9 * M })
+    // A's last finding goes with A's name, not to B's
+    expect(stats.reviewers['rw-b'].lastFinding).toBeUndefined()
+    // Its first round counts from what the old tree spent
+    expect(stats.reviewers['rw-b'].tasks[0].start).toEqual({ input: 110, output: 22, cost: 1.5 })
+  })
+}
+
+// The old reviewer's subagent, as the agent list gives it while it runs
+const subagent: AgentInfo = {
+  id: 's1', description: 'a search', type: 'Explore', status: 'running', kind: 'local_agent', taskStatus: 'running',
+  label: 's1', startTime: 0, cwd: '/repo', tokenCount: 0, tokenSamples: [], hasRow: true,
+}
+
+for (const [how, agents] of [
+  ['done', []],
+  ['running', [subagent]],
+] as const) {
+  test(`an old agent's tree that a launch took over counts in the old reviewer's row until the settings file names the new one, with its subagent ${how}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 540 * M })
+    const { put } = filesOf(on, () => REVIEW)
+    type Row = { name: string; tokens?: object; subagents?: number }
+    type Shown = { reviewers: Row[]; developer?: { tokens?: object; subagents?: number } }
+    const boards = boardsOf(on) as unknown as Shown[]
+    adopting(put)
+    started(on, [...agents])
+    await launchWith($, on, 'The file /tmp/a.txt is your previous live context, from agent a1: read all of it.')
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    await clock.advance(M)
+    const rowOf = (name: string) => boards.at(-1)?.reviewers.find(one => one.name === name)
+    const tokensOf = (name: string) => rowOf(name)?.tokens
+    expect(tokensOf('rw-a')).toMatchObject({ input: 110, output: 22 })
+    expect(boards.at(-1)?.developer?.tokens).toMatchObject({ input: 0, output: 0 })
+    expect([rowOf('rw-a')?.subagents, boards.at(-1)?.developer?.subagents]).toEqual([agents.length, 0])
+    // This session names the new reviewer in place of the old one
+    put(SETTINGS, JSON.stringify({ devSession: 's', reviewers: [{ name: 'rw-b', agent: 'b1' }] }))
+    await clock.advance(M)
+    expect(tokensOf('rw-b')).toMatchObject({ input: 110, output: 22 })
+    expect(boards.at(-1)?.developer?.tokens).toMatchObject({ input: 0, output: 0 })
+  })
+}
 
 test("a reviewer launched with a session's live context takes over nothing", async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })

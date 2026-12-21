@@ -68,6 +68,19 @@ async function drawn(
   unit: 'tokens' | 'dollars' = 'tokens',
   usageNow: object = USAGE,
 ): Promise<string[]> {
+  return (await drawnTexts([$, on], board, pane, columns, other, unit, usageNow)).map(one => one.text)
+}
+
+// The same lines, each with its color
+async function drawnTexts(
+  [$, on]: Parameters<TestBody>,
+  board: object,
+  pane: { id: string; title: string },
+  columns: number,
+  other?: 'drawn' | 'undrawn',
+  unit: 'tokens' | 'dollars' = 'tokens',
+  usageNow: object = USAGE,
+): Promise<{ text: string; color: unknown }[]> {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   const panes = [
     { ...pane, isShown: true, isFocused: false, isPlaced: true },
@@ -80,7 +93,7 @@ async function drawn(
   on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
   on('state.get', (_, e) => {
     const key = JSON.stringify(e)
-    if (key.includes('"board"')) return { value: { value: { shape: 'board-60', value: board }, version: 1 } }
+    if (key.includes('"board"')) return { value: { value: { shape: 'board-61', value: board }, version: 1 } }
     if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: usageNow }, version: 1 } }
     if (key.includes('"unit"')) return { value: { value: { shape: 'unit-1', value: unit }, version: 1 } }
     return { value: { value: undefined, version: 0 } }
@@ -95,8 +108,10 @@ async function drawn(
   // A Text drawn within another's line, as a dim part of it, is no line of its own,
   // though findAll lists it after the Text that holds it
   const found = await ui.findAll({ type: 'Text' })
-  const lines: string[] = []
-  for (let i = 0; i < found.length; i += 1 + textsIn(found[i]?.children ?? [])) lines.push(found[i]?.text ?? '')
+  const lines: { text: string; color: unknown }[] = []
+  for (let i = 0; i < found.length; i += 1 + textsIn(found[i]?.children ?? [])) {
+    lines.push({ text: found[i]?.text ?? '', color: found[i]?.props.color })
+  }
   await ui.unmount()
   return lines
 }
@@ -206,10 +221,38 @@ test('the findings pane says when the review file has no findings yet', async (.
 })
 
 test('the findings pane names the findings it could not count, without saying it has none', async (...args) => {
-  const board = { reviewers: [], snapshots: [], statuses: {}, uncounted: ['A1 has no `- Status:` field under its heading'] }
+  const board = { reviewers: [], snapshots: [], statuses: {}, uncounted: ['A1 has no `- Status:` field under the heading'] }
   const lines = await drawn(args, board, FINDINGS, 82)
-  expect(lines).toEqual([' ', 'Left out of a count: A1 has no `- Status:` field under its heading'])
+  expect(lines).toEqual([' ', 'Left out of a count: A1 has no `- Status:` field under the heading'])
 })
+
+// The headings that name no finding, named after the uncounted findings,
+// and below the tables after an empty line
+const UNNAMED = '`### Notes` names no finding, so set-fields edits nothing in the review file'
+const UNCOUNTED = 'Left out of a count: A2 has no `- Severity:` field of the list'
+for (const [name, board, tail] of [
+  [
+    'the findings pane names the headings that name no finding, without saying it has none',
+    { reviewers: [], snapshots: [], statuses: {}, unnamed: UNNAMED },
+    [' ', UNNAMED],
+  ],
+  [
+    'the findings pane names the headings that name no finding below its tables',
+    { ...BOARD, unnamed: UNNAMED },
+    [' ', UNNAMED],
+  ],
+  [
+    'the findings pane names the headings that name no finding after the uncounted findings',
+    { ...BOARD, uncounted: ['A2 has no `- Severity:` field of the list'], unnamed: UNNAMED },
+    [UNCOUNTED, UNNAMED],
+  ],
+] as const) {
+  test(name, async (...args) => {
+    const lines = await drawnTexts(args, board, FINDINGS, 82)
+    const colored = tail.map(text => ({ text, color: text === ' ' ? undefined : 'warning' }))
+    expect(lines.slice(-tail.length)).toEqual(colored)
+  })
+}
 
 test('the findings pane names uncounted findings and draws the error', async (...args) => {
   const failed = { ...BOARD, uncounted: ['A2 has no `- Severity:` field of the list'], error: { text: 'review does not read', since: now - 6e4 } }

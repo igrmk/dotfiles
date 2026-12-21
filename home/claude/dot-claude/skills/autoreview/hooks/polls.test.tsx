@@ -16,6 +16,19 @@ const Y_REVIEW = '/repo/.claude/reviews/y.review'
 const Y_SETTINGS = '/repo/.claude/reviews/y.settings.json'
 const START = { cwd: '/repo', surface: 'terminal', isInteractive: true } as const
 
+// A read's answer, its range alone when it names one, as the engine gives it,
+// which refuses to read a file over 4 MiB whole,
+// and gives U+FFFD where a range cuts a character, as the half of one of two UTF-16 units
+const LIMIT = 4 * 1024 * 1024
+function rangeOf(path: string, text: string, range: { offset?: number; length?: number }) {
+  if (range.offset === undefined && range.length === undefined && text.length > LIMIT) {
+    return { deny: `$.fs.read: ${path} refused: the file is over the ${LIMIT}-byte limit` }
+  }
+  const offset = range.offset ?? 0
+  const piece = text.slice(offset, offset + (range.length ?? text.length))
+  return { value: piece.replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '\uFFFD') }
+}
+
 // Files of the test's own, which the plugin stats, reads, lists, writes, moves and deletes,
 // and the review the plugin names, from the one given, as it last set it,
 // and git's answers to the other commands, by their arguments, as `git` gives them,
@@ -23,13 +36,15 @@ const START = { cwd: '/repo', surface: 'terminal', isInteractive: true } as cons
 // with the paths whose stats fail other than as missing, in `failing`,
 // and those whose look works and whose read fails, in `unreadable`,
 // and every review the plugin named, the last one last, in `named`,
-// and every board it wrote, the last one last, in `boards`
+// and every board it wrote, the last one last, in `boards`,
+// and what a whole read does once it refused a file too large for one read, in `after`
 function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => string | undefined = () => undefined) {
   const failing = new Set<string>()
   const unreadable = new Set<string>()
   const files = new Map<string, { text: string; mtimeMs: number }>()
   const named = [review]
   const boards: Board[] = []
+  const after = { refusal: (_: string) => {} }
   let version = 1
   let tick = 0
   const put = (path: string, text: string) => files.set(path, { text, mtimeMs: (tick += 1) })
@@ -56,7 +71,10 @@ function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => stri
   on('fs.read', ($, e) => {
     if (unreadable.has(e.path)) return { deny: `read ${e.path} failed: EIO` }
     const file = files.get(e.path)
-    return file === undefined ? { deny: `read ${e.path} failed: ENOENT` } : { value: file.text }
+    if (file === undefined) return { deny: `read ${e.path} failed: ENOENT` }
+    const read = rangeOf(e.path, file.text, e)
+    if ('deny' in read) after.refusal(e.path)
+    return read
   })
   on('fs.list', ($, e) => ({
     value: [...files].flatMap(([path, file]) => {
@@ -102,7 +120,7 @@ function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => stri
   // Each call's permission check allows it
   on('tool.check', () => ({ decision: 'allow' as const }))
   on('tool.run', () => ({ result: 'done' }))
-  return { files, put, failing, unreadable, named, boards }
+  return { files, put, failing, unreadable, named, boards, after }
 }
 
 // git's answers in the work's checkout, /work, whose HEAD is a commit past the snapshot:
@@ -270,6 +288,22 @@ test("a review of a colleague's MR is marked by the review-human skill's sentenc
   expect(boards.at(-1)?.isHumanReview).toBe(true)
 })
 
+test("the review-human skill's sentence marks the review after a heading that a lone `\\r` begins in the header", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  // A line of the header holds a heading after a lone `\r`, which starts no finding
+  put(REVIEW, [
+    '# Review of MR !12\r### A1. `src/a.ts:3`', '',
+    'Each open finding is one comment to paste on its anchor line.', '',
+    '### A1. `src/a.ts:3`', '- Status: open', '',
+  ].join('\n'))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.isHumanReview).toBe(true)
+})
+
 test("DEV's row gives the engine's local estimate of its context before its first response", async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { put, boards } = filesOf(on)
@@ -419,10 +453,69 @@ test('a review file that leaves findings out brings one notice, not while this s
   await clock.advance(3 * M)
   expect(notices).toHaveLength(1)
   expect(notices[0]).toMatch(
-    "leaves findings out of the Autoreview Findings pane's counts: A1 has no `- Status:` field under its heading",
+    "leaves findings out of the Autoreview Findings pane's counts: A1 has no `- Status:` field under the heading",
   )
   await clock.advance(10 * M)
   expect(notices).toHaveLength(1)
+})
+
+test('a review file with a heading that names no finding brings a notice naming it', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards, unreadable } = filesOf(on, REVIEW)
+  const notices = noticesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  const review = '# Review\n\n### A1. A finding\n- Status: open\n- Category: docs\n- Severity: minor\n\n### Notes\n'
+  put(REVIEW, review)
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(3 * M)
+  const unnamed = '`### Notes` names no finding, so set-fields edits nothing in the review file'
+  expect([boards.at(-1)?.uncounted, boards.at(-1)?.unnamed]).toEqual([[], unnamed])
+  expect(notices).toEqual([`${unnamed}. Fix the review file per the review-file skill.`])
+  // A review file that changes and then does not read keeps the headings named
+  unreadable.add(REVIEW)
+  put(REVIEW, review)
+  await clock.advance(M)
+  expect(boards.at(-1)?.unnamed).toBe(unnamed)
+})
+
+test('a new heading that names no finding brings a new notice, though what a finding lacks stays', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, REVIEW)
+  const notices = noticesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  started(on)
+  await $.session.start(START)
+  for (const [i, heading] of ['### Notes', '### Ideas'].entries()) {
+    put(REVIEW, `# Review\n\n### A1. No status\n- Category: docs\n- Severity: minor\n\n${heading}\n`)
+    await clock.advance(3 * M)
+    expect(notices).toHaveLength(i + 1)
+    expect(notices[i]).toMatch(`\`${heading}\` names no finding`)
+  }
+})
+
+test('a finding with no letter in its ID is named in the pane, and in a notice only for its status', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on, REVIEW)
+  const notices = noticesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n\n### 1. A finding\n- Status: open\n\n### 2. Another\n- Status: open\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(3 * M)
+  expect(boards.at(-1)?.uncounted).toEqual(['1, 2 have no letter in the ID'])
+  expect(notices).toEqual([])
+  put(REVIEW, '# Review\n\n### 1. A finding\n- Status: open\n\n### 2. Another\n')
+  await clock.advance(3 * M)
+  const lack = '2 has no `- Status:` field under the heading'
+  expect(boards.at(-1)?.uncounted).toEqual(['1, 2 have no letter in the ID', lack])
+  expect(notices).toEqual([
+    `The review file leaves findings out of the Autoreview Findings pane's counts: ${lack}. ` +
+      'Fix the review file per the review-file skill.',
+  ])
 })
 
 test('a review file that leaves findings out brings no notice while the review is paused', async ($, on) => {
@@ -430,7 +523,7 @@ test('a review file that leaves findings out brings no notice while the review i
   const { put } = filesOf(on, REVIEW)
   const notices = noticesOf(on)
   put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
-  put(REVIEW, '# Review\n\n### A1. No status\n- Category: docs\n- Severity: minor\n')
+  put(REVIEW, '# Review\n\n### A1. No status\n- Category: docs\n- Severity: minor\n\n### Notes\n')
   put(STATS, JSON.stringify({ reviewers: {} }))
   started(on)
   await $.session.start(START)
@@ -525,6 +618,44 @@ test("a later review of an ended review's file reports its own stats file that d
   expect(boards.at(-1)?.error?.since).toBeGreaterThanOrEqual(startedAt)
 })
 
+test('a stats file whose look works and whose read fails is reported in the pane as one that does not read', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, unreadable, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  unreadable.add(STATS)
+  started(on)
+  await $.session.start(START)
+  await clock.advance(2 * M)
+  expect(boards.at(-1)?.error?.text).toBe(`${STATS} does not read`)
+})
+
+for (const isReadFirst of [false, true]) {
+  const [first, then] = isReadFirst ? ['read', 'parse'] : ['parse', 'read']
+  test(`a stats file that does not ${first} and then does not ${then} is reported so, from when it first failed`, async ($, on) => {
+    const clock = mock.clock(on, { now: 540 * M })
+    const { put, unreadable, boards } = filesOf(on)
+    put(SETTINGS, settingsOf('s', ['rw-a']))
+    put(REVIEW, '# Review\n')
+    const fail = (how: string) => {
+      put(STATS, how === 'read' ? '{ "reviewers": {} }' : '{ "reviewers": ')
+      if (how === 'read') unreadable.add(STATS)
+      else unreadable.delete(STATS)
+    }
+    fail(first)
+    started(on)
+    await $.session.start(START)
+    await clock.advance(2 * M)
+    // From the session's start, when it was first found unread, though the pane says so later
+    expect(boards.at(-1)?.error).toEqual({ text: `${STATS} does not ${first}`, since: 540 * M })
+    fail(then)
+    // The first poll after the change comes within the slowest poll's wait, and gives the new cause
+    await clock.advance(M / 2)
+    expect(boards.at(-1)?.error).toEqual({ text: `${STATS} does not ${then}`, since: 540 * M })
+  })
+}
+
 test("a reviewer's row holding only a paused task shows what that task's round spent", async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { put, boards } = filesOf(on)
@@ -547,6 +678,27 @@ test("a reviewer's row holding only a paused task shows what that task's round s
   await clock.advance(M)
   expect(boards.at(-1)?.reviewers[0]?.roundTokens).toEqual({ input: 450, output: 45 })
 })
+
+for (const start of [{ input: 100, output: 10, cost: 1 }, undefined]) {
+  const what = start === undefined ? 'no spending, with no start' : 'what that round spent since its start'
+  test(`a reviewer's row holding only a round paused under the old rounds file shows ${what}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 450 * M })
+    const { put, boards } = filesOf(on)
+    put(SETTINGS, settingsOf('s', ['rw-a']))
+    put(REVIEW, '# Review\n')
+    // The last round spent 455 tokens of input, and the round paused since began at 100
+    const carried = { kind: 'reviewing', ms: 3 * M, at: 430 * M, snapshots: [A], start }
+    const one = { pending: [], rounds: 2, lastRoundAt: 400 * M, lastRoundTotal: { input: 455, output: 0, cost: 0 } }
+    const agents = { a1: { input: 300, output: 30, cost: 2, parent: '' } }
+    put(STATS, JSON.stringify({ reviewers: { 'rw-a': { ...one, withdrawnAt: 440 * M, carried } }, agents }))
+    started(on)
+    await $.session.start(START)
+    await clock.advance(M)
+    // A round with no start of its spending shows none, rather than the last round's
+    const row = boards.at(-1)?.reviewers[0]
+    expect([row?.roundMs, row?.roundTokens]).toEqual([3 * M, start && { input: 200, output: 20 }])
+  })
+}
 
 test("a reviewer's row holding only paused tasks shows it paused since the latest of their pauses", async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
@@ -916,6 +1068,287 @@ test("a session takes its own review from the review folder, not another session
   await clock.advance(2 * M)
   expect(named).not.toContain(Y_REVIEW)
   expect(namesOf(boards)).toEqual(['rw-a'])
+})
+
+test('a stats file whose reviewer entries hold no tasks list shows their rows and notes their tasks', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { files, put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a', 'rw-b']))
+  put(REVIEW, '# Review\n')
+  // As an edit by hand may leave them,
+  // or the rename of the old rounds file to the stats file in a migration
+  put(STATS, JSON.stringify({ reviewers: { 'rw-a': { rounds: 1 }, 'rw-b': { rounds: 2, tasks: null, pending: [] } } }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.error).toBeUndefined()
+  expect(namesOf(boards)).toEqual(['rw-a', 'rw-b'])
+  await send($, 'rw-a', report(A))
+  await clock.settle()
+  const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
+  expect(stats.reviewers['rw-a']).toMatchObject({ rounds: 2, tasks: [{ snapshots: [A] }] })
+})
+
+test("a review of this session's on the old state and rounds files brings one notice to migrate it", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, '')
+  const notices = noticesOf(on)
+  const stateOf = (session: string) =>
+    JSON.stringify({ sessions: [session], reviewers: [{ name: 'rw-a', agent: 'a1' }] })
+  put('/repo/.claude/reviews/x.state.json', stateOf('s'))
+  put('/repo/.claude/reviews/x.rounds.json', JSON.stringify({ reviewers: {} }))
+  put(REVIEW, '# Review\n')
+  // Another session's, and one with a settings file beside its state file, bring none
+  put('/repo/.claude/reviews/y.state.json', stateOf('other'))
+  put(Y_REVIEW, '# Review\n')
+  put('/repo/.claude/reviews/z.state.json', stateOf('s'))
+  put('/repo/.claude/reviews/z.settings.json', settingsOf('other', ['rw-a']))
+  put('/repo/.claude/reviews/z.review', '# Review\n')
+  started(on, { root: '/repo' })
+  await $.session.start(START)
+  await clock.advance(2 * M)
+  const told = [
+    `The review ${REVIEW} is on the old state and rounds files, which the autoreview plugin reads no more: ` +
+      'read the autoreview skill again, and migrate the review per its "Start a reviewer" section: ' +
+      'rename the rounds file to the stats file first, then write the settings file from the state file, ' +
+      'then delete the state file.',
+  ]
+  expect(notices).toEqual(told)
+  // A write that names the review again brings no second notice
+  await write($, REVIEW)
+  await clock.advance(M)
+  expect(notices).toEqual(told)
+})
+
+test("a write that names a review of this session's on the old state and rounds files brings the notice", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, '')
+  const notices = noticesOf(on)
+  // A review of its own, as the plugin tells of each review once while it runs
+  const state = { sessions: ['s'], reviewers: [{ name: 'rw-a', agent: 'a1' }] }
+  put('/repo/.claude/reviews/y.state.json', JSON.stringify(state))
+  put(Y_REVIEW, '# Review\n')
+  // A session with no repository, whose polls find no review folder to look in
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(notices).toEqual([])
+  // The next poll sends it, as a hook of the write's call cannot
+  await write($, Y_REVIEW)
+  await clock.advance(M)
+  expect(notices).toHaveLength(1)
+  expect(notices[0]).toStartWith(`The review ${Y_REVIEW} is on the old state and rounds files`)
+})
+
+// The paths of a review of a name, its review file, its old state file and its settings file,
+// as each test of the old files takes a review of its own, which the plugin tells of once
+const oldOf = (name: string) => ({
+  review: `/repo/.claude/reviews/${name}.review`,
+  state: `/repo/.claude/reviews/${name}.state.json`,
+  settings: `/repo/.claude/reviews/${name}.settings.json`,
+})
+
+test("a write that names a review on the old files brings the notice, though the state file lists the session's old ID", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, '')
+  const notices = noticesOf(on)
+  const { review, state } = oldOf('v')
+  // The conversation went on under a new ID, which the old skill would have added to `sessions`,
+  // so the state file lists the old ID alone
+  put(state, JSON.stringify({ sessions: ['old'], reviewers: [{ name: 'rw-a', agent: 'a1' }] }))
+  put(review, '# Review\n')
+  started(on)
+  await $.session.start(START)
+  await write($, review)
+  await clock.advance(M)
+  // It may be another session's, so the notice says so
+  expect(notices).toEqual([
+    `The review ${review} is on the old state and rounds files, which the autoreview plugin reads no more, ` +
+      "and its state file does not list this session: if the review is this session's, " +
+      'read the autoreview skill again, and migrate the review per its "Start a reviewer" section: ' +
+      'rename the rounds file to the stats file first, then write the settings file from the state file, ' +
+      'then delete the state file; else tell the user about it.',
+  ])
+})
+
+test('a review on the old files that is migrated before the next poll brings no notice', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, files } = filesOf(on, '')
+  const notices = noticesOf(on)
+  const { review, state, settings } = oldOf('w')
+  put(state, JSON.stringify({ sessions: ['s'], reviewers: [{ name: 'rw-a', agent: 'a1' }] }))
+  put(review, '# Review\n')
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  // The session edits the review file, then migrates the review before the next poll
+  await write($, review)
+  files.delete(state)
+  put(settings, settingsOf('s', ['rw-a']))
+  await write($, settings)
+  await clock.advance(M)
+  expect(notices).toEqual([])
+})
+
+test('a review on the old files that a turn names and migrates brings no notice during that turn, its waits included, or after', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, files } = filesOf(on, '')
+  const notices = noticesOf(on)
+  const { review, state, settings } = oldOf('t')
+  put(state, JSON.stringify({ sessions: ['s'], reviewers: [{ name: 'rw-a', agent: 'a1' }] }))
+  put(review, '# Review\n')
+  on('turn.start', () => ({ turnId: 't' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('session.state', ($, e) => ({ status: e.status }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  // A turn edits the review file, waits on the user a minute of polls later,
+  // and once the user answers, migrates the review
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  await write($, review)
+  await clock.advance(M)
+  await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
+  await clock.advance(M)
+  await $.session.state({ status: 'busy' })
+  files.delete(state)
+  put(settings, settingsOf('s', ['rw-a']))
+  await write($, settings)
+  await turnEnd($, undefined, 'done')
+  await clock.advance(M)
+  expect(notices).toEqual([])
+})
+
+for (const what of ['the look at its settings file', 'the read of its state file'] as const) {
+  test(`a notice of a review on the old files goes a minute after ${what} failed`, async ($, on) => {
+    const clock = mock.clock(on, { now: 540 * M })
+    const { put, failing, unreadable } = filesOf(on, '')
+    const notices = noticesOf(on)
+    const { review, state, settings } = oldOf(what === 'the read of its state file' ? 'r' : 's')
+    put(state, JSON.stringify({ sessions: ['s'], reviewers: [{ name: 'rw-a', agent: 'a1' }] }))
+    put(review, '# Review\n')
+    started(on)
+    await $.session.start(START)
+    // The look or the read at the write and at the next poll fails,
+    // which says nothing of whether the review is on the old files
+    if (what === 'the read of its state file') unreadable.add(state)
+    else failing.add(settings)
+    await write($, review)
+    await clock.advance(M)
+    expect(notices).toEqual([])
+    unreadable.clear()
+    failing.clear()
+    await clock.advance(M)
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toStartWith(`The review ${review} is on the old state and rounds files`)
+  })
+}
+
+test('a review migrated before its notice brings the notice again once a write names it on the old files again', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, files } = filesOf(on, '')
+  const notices = noticesOf(on)
+  const { review, state, settings } = oldOf('q')
+  put(state, JSON.stringify({ sessions: ['s'], reviewers: [{ name: 'rw-a', agent: 'a1' }] }))
+  put(review, '# Review\n')
+  started(on)
+  await $.session.start(START)
+  await write($, review)
+  // A settings file comes before the notice, then goes, as the user undoes the migration
+  put(settings, settingsOf('s', []))
+  await clock.advance(M)
+  expect(notices).toEqual([])
+  files.delete(settings)
+  await write($, review)
+  await clock.advance(M)
+  expect(notices).toHaveLength(1)
+})
+
+test('a notice of a review on the old files that does not enter goes again a minute later', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, '')
+  // The first send is dropped, as while a Stop stands, the second fails, and the third enters
+  const sent: number[] = []
+  on('prompt.submit', ($, e) => {
+    sent.push(clock.now())
+    if (sent.length === 1) return { drop: 'a Stop stands' }
+    if (sent.length === 2) throw new Error('the prompt is busy')
+    return { text: e.text }
+  })
+  const { review, state } = oldOf('u')
+  put(state, JSON.stringify({ sessions: ['s'], reviewers: [{ name: 'rw-a', agent: 'a1' }] }))
+  put(review, '# Review\n')
+  started(on, { root: '/repo' })
+  await $.session.start(START)
+  await clock.advance(5 * M)
+  expect(sent).toHaveLength(3)
+  expect([sent[1]! - sent[0]!, sent[2]! - sent[1]!]).toEqual([M, M])
+})
+
+test('a review file too large for one read is counted, as read by ranges', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  const details = 'x'.repeat(4.5 * 1024 * 1024)
+  const findings = [
+    `### A1. A summary\n- Status: open\n- Category: docs\n- Severity: minor\n- Details: ${details}`,
+    '### A2. Another\n- Status: fixed\n- Category: docs\n- Severity: major',
+  ]
+  put(REVIEW, `# Review\n\n${findings.join('\n\n')}\n`)
+  started(on)
+  await $.session.start(START)
+  await clock.advance(2 * M)
+  expect(boards.at(-1)?.error).toBeUndefined()
+  expect(boards.at(-1)?.statuses).toEqual({ open: { A: 1 }, fixed: { A: 1 } })
+})
+
+test('a review file that a write shrinks once its whole read was refused is read whole, though over a range', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards, after } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  // The write leaves it over a range of 1 MiB,
+  // with a character of two UTF-16 units across its edge, in a heading that names no finding
+  const head = '# Review\n\n### A1. A finding\n- Status: open\n- Category: docs\n- Severity: minor\n- Details: '
+  const notes = '\n\n### Notes '
+  const shrunk = `${head}${'x'.repeat(1024 * 1024 - 1 - head.length - notes.length)}${notes}\u{1F600}\n`
+  put(REVIEW, `${head}${'x'.repeat(4.5 * 1024 * 1024)}\n`)
+  after.refusal = path => {
+    after.refusal = () => {}
+    put(path, shrunk)
+  }
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  // The first board that names the heading, before a poll reads the file again at its new size
+  const first = boards.find(board => board.unnamed !== undefined)
+  const unnamed = '`### Notes \u{1F600}` names no finding, so set-fields edits nothing in the review file'
+  expect([first?.statuses, first?.unnamed]).toEqual([{ open: { A: 1 } }, unnamed])
+})
+
+test('a stats file renamed from the old rounds file numbers the next round one past its reports, and its findings on', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { files, put, boards } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  // Findings of rounds 0 to 3, and the rounds file, as the old plugin wrote it, renamed
+  const rounds = [0, 1, 2, 3].map(round => `### A${round + 1}. Of round ${round}\n- Status: fixed\n- Round: ${round}`)
+  put(REVIEW, `# Review\n\n${rounds.join('\n\n')}\n`)
+  put(STATS, JSON.stringify({ reviewers: { 'rw-a': { rounds: 3, pending: [] } }, highest: { A: 4 }, reports: 3 }))
+  on('turn.complete', () => ({ text: 'done' }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  expect(boards.at(-1)?.developer?.rounds).toBe(3)
+  await send($, 'rw-a', report(A))
+  await clock.advance(M)
+  expect(boards.at(-1)?.developer?.rounds).toBe(4)
+  // The result gives a finding left of before and a new one, which alone counts as new
+  const found = (id: string) => `### ${id}. A summary\n- Status: open\n- Category: docs\n- Severity: minor`
+  await turnEnd($, 'rw-a', `Result for snapshot ${A}.\n\n${found('A4')}\n\n${found('A5')}`)
+  await clock.advance(M)
+  const stats = JSON.parse(files.get(STATS)?.text ?? '{}')
+  expect(stats.reports).toBe(4)
+  expect(stats.reviewers['rw-a']).toMatchObject({ lastFinding: 5, lastSeverities: { minor: 1 } })
 })
 
 test("a pause that moves a quiet reviewer's clock starts its quiet notices over, though its tasks went in one millisecond", { timeoutMs: 30000 }, async ($, on) => {
