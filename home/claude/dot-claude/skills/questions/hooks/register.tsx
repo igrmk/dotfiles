@@ -226,8 +226,9 @@ function givenOf(input: unknown): unknown[] | undefined {
 
 // Return the questions of a list that have an ID and a question,
 // with no option twice and no two of one ID, the first of each kept,
-// reading an option given as a string as its label, and a field that is null as left out
-function questionsOf(list: unknown[], isStored = false): Question[] {
+// reading an option given as a string as its label, and a field that is null as left out,
+// and for a stored list, the fields the plugin sets as well
+export function questionsOf(list: unknown[], isStored = false): Question[] {
   const seen = new Set<string>()
   const kept: Question[] = []
   for (const one of list as (Record<string, unknown> | null)[]) {
@@ -258,6 +259,7 @@ function questionsOf(list: unknown[], isStored = false): Question[] {
         answer: one.answer == null ? undefined : String(one.answer),
         isUnread: isStored && one.isUnread === true ? true : undefined,
         call: isStored && typeof one.call === 'string' ? one.call : undefined,
+        place: isStored && Number.isFinite(one.place) ? (one.place as number) : undefined,
         isRewound: isStored && one.isRewound === true ? true : undefined,
       }),
     )
@@ -312,9 +314,10 @@ function withSent(list: Question[]): Question[] {
 // Return the list a rewind leaves:
 // the one it put back, with each question that stood before it and differs from the one put back,
 // asked or answered past the point it went back to, kept as it stood, marked rewound.
-// An answer read since stays read, as the user still knows of it, and does not count as a change.
+// An answer read since stays read, as the user still knows of it, and does not count as a change,
+// and the fields of each compare in one order, as the list put back reads them
 export function rewoundOf(before: Question[], restored: Question[]): Question[] {
-  const wordsOf = (one: Question) => JSON.stringify({ ...one, isUnread: undefined })
+  const wordsOf = (one: Question) => JSON.stringify(questionsOf([{ ...one, isUnread: undefined }], true))
   const stood = before.map(old => {
     const back = restored.find(one => one.id === old.id)
     return back !== undefined && wordsOf(back) === wordsOf(old) ? old : { ...old, isRewound: true }

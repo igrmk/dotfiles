@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { rewoundOf } from './register'
+import { questionsOf, rewoundOf } from './register'
 
 type Engine = Parameters<TestBody>[0]
 
@@ -619,6 +619,16 @@ test('the list past its bound drops the oldest answers by where they stand, not 
   await users.unmount()
 })
 
+test("a rewind past none marks none, whatever order the pane set a question's fields in", () => {
+  // Send in the pane sets an answer after the other fields,
+  // and a blocked call's question has an order of its own
+  const sent = { ...{ id: 'Q1', question: 'Q1?', header: 'H', options: [] }, answer: 'A.' }
+  const options = [{ label: 'Allow' }]
+  const blocked = { header: 'Blocked', id: 'Q0a', question: 'Allow it?', about: 'Why.', call: 'Bash 0f', options }
+  const before = [blocked, sent]
+  expect(rewoundOf(before, questionsOf(JSON.parse(JSON.stringify(before)), true))).toEqual(before)
+})
+
 test('a rewind keeps what the user read and knows of', () => {
   const one = (id: string, extra: object = {}) => ({ id, question: `${id}?`, options: [], isUsers: true, ...extra })
   const unread = { answer: 'A.', isUnread: true }
@@ -635,6 +645,18 @@ test('a rewind keeps what the user read and knows of', () => {
     // Asked since
     one('Q5', { isRewound: true }),
   ])
+})
+
+test('a list put back keeps where each question draws, so a rewind past none marks none', () => {
+  const before = [
+    { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: 'A.', place: 2.5 },
+    { id: 'Q2', question: 'Q2?', options: [] },
+  ]
+  const restored = questionsOf(JSON.parse(JSON.stringify(before)), true)
+  expect(restored).toEqual(before)
+  expect(rewoundOf(before, restored)).toEqual(before)
+  // The model passes no place
+  expect(questionsOf(before)).toEqual(before.map(({ place, ...one }) => one))
 })
 
 test('a question passed with its answer shows as answered, one left out stays, and /clear empties the pane', async ($, on) => {
