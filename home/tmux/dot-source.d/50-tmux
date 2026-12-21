@@ -1,3 +1,6 @@
+# Stop Claude Code clamping its colors to 256 in tmux, which passes 24-bit ones on
+export CLAUDE_CODE_TMUX_TRUECOLOR=1
+
 if [[ -n $ZSH_VERSION ]]; then
 	# Ignore tmux's prefix outside tmux, where vi mode would run it as commands
 	bindkey -M viins '\e[7344~' redisplay
