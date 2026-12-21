@@ -1,2 +1,5 @@
 # Keep Claude Code's temp files and scratchpads on disk, as /tmp may live in RAM
 export CLAUDE_CODE_TMPDIR="$HOME/.claude/tmp"
+
+# Render Claude Code fullscreen, which flickers less and shows the plugins' panes
+export CLAUDE_CODE_NO_FLICKER=1
