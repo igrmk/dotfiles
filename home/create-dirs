@@ -5,6 +5,7 @@ dirs=(
 	"$HOME/.claude"
 	"$HOME/.claude/skills"
 	"$HOME/.claude/themes"
+	"$HOME/.claude/tmp"
 	"$HOME/.colima/_templates"
 	"$HOME/.config/environment.d"
 	"$HOME/.config/git"
