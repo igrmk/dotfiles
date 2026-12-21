@@ -45,12 +45,13 @@ After the findings.
 
 
 def run(*ids, text=REVIEW):
-    with tempfile.NamedTemporaryFile('w', suffix='.review', delete=False) as file:
+    with tempfile.NamedTemporaryFile('w', suffix='.review', delete=False, newline='') as file:
         file.write(text)
     try:
-        return subprocess.run(
-            [sys.executable, SCRIPT, file.name, *ids], capture_output=True, text=True
-        )
+        # Read as bytes, as text mode would turn a lone CR into a line break
+        ran = subprocess.run([sys.executable, SCRIPT, file.name, *ids], capture_output=True)
+        ran.stdout, ran.stderr = ran.stdout.decode(), ran.stderr.decode()
+        return ran
     finally:
         os.unlink(file.name)
 
@@ -84,11 +85,19 @@ class FindingsTest(unittest.TestCase):
         self.assertIn('```sh\nmake\n\n### XIG1', ran.stdout)
 
     def test_a_fence_closes_only_at_a_bare_line_of_its_own_mark(self):
-        # At any indent, and one of tildes opens whatever its info string holds
+        # At any indent of spaces and tabs alone, as the plugin reads it,
+        # and one of tildes opens whatever its info string holds
         for shape in ['```\n~~~\n### Z9. Not a finding\n~~~\n```\n',
+                      '```\n\x1c```\n### Z9. Quoted\n```\n',
                       '~~~ `md`\n```\n### Z9. Quoted\n~~~\n',
                       '```\n```sh\n### Z9. Not a finding\n```\n',
-                      '  ```sh\n  one\n\n  two\n```\n```\n### Z9. Quoted\n```\n']:
+                      '  ```sh\n  one\n\n  two\n```\n```\n### Z9. Quoted\n```\n',
+                      # With only spaces, tabs and carriage returns for blanks
+                      *[f'```\n### Z9. Quoted\n```{c}\n' for c in (' ', '\t', '\r\r')],
+                      *[f'  ```sh\n  one\n{c}\n  ```\n```\n### Z9. Quoted\n```\n' for c in (' ', '\t', '\r\r')],
+                      *[f'```\n```{c}\n### Z9. Quoted\n```\n' for c in '\x1c\x1f\x85'],
+                      '  ```sh\n  one\n\x1c\n```\n### Z9. Quoted\n```\n',
+                      *[f'  ```sh\n  one\n{c}{c}y\n```\n### Z9. Quoted\n```\n' for c in '\x1c\xa0']]:
             ran = run('B2', text=REVIEW.replace('More of B2.\n', f'More of B2.\n{shape}'))
             self.assertEqual(ran.returncode, 0, shape)
             self.assertTrue(ran.stdout.endswith(f'More of B2.\n{shape}\n'), shape)
@@ -100,12 +109,69 @@ class FindingsTest(unittest.TestCase):
             self.assertEqual(ran.returncode, 0)
             self.assertEqual(ran.stdout, "### XIG1. An outside reporter's\n\n- Status: Open\n\n")
 
-    def test_a_finding_ends_at_a_heading_above_its_level(self):
-        self.assertNotIn('Notes', run('C3').stdout)
+    def test_a_finding_numbered_without_a_letter_prints_beside_lettered_ones(self):
+        ran = run('A1', '3', text=REVIEW.replace('### C3.', '### 3.'))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(ran.stdout, '### A1. First\n\n- Status: Fixed\n\nText of A1.\n\n### 3. Third\n\n'
+                                     '- Status: Declined\n\n```sh\n# A shell comment, no heading\n```\n\n')
+
+    def test_a_finding_ends_at_a_heading_of_level_3_or_above(self):
+        ran = run('XIG1')
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertNotIn('Notes', ran.stdout)
+        # A deeper heading, even one named as a finding, is the finding's own
+        deeper = REVIEW.replace('More of B2.\n', '#### C3. A step named like C3\n\nMore of B2.\n')
+        ran = run('B2', 'C3', text=deeper)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn('#### C3. A step named like C3\n\nMore of B2.\n\n### C3. Third', ran.stdout)
+        self.assertEqual(ran.stdout.count('C3. '), 2)
+        # A heading of another level names no finding, as for the plugin and set-fields
+        for other in ['## C3. Third', '#### C3. Third', '### C3.Third']:
+            ran = run('C3', text=REVIEW.replace('### C3. Third', other))
+            self.assertNotEqual(ran.returncode, 0, other)
+            self.assertIn('no finding C3', ran.stderr)
+
+    def test_lines_break_at_line_feeds_alone(self):
+        # A form feed, a U+2028 or a lone CR before a fence's mark opens no fence
+        for mark in ['\f', '\u2028', '\r', '\x85']:
+            text = REVIEW.replace('Text of A1.', f'Text of A1, "done{mark}```".')
+            ran = run('A1', 'B2', text=text)
+            self.assertEqual(ran.returncode, 0, repr(mark))
+            self.assertIn(f'done{mark}```', ran.stdout)
+            self.assertIn('### B2. Second', ran.stdout)
+        # The file's last line keeps its lack of a line break
+        ran = run('XIG1', text=REVIEW[:REVIEW.index('\n## Notes')].rstrip('\n'))
+        self.assertEqual(ran.stdout, "### XIG1. An outside reporter's\n\n- Status: Open")
+
+    def test_utf_8_is_read_and_printed_whatever_the_locale(self):
+        env = dict(os.environ, LC_ALL='C', LANG='C', PYTHONUTF8='0', PYTHONCOERCECLOCALE='0')
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'a.review')
+            with open(path, 'w', encoding='utf-8') as file:
+                file.write(REVIEW.replace('Text of A1.', 'Text of A1, café ✓.'))
+            ran = subprocess.run([sys.executable, SCRIPT, path, 'A1'], capture_output=True, env=env)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertIn('Text of A1, café ✓.', ran.stdout.decode('utf-8'))
+
+    def test_a_file_it_cannot_read_fails_in_a_line(self):
+        # The undecodable file holds the finding asked for, so only a failed decode fails it
+        for content in [None, b'### A1. Caf\xe9\n\n- Status: Open\n']:
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, 'a.review')
+                if content is not None:
+                    with open(path, 'wb') as file:
+                        file.write(content)
+                ran = subprocess.run([sys.executable, SCRIPT, path, 'A1'],
+                                     capture_output=True, text=True)
+                self.assertNotEqual(ran.returncode, 0)
+                self.assertTrue(ran.stderr.startswith('findings: '), ran.stderr)
+                self.assertNotIn('Traceback', ran.stderr)
+                if content is not None:
+                    self.assertIn('utf-8', ran.stderr.lower())
 
     def test_a_missing_finding_fails_naming_it(self):
-        # A heading numbered without a letter names none, as the plugin reads it
-        for ids, text in [(['A1', 'D4'], REVIEW), (['3'], REVIEW.replace('### C3.', '### 3.'))]:
+        # Also a number whose finding has a letter
+        for ids, text in [(['A1', 'D4'], REVIEW), (['3'], REVIEW)]:
             ran = run(*ids, text=text)
             self.assertNotEqual(ran.returncode, 0)
             self.assertIn(f'no finding {ids[-1]} in', ran.stderr)

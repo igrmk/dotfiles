@@ -3,34 +3,47 @@
 
 Usage: findings <review file> <ID>...
 
-A finding runs from its heading, as `### A12. <summary>` or `### XIG1. <summary>`,
-to the next heading of its level or above, outside fenced code, which it finds as the plugin does.
+A finding runs from its heading,
+as `### A12. <summary>`, `### XIG1. <summary>` or `### 3. <summary>`,
+to the next heading of level 3 or above outside fenced code,
+finding the fences as the plugin's unfenced does, and as `set-fields` does for every heading,
+and splitting the lines at `\n` alone, as the plugin and `set-fields` do.
+A file it cannot read fails in a line.
 """
 import re
 import sys
 
-FENCE = re.compile(r'\s*(`{3,}|~{3,})(.*)$')
+FENCE = re.compile(r'[ \t]*(`{3,}|~{3,})(.*)$')
+# The blanks of a line, as the plugin reads them
+BLANKS = ' \t\r'
+# A finding's heading, as the review-file skill gives it, and any heading that ends one
+FINDING = re.compile(r'### ([A-Z]*\d+)\. ')
+HEADING = re.compile(r'#{1,3} ')
 
 
 def fenced(lines):
     """Return the indices of the lines of fenced code, fences included, as the plugin's unfenced.
 
     As in CommonMark, a fence of backticks opens only at a line with no backtick after its mark,
-    and a fence ends only at a line of its own character, at least as long, with nothing else on it,
-    or, for an indented fence, as in a finding's field, at a line indented less,
+    and a fence ends only at a line of its own character, at least as long,
+    with nothing but blanks after its mark,
+    or, for an indented fence, as in a finding's field,
+    at a line indented less that holds more than blanks,
     where the list item that holds it ends.
+    Blanks are spaces, tabs and carriage returns, and an indent spaces and tabs,
+    as the plugin reads them.
     A fence at a line's start that never closes holds no line, so the findings after it still count.
     """
     inside = set()
     opened = None
     for i, line in enumerate(lines):
-        indent = len(line) - len(line.lstrip())
+        indent = len(line) - len(line.lstrip(' \t'))
         fence = FENCE.match(line)
         mark, after = (fence[1], fence[2]) if fence else ('', '')
         closes = (opened is not None and mark[:1] == opened[1][0]
-                  and len(mark) >= len(opened[1]) and not after.strip())
+                  and len(mark) >= len(opened[1]) and not after.strip(BLANKS))
         if (opened is not None and not closes and opened[2] > 0
-                and line.strip() and indent < opened[2]):
+                and line.strip(BLANKS) and indent < opened[2]):
             inside.update(range(opened[0], i))
             opened = None
         if not mark:
@@ -49,30 +62,32 @@ def findings(text, ids):
     wanted = set(ids)
     found = []
     out = []
-    level = None
-    lines = text.splitlines(keepends=True)
+    printing = False
+    lines = text.split('\n')
     inside = fenced(lines)
     for i, line in enumerate(lines):
-        heading = None if i in inside else re.match(r'(#+) ', line)
-        if heading and level is not None and len(heading[1]) <= level:
-            level = None
-        named = heading and re.match(r'(#+) ([A-Z]+\d+)\. ', line)
-        if named and named[2] in wanted:
-            level = len(named[1])
-            found.append(named[2])
-        if level is not None:
-            out.append(line)
+        if i not in inside and HEADING.match(line):
+            named = FINDING.match(line)
+            printing = bool(named) and named[1] in wanted
+            if printing:
+                found.append(named[1])
+        if printing:
+            # With its line break, which only the file's last line lacks
+            out.append(line if i == len(lines) - 1 else f'{line}\n')
     return ''.join(out), [id for id in ids if id not in found]
 
 
 def main():
     if len(sys.argv) < 3:
         sys.exit('Usage: findings <review file> <ID>...')
-    with open(sys.argv[1]) as file:
-        text, missing = findings(file.read(), sys.argv[2:])
+    try:
+        with open(sys.argv[1], encoding='utf-8', newline='') as file:
+            text, missing = findings(file.read(), sys.argv[2:])
+    except (OSError, UnicodeError) as error:
+        sys.exit(f'findings: {error}')
     if missing:
         sys.exit(f'findings: no finding {", ".join(missing)} in {sys.argv[1]}')
-    sys.stdout.write(text)
+    sys.stdout.buffer.write(text.encode('utf-8'))
 
 
 if __name__ == '__main__':
