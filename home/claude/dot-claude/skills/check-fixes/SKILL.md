@@ -49,8 +49,7 @@ which `grep -n -i -E '^- Status: (open|question|disputed|posted)[[:space:]]*$'` 
 in any case, as a file in an older layout capitalizes its statuses,
 as a long review holds more findings than a context does.
 When the request names a file that holds those findings whole, read that file instead,
-in as few reads as the Read tool's limit allows,
-as each read sends the whole context again.
+in one read, with the Read tool's `allow_large`, as each read sends the whole context again.
 For every finding that is not Declined or Accepted,
 that the request names, that is still Open, Question, Disputed or Posted,
 or, in the last rendered list, whose code the fix set touches,
@@ -72,7 +71,8 @@ leaving out the changes the request names as no part of the work:
 ## Check each decline
 
 For every finding of the last rendered list or the review file declined since,
-in this conversation or in a fix report, with the reason given there:
+in this conversation or in a fix report,
+with the reason given there or, where none is, in the finding's `- Declined:` field:
 
 - Weigh the reason for the decline against the code and the finding.
 - Dispute the decline when the reason does not hold,

@@ -54,6 +54,7 @@ per the "Usage limits" section,
 and send no task until the user resumes the review, which an `add` does first,
 taking `paused` and `pausedBy` out of the settings file;
 then tell each helper that a usage limit's pause stopped to go on,
+a helper being a subagent of this session's own that is no reviewer,
 and send every reviewer one task at a new snapshot:
 its paused task with what changed meanwhile added to its report,
 or for one that had none out, a report of what changed meanwhile, when anything did.
@@ -88,8 +89,8 @@ and which the reviewer moves to the snapshot of each task.
 as other sessions may run reviews of their own in the same repository at the same time,
 and two reviews in one folder never share a name:
 anything of a review's that another review could name too, as a worktree, carries the review's name,
-while the letter rule of the "Start a reviewer" section keeps apart the worktrees
-of two reviews in different folders that share a name.
+while, for two reviews in different folders that share a name,
+the letter rule of the "Start a reviewer" section keeps their worktrees apart.
 A repository of the work that shares its main worktree with one before it in the target,
 as another worktree of it, adds `-<folder>` to that path,
 `<folder>` being the name of its own folder.
@@ -114,6 +115,7 @@ This session's reviewers are the ones its settings file names,
 the ones from before a restart of this session included.
 Once the user ends the review, drop each task still out with this message,
 whose first line the `autoreview` plugin reads as it reads a pause's,
+naming every snapshot of the task, as "Drop the task at snapshots <commit>, <commit>.":
 
 ```
 Drop the task at snapshot <commit>.
@@ -128,10 +130,12 @@ with `git -C '<repository>' worktree remove --force --force '<its worktree>'`,
 and for one started with worktree isolation, its branch too,
 with `git -C '<repository>' branch -D 'worktree-agent-<agent ID>'`,
 as nothing else does,
-and delete the settings file, the stats file and the round file, `<review>.round.md`,
+and delete the settings file and the stats file,
 with the review file's header items that name them and that say "Nothing new to review at",
 as they serve only the plugin while the review runs:
 a later `add` makes them anew, with a target of its own, and the plugin leaves the review alone.
+Delete the round files, as `<review>.<commit>.round.md`, too,
+as they hold only the findings of the reports, which the review file keeps.
 
 Never stop a reviewer.
 Its run stops by itself as its turn ends.
@@ -176,8 +180,8 @@ so that `pause <N>` limits only the windows the plan has.
 Once a window's usage reaches its share, the plugin sends this session a message,
 once per window and share:
 then pause each task as `pause` alone does, set `paused` as below,
-have each subagent of this session's own that is at work, as a helper, stop and report what is left,
-as the limit holds this session's spending too,
+have each helper at work, a subagent of this session's own that is no reviewer,
+stop and report what is left, as the limit holds this session's spending too,
 and tell the user in the reply.
 Such a pause waits for the user's `resume`, unless the user has autoresume on for its window,
 as the user may not want the review to go on unattended:
@@ -248,7 +252,7 @@ Tell the arguments apart by their values:
   the parts the latest work leaves unchanged included,
   but for the commits that the "Commits that are no part of the work" section keeps out.
   A target the user names is not widened to the rest of the work,
-  the settings file's `namedTarget` says so, and every task of each reviewer says below the rules
+  the settings file's `namedTarget` says so, and every task of each reviewer says, below the rules,
   "The user named this review's target, so the rest of the work is out of the review:
   report none of it as left out.",
   as the rules have it report any part of the work that the target leaves out.
@@ -283,9 +287,10 @@ where the review file and the settings file are,
 so after the snapshot, leave yours with `ExitWorktree`, keeping it,
 and enter it again with `EnterWorktree` and its path once the settings file has the reviewer.
 Take a snapshot and pick the reviewer's letter:
-the next one that no reviewer of the settings file, no finding heading of the review file
-and no worktree of this review, `<review>-rw-<letter>`, in any repository of the work carries,
-with or without a `-<folder>`;
+the next one that no reviewer of the settings file carries,
+nor a finding heading of the review file,
+nor a worktree named `<review>-rw-<letter>` in any repository of the work,
+of this review or of another, with or without a `-<folder>`;
 when the letters up to `z` are all taken, ask the user instead.
 A reviewer started before its worktrees took the review's name keeps the ones it has,
 as the settings file names them.
@@ -332,7 +337,8 @@ and naming the snapshots that the report's changes start from, as "Compare <comm
 which the new one has no earlier task to know,
 so that the new one checks the latest fixes and changes and joins the next round;
 when no report has gone out yet, ask the user instead, as there is nothing to start from.
-Leave out the rules below the report's opening line, as the new one has its own above it.
+Leave out the line "Your rules, as in every task:" and the rules below it,
+as the new one has its own above it.
 
 The `autoreview` plugin starts it in its worktree of the repository of the task's first snapshot,
 so that a path or a command of its own or of its subagents that names no worktree
@@ -574,7 +580,9 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   opening "Snapshot <commit>: run /check-fixes on this report.",
   so that the plugin counts its result as a round,
   with the `<path>: <commit>` lines and the review file's line,
-  which the plugin reads to start it in its worktree.
+  which the plugin reads to start it in its worktree,
+  and, while any finding is open, question, disputed or posted,
+  the findings line and its round file of those findings, per the "When findings arrive" section.
   The Read tool numbers every line it shows,
   so that a later rendering places each such read without reading shell code.
 - Give the new one, in its settings file entry, the start of the old one.
@@ -624,8 +632,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   and send the task again once the user has decided.
   Any other report that opens with no result line, as when a reviewer's turn ended
   while a background run of its own went on, is no result:
-  ask it once for the result with `SendMessage`, as
-  "Your report opened with no result line.
+  ask it once for the result with `SendMessage`, as "Your report opened with no result line.
   Hand back the result of your task once it is done, opening with its result line.",
   or when it asks something, answer it so, or ask the user what only the user can answer.
   The Agent tool's notice that a reviewer finished may come before its report:
@@ -646,8 +653,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   among which the work under way is,
   in `~/.claude/projects/*/<this session's ID>/subagents/`, as `agent-<agent ID>.jsonl`.
   When it is stuck, tell it so with `SendMessage`, in this message,
-  whose first line the `autoreview` plugin reads,
-  and whose report ends its nudging there:
+  whose first line the `autoreview` plugin reads, and whose report ends its nudging there:
 
   ```
   Go on.
@@ -688,16 +694,26 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   and the round has fixed, accepted or declined a finding,
   take a snapshot and send every reviewer the same report.
   It gives the review file's line, "The review file is <its absolute path>.",
-  and below it the line "The findings this report names and the open ones are in <path>, whole.",
-  naming `<review>.round.md` beside the review file,
-  which the `findings` script beside this skill writes,
-  as `<this skill's folder>/findings '<review file>' <ID>... > '<review>.round.md'`,
+  and below it the findings line, a line to copy whole:
+
+  ```
+  The findings this report names and the open, question, disputed and posted ones are in <its absolute path>, whole.
+  ```
+
+  It names the report's round file, `<review>.<commit>.round.md` beside the review file,
+  `<commit>` being the report's first snapshot,
+  or, when a file of that name is there, as an earlier report's of the same first snapshot,
+  `<review>.<commit>-2.round.md`, then `-3` and so on, the lowest that no file has,
+  so that a later report, as one of a change, writes its own while a reviewer still reads this one.
+  The `findings` script beside this skill writes it,
+  as `<this skill's folder>/findings '<review file>' <ID>... > '<the review file's folder>/<the round file's name>'`,
   with the IDs of the findings that the reports sent at once name,
   each one the round fixed, accepted or declined, whichever reviewer raised it,
   and of those whose `- Status:` is open, question, disputed or posted, which `/check-fixes` reads,
-  so that each reviewer reads them in as few reads as the Read tool's limit allows,
-  rather than finding by finding,
-  as each read sends the reviewer's whole context again.
+  so that each reviewer reads them in one read, with the Read tool's `allow_large`,
+  rather than finding by finding, as each read sends the reviewer's whole context again.
+  Send the report only once that command exits 0, as a failed one leaves the round file empty,
+  and then delete each earlier round file that no task out names.
   Their `- Fix:`, `- Accepted:` and `- Declined:` fields say how each was fixed,
   or why it was accepted or declined, which the report does not repeat,
   as this session writes the report out once per reviewer:
@@ -716,7 +732,10 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
 Every change to the work goes to every reviewer, not only fixes of findings.
 Once a change other than a fix is done, such as one the user asked for,
 take a snapshot and send every reviewer the report of what changed
-since the last snapshot sent, with the review file's line, opening with:
+since the last snapshot sent, with the review file's line
+and, while any finding is open, question, disputed or posted,
+the findings line and its round file of those findings, per the "When findings arrive" section,
+opening with:
 
 ```
 Snapshot <commit>: run /check-fixes on this report.
@@ -908,10 +927,8 @@ from when this session first sent it a message to go on or to stop its backgroun
 until its next report, or a task, a pause or a drop goes to it;
 else as full review or verifying while on its task;
 while busy with no task out,
-as talking once a message went to it since its last result, pause or drop,
-else as finishing;
-else as paused, failed,
-finished once it has had a round, or else ready, as a new one.
+as talking once a message went to it since its last result, pause or drop, else as finishing;
+else as paused, failed, finished once it has had a round, or else ready, as a new one.
 The panes work only in Claude Code's fullscreen renderer,
 which shows them beside the transcript in a terminal of 110 columns or more, else above the prompt.
 In that renderer, the plugin opens them by itself in a wide enough terminal,

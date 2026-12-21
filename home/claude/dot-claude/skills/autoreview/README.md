@@ -52,22 +52,26 @@ Every task carries the line "The review file is <path>.":
   which could name any folder, where the reviewer would stay for good.
 - A reviewer reads there a finding that a task names without giving it whole.
 
-## A fix report's findings come in one file
+## A report's findings come in one file
 
-A fix report names `<review>.round.md`, which the `findings` script copies from the review file:
-the whole findings the report covers and the open ones, which each reviewer reads in one read,
-or in a few once the file passes the Read tool's limit of 25k tokens, about 60 KB.
-Each read of a reviewer sends its whole context again, which costs, at Opus 5.5's prices
-of $0.20 per million tokens of cache reads, $8 of 1-hour cache writes and $20 of output:
+A report that names findings, or goes out while some are open, question, disputed or posted,
+names its round file, as `<review>.<commit>.round.md`,
+which the `findings` script copies from the review file:
+the whole findings the report covers and the open, question, disputed and posted ones,
+which each reviewer reads in one read, with the Read tool's `allow_large`.
+Each read of a reviewer sends its whole context again, which costs,
+at Opus 5.5's prices of $0.20 per million tokens of cache reads,
+$8 of 1-hour cache writes and $20 of output:
 
 - Finding by finding in the review file, with `grep` and slices of a 1 MB file,
   round 89 took 47 reads of about 200k tokens of context each, 9.5M tokens, about $1.90.
-- In the report, the 15k tokens of round 89's findings and open ones
-  would be written by the fixing session once per reviewer, as `SendMessage` takes one recipient
-  and no file, 47k tokens of output, about $0.95,
-  and stay in its context, about $0.40 to cache and $1 a round to read again until a compaction.
-- One file read in one read: about 300k tokens of context per reviewer, about $0.20 a round,
-  and about $0.20 more for each read more that a larger file takes.
+- In the report, the fixing session would write round 89's findings
+  and the open, question, disputed and posted ones, 15k tokens,
+  once per reviewer, as `SendMessage` takes one recipient and no file,
+  47k tokens of output, about $0.95,
+  and they would stay in its context, about $0.40 to cache and $1 a round to read again,
+  until a compaction.
+- One file read in one read: about 300k tokens of context per reviewer, about $0.20 a round.
 
 The findings' text enters each reviewer's context in every way, at the same cost.
 So the report does not repeat

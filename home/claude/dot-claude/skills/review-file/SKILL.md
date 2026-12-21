@@ -43,8 +43,8 @@ the file keeps every finding in place, per the "The file" section.
   and report as another finding that this list lacks a status for it.
   As the status changes, change that field, the outcome fields that go with it,
   and the status lines,
-  with the `set-fields` script beside this skill, which does all of them in one call, as
-  `<this skill's folder>/set-fields '<review file>' A12 status fixed A12 fix '<the change made>'`,
+  with the `set-fields` script beside this skill, which does all of them in one call,
+  as `<this skill's folder>/set-fields '<review file>' A12 status fixed A12 fix '<the change>'`,
   each text wrapped per the `reflow` skill to the width it will have in the file,
   since the script keeps its line breaks,
   counting its label and the indent that the script adds, which its later lines leave out,
