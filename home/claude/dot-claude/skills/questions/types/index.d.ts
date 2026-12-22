@@ -23,6 +23,9 @@ export type Question = {
   // Its answer, once it is answered, as sent from the pane or passed with the question;
   // empty for one the model passed as no longer to answer
   answer?: string
+  // Whether the user sent its answer from the pane, for one Claude asked,
+  // which Claude's Qs draws as written, and the model's answers in Markdown
+  isSent?: boolean
   // Whether the user has yet to read its answer, for one the user asked,
   // until the user marks it read in the pane
   isUnread?: boolean

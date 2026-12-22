@@ -257,6 +257,7 @@ export function questionsOf(list: unknown[], isStored = false): Question[] {
         multiSelect: one.multiSelect === true ? true : undefined,
         isUsers: one.isUsers === true ? true : undefined,
         answer: one.answer == null ? undefined : String(one.answer),
+        isSent: isStored && one.isSent === true ? true : undefined,
         isUnread: isStored && one.isUnread === true ? true : undefined,
         call: isStored && typeof one.call === 'string' ? one.call : undefined,
         place: isStored && Number.isFinite(one.place) ? (one.place as number) : undefined,
@@ -285,6 +286,7 @@ function arrivedOf(one: Question, old?: Question): Question {
 // takes a place past every other place but below the next number, which User's Qs draws it at,
 // as the newest, but for one no longer to answer,
 // a blocked call's question passed again keeps its call,
+// one whose answer the user sent stays so while the model passes it with that answer,
 // and each question keeps the time the pane first held it, which a new one takes from now.
 export function mergedOf(held: Question[], passed: Question[], now: number): Question[] {
   const byId = new Map(passed.map(one => [one.id, one]))
@@ -303,7 +305,8 @@ export function mergedOf(held: Question[], passed: Question[], now: number): Que
     const isChanged =
       one.isUsers === true && one.answer !== '' && (one.question !== old.question || one.answer !== old.answer)
     const place = isChanged ? (top + highest + 1) / 2 : old.place
-    const arrived = definedOf({ ...arrivedOf(one, old), place, askedAt: old.askedAt })
+    const isSent = old.isSent && one.answer === old.answer ? true : undefined
+    const arrived = definedOf({ ...arrivedOf(one, old), place, askedAt: old.askedAt, isSent })
     return old.call === undefined ? arrived : { ...arrived, call: old.call }
   })
   const added = passed.filter(one => !held.some(old => old.id === one.id)).map(addedOf)
@@ -315,7 +318,7 @@ export function mergedOf(held: Question[], passed: Question[], now: number): Que
 function withSent(list: Question[]): Question[] {
   return list.map(one => {
     const answer = sending.get(one.id)
-    return one.answer === undefined && answer !== undefined ? { ...one, answer } : one
+    return one.answer === undefined && answer !== undefined ? { ...one, answer, isSent: true } : one
   })
 }
 
@@ -536,23 +539,32 @@ function sizeOf(text: string): number {
 
 // Return about the characters a question's elements take serialized, with room to spare:
 // the texts it draws, its tables too wide for the pane's columns given drawn as lists,
-// and a read answer's other tables as grids,
+// and the other tables of a dim text in Markdown as grids,
 // each styled run of their cells an element of its own, and each link one with its target,
 // an option's label twice, as its button's key holds it too, the marks at its heading's end,
 // and the types, props and keys of the elements around them,
 // more for an open question, which draws its options, `All` where it takes several,
-// its field and its Send, and for an answered one of User's Qs, which draws its box
-function lengthOf(one: Question, columns: number): number {
+// its field and its Send, for an answered one of User's Qs, which draws its box,
+// and for one that draws its answer in Markdown,
+// beside its check mark in Claude's Qs, and in User's Qs with its box a button
+export function lengthOf(one: Question, columns: number): number {
   const isOpen = one.answer === undefined
-  const pieces = one.isUsers && one.answer ? piecesOf(one.answer, columns, !one.isUnread) : []
-  const answer = one.isUsers && one.answer ? pieces.map(piece => piece.text).join('') : one.answer
+  const answered =
+    one.answer && !one.isSent ? piecesOf(one.answer, one.isUsers ? columns : columns - 2, !one.isUnread) : []
+  const about = !isOpen && one.about && one.call === undefined ? piecesOf(one.about, columns, !one.isUnread) : []
+  const pieces = [...answered, ...about]
+  const textOf = (drawn: Piece[], text?: string) =>
+    drawn.length === 0 ? text : drawn.map(piece => piece.text).join('')
   const runs = pieces.flatMap(piece => piece.runs ?? [])
-  const texts = [one.header, one.id, one.question, answer]
+  const texts = [one.header, one.id, one.question, textOf(answered, one.answer)]
   if (isOpen) texts.push(one.about && one.call === undefined ? narrowedOf(one.about, columns) : one.about)
+  if (!isOpen) texts.push(textOf(about, one.about))
   if (isOpen) for (const option of one.options) texts.push(option.label, option.label, option.description)
   const isAll = one.multiSelect === true && one.options.length > 1
   const marks =
     (isOpen ? 850 + 320 * one.options.length + (isAll ? 150 : 0) : one.isUsers ? 800 : 400) +
+    (answered.length > 0 ? 300 : 0) +
+    (about.length > 0 ? 150 : 0) +
     80 * pieces.length +
     (one.askedAt === undefined && !one.isRewound ? 0 : 300) +
     runs.reduce((sum, run) => sum + (isStyled(run) ? 80 : 0) + (run.href === undefined ? 0 : 80 + sizeOf(run.href)), 0)
@@ -669,6 +681,41 @@ function drawHeading(
           <Text dimColor>{mark}</Text>
         ))}
       </Box>
+    </Box>
+  )
+}
+
+// Draw Markdown as Claude Code draws a reply,
+// in the pieces `piecesOf` gives it in the columns given,
+// each table that a dim one draws as a grid of text in its runs' styles and with their links
+function drawMarkdown(
+  { Box, Text, Markdown, Link }: Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdown' | 'Link'>,
+  text: string,
+  columns: number,
+  isDim: boolean,
+) {
+  return (
+    <Box flexDirection="column" gap={1}>
+      {piecesOf(text, columns, isDim).map(piece =>
+        piece.isGrid ? (
+          <Text dimColor>
+            {(piece.runs ?? []).map(run => {
+              const styled = isStyled(run) ? (
+                <Text bold={run.isBold} italic={run.isItalic} strikethrough={run.isStruck}>
+                  {run.text}
+                </Text>
+              ) : (
+                run.text
+              )
+              if (run.href === undefined) return styled
+              if (typeof styled === 'string') return <Link href={run.href} label={styled} />
+              return <Link href={run.href}>{styled}</Link>
+            })}
+          </Text>
+        ) : (
+          <Markdown text={piece.text} dimColor={isDim} />
+        ),
+      )}
     </Box>
   )
 }
@@ -1026,7 +1073,7 @@ async function send($: EngineInterface, id: string): Promise<void> {
         ? $.prompt.submit({ text: prompt, asUser: true, consent: `Sent the answer to ${id} from Claude's Qs` })
         : $.prompt.submit({ text: prompt, asUser: true, wait: false })
     ).catch((error: unknown) => ({ drop: String(error) }))
-    await setList($, held => held.map(each => (each.id === id ? { ...each, answer } : each)))
+    await setList($, held => held.map(each => (each.id === id ? { ...each, answer, isSent: true } : each)))
     const entered = afterSent($, id, answer, picked, text, submitted)
     isHanded = true
     if (isIdle || one.call === undefined) await entered
@@ -1054,7 +1101,9 @@ async function afterSent(
     let isReopened = false
     await setList($, held => {
       isReopened = held.find(each => each.id === id)?.answer === answer
-      return isReopened ? held.map(each => (each.id === id ? definedOf({ ...each, answer: undefined }) : each)) : held
+      return isReopened
+        ? held.map(each => (each.id === id ? definedOf({ ...each, answer: undefined, isSent: undefined }) : each))
+        : held
     })
     if (!isReopened) return
     await update($, picks, all => ({ ...all, [id]: picked }))
@@ -1380,10 +1429,11 @@ export const register: Register = on => {
     return set
   })
 
-  // Draw the questions the user asked newest first, with Claude's answers,
+  // Draw the questions the user asked newest first, with what each is about and Claude's answers,
   // each with a box in front that marks it read or unread,
   // or a circle while Claude owes the answer, and each read one dim,
-  // the answers in Markdown, as a reply, but for a table too wide for the pane, drawn as a list,
+  // what each is about and the answers in Markdown, as a reply,
+  // but for a table too wide for the pane, drawn as a list,
   // and for a read one's other tables, drawn dim as grids of text
   on('ui.render', { component: 'Pane', requestId: USERS.id }, async ($, e) => {
     const { Box, Text, Button, Markdown, Link } = $.ui.resolve(e)
@@ -1418,35 +1468,12 @@ export const register: Register = on => {
           return (
             <Box flexDirection="column" marginBottom={1}>
               {drawHeading({ Box, Text }, one, isRead, now, ' '.repeat(boxOf(isRead).length + 1))}
-              {isOwed && one.about !== undefined && one.about !== '' && (
-                <Markdown text={narrowedOf(one.about, columns)} />
-              )}
+              {one.about !== undefined &&
+                one.about !== '' &&
+                drawMarkdown({ Box, Text, Markdown, Link }, one.about, columns, isRead)}
               {isOwed && <Text color="warning">Claude owes the answer.</Text>}
               {one.answer === '' && <Text dimColor={isRead}>Answered</Text>}
-              {one.answer && (
-                <Box flexDirection="column" gap={1}>
-                  {piecesOf(one.answer, columns, isRead).map(piece =>
-                    piece.isGrid ? (
-                      <Text dimColor>
-                        {(piece.runs ?? []).map(run => {
-                          const styled = isStyled(run) ? (
-                            <Text bold={run.isBold} italic={run.isItalic} strikethrough={run.isStruck}>
-                              {run.text}
-                            </Text>
-                          ) : (
-                            run.text
-                          )
-                          if (run.href === undefined) return styled
-                          if (typeof styled === 'string') return <Link href={run.href} label={styled} />
-                          return <Link href={run.href}>{styled}</Link>
-                        })}
-                      </Text>
-                    ) : (
-                      <Markdown text={piece.text} dimColor={isRead} />
-                    ),
-                  )}
-                </Box>
-              )}
+              {one.answer && drawMarkdown({ Box, Text, Markdown, Link }, one.answer, columns, isRead)}
               {/* Lay the box over the room the question leaves for it, as a Text holds no Button,
                   so that a long question's other lines start at the left edge */}
               <Box position="absolute" top={0} left={0}>
@@ -1471,12 +1498,12 @@ export const register: Register = on => {
   })
 
   // Draw the questions Claude asked the user newest first, those answered dim, with their answers,
-  // and what each open one is about in Markdown, as a reply,
-  // with a table too wide for the pane as a list,
-  // but for the plugin's own text of a blocked call,
-  // as its command's `*` or `#` would read as Markdown
+  // and what each is about and Claude's answers in Markdown, as a reply,
+  // with a table too wide for the pane as a list, and an answered one's other tables as dim grids,
+  // but for these, which draw as written: the answers the user sent from the pane,
+  // and the plugin's own text of a blocked call, whose command's `*` or `#` would read as Markdown
   on('ui.render', { component: 'Pane', requestId: CLAUDES.id }, async ($, e) => {
-    const { Box, Text, Button, Input, Markdown } = $.ui.resolve(e)
+    const { Box, Text, Button, Input, Markdown, Link } = $.ui.resolve(e)
     const columns = e.surface === 'terminal' ? e.props.bodyColumns : Infinity
     const list = sideOf(await read($, questions), CLAUDES)
     const now = await $.clock.now()
@@ -1541,7 +1568,21 @@ export const register: Register = on => {
             return (
               <Box flexDirection="column" marginBottom={1}>
                 {drawHeading({ Box, Text }, one, true, now)}
-                <Text dimColor>✔ {one.answer === '' ? 'Answered' : one.answer}</Text>
+                {one.about !== undefined &&
+                  one.about !== '' &&
+                  (one.call === undefined ? (
+                    drawMarkdown({ Box, Text, Markdown, Link }, one.about, columns, true)
+                  ) : (
+                    <Text dimColor>{one.about}</Text>
+                  ))}
+                {one.answer === '' || one.isSent ? (
+                  <Text dimColor>✔ {one.answer === '' ? 'Answered' : one.answer}</Text>
+                ) : (
+                  <Box flexDirection="row">
+                    <Text dimColor>✔ </Text>
+                    {drawMarkdown({ Box, Text, Markdown, Link }, one.answer, columns - 2, true)}
+                  </Box>
+                )}
               </Box>
             )
           }

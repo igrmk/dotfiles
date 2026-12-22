@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { mergedOf, questionsOf, rewoundOf, timeOf } from './register'
+import { lengthOf, mergedOf, questionsOf, rewoundOf, timeOf } from './register'
 
 type Engine = Parameters<TestBody>[0]
 
@@ -253,6 +253,11 @@ test('All picks every option, a typed answer stands in for a pick, and Enter in 
 
 test('a press shows the question answered before the prompt enters, and a refused prompt reopens it', async ($, on) => {
   const { panes, prompts, hold, nextOpen } = engine(on)
+  let kept: Record<string, unknown>[] = []
+  on('state.set', { plugin: 'questions', key: 'questions' }, (_, e, next) => {
+    kept = (e.value as { value: Record<string, unknown>[] }).value
+    return next(e)
+  })
   await drawBand($, true)
   await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: QUESTIONS } as never)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -274,10 +279,13 @@ test('a press shows the question answered before the prompt enters, and a refuse
   retitled = nextOpen()
   const refused = ui.press({ key: 'Q2:send' })
   await retitled
+  expect(kept.find(one => one.id === 'Q2')?.isSent).toBe(true)
   enter('the session is stopping')
   await refused
   expect(panes.get('questions')).toBe("Claude's Qs (2)")
   expect((await ui.find({ type: 'Button', key: 'Q2:option:Chips' }))?.text).toBe('[✔] Chips')
+  // It reopens as it stood before the answer, so a rewind past none of it marks none
+  expect(kept.find(one => one.id === 'Q2')).toEqual({ ...QUESTIONS[1], askedAt: NOW })
   await ui.unmount()
 })
 
@@ -338,9 +346,9 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
   // One whose answer Claude owes is not dim
   expect(open?.props.dimColor).toBe(false)
   // What an open question is about is drawn in Markdown, in normal text, not dim
-  const about = await users.find({ type: 'Markdown', text: 'The panes need it.' })
-  expect(about?.text).toBe('The panes need it.')
-  expect(about?.props.dimColor).toBeUndefined()
+  const about = async () => users.find({ type: 'Markdown', text: 'The panes need it.' })
+  expect((await about())?.text).toBe('The panes need it.')
+  expect((await about())?.props.dimColor).toBe(false)
 
   // Claude's answer shows once passed
   await $.tool.run({
@@ -352,13 +360,16 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
   const answer = async () => users.find({ type: 'Markdown', text: 'It docks the pane.' })
   const box = async () => users.find({ type: 'Button', key: 'Q4:read' })
   expect((await box())?.text).toBe('[ ]')
-  // The question and its answer are drawn in normal text while to read, and dim once read
+  // The question, what it is about and its answer are drawn in normal text while to read,
+  // and dim once read
   const heading = async () => users.find({ type: 'Text', text: /^ {4}Q4 Why fullscreen/ })
   expect((await heading())?.text).toBe('    Q4 Why fullscreen?')
   expect((await heading())?.props.dimColor).toBe(false)
+  expect((await about())?.props.dimColor).toBe(false)
   expect((await answer())?.props.dimColor).toBe(false)
   await users.press({ key: 'Q4:read' })
   expect((await heading())?.props.dimColor).toBe(true)
+  expect((await about())?.props.dimColor).toBe(true)
   expect((await answer())?.props.dimColor).toBe(true)
   expect([(await box())?.text, (await box())?.props.dimColor]).toEqual(['[✔]', true])
   expect((await users.find({ type: 'Text', text: /^Why fullscreen\?$/ }))?.props.italic).toBe(true)
@@ -547,15 +558,16 @@ test('Read all marks the answers drawn, and an unread answer outlasts the read o
   const many = (from: number, count: number, extra: object) =>
     Array.from({ length: count }, (_, i) => ({ id: `Q${from + i}`, question: 'Why?', options: [], ...extra }))
   const pass = (questions: object[]) => $.tool.run({ tool: TOOL, tool_use_id: 't1', questions } as never)
-  await pass(many(1, 100, { isUsers: true, answer: 'x'.repeat(600) }))
+  // More answers than the pane draws, but fewer than twice as many
+  await pass(many(1, 80, { isUsers: true, answer: 'x'.repeat(600) }))
   const users = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
   const unchecked = async () => (await users.findAll({ type: 'Button', text: /^\[ \]$/ })).length
   const drawn = await unchecked()
-  expect(drawn).toBeLessThan(100)
+  expect(drawn).toBeLessThan(80)
   // Those left out come next, still unread
   await users.press({ key: 'read' })
-  expect(panes.get('questions-users')).toBe(`User's Qs (${100 - drawn})`)
-  expect(await unchecked()).toBe(100 - drawn)
+  expect(panes.get('questions-users')).toBe(`User's Qs (${80 - drawn})`)
+  expect(await unchecked()).toBe(80 - drawn)
   await users.unmount()
 
   // The list past its bound drops the read answers before the older unread one
@@ -660,12 +672,13 @@ test('a list put back keeps where each question draws and when it came, so a rew
   const before = [
     { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: 'A.', place: 2.5, askedAt: NOW },
     { id: 'Q2', question: 'Q2?', options: [], askedAt: NOW },
+    { id: 'Q3', question: 'Q3?', options: [], answer: '*A*', isSent: true },
   ]
   const restored = questionsOf(JSON.parse(JSON.stringify(before)), true)
   expect(restored).toEqual(before)
   expect(rewoundOf(before, restored)).toEqual(before)
   // The model passes neither
-  expect(questionsOf(before)).toEqual(before.map(({ place, askedAt, ...one }) => one))
+  expect(questionsOf(before)).toEqual(before.map(({ place, askedAt, isSent, ...one }) => one))
 })
 
 test("each question draws the local time the pane first held it, with its day and year once not now's", async ($, on) => {
@@ -764,8 +777,8 @@ test('a question passed with its answer shows as answered, one left out stays, a
   } as never)
   expect(panes.get('questions')).toBe("Claude's Qs (1)")
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const answers = await ui.findAll({ type: 'Text', text: /^✔ / })
-  expect(answers.map(one => one.text)).toEqual(['✔ Answered', '✔ Classic, said in the chat'])
+  expect((await ui.find({ type: 'Text', text: /^✔ / }))?.text).toBe('✔ Answered')
+  expect((await ui.find({ type: 'Box', text: /^✔ / }))?.text).toBe('✔ Classic, said in the chat')
 
   // A question passed again with no answer is one to answer again
   await $.tool.run({ tool: TOOL, tool_use_id: 't4', questions: [QUESTIONS[1]] } as never)
@@ -785,6 +798,56 @@ test('a question passed with its answer shows as answered, one left out stays, a
   expect(panes.get('questions')).toBe("Claude's Qs")
   await $.session.end({ reason: 'clear' } as never)
   expect(panes.has('questions')).toBe(false)
+})
+
+test("Claude's Qs draws Claude's answers and what each answered question is about as dim Markdown", async ($, on) => {
+  const { prompts, setIdle } = engine(on)
+  await drawBand($, true)
+  const table = '| Key | Value |\n| --- | --- |\n| **a** | 1 |'
+  // A table of 59 columns, which fits in the pane but not beside the check mark
+  const wide = '| Heading one, long and wide | Heading two, long and wide |\n|---|---|\n| a | b |'
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't1',
+    questions: [
+      { ...QUESTIONS[0], about: `The pane docks:\n\n${table}`, answer: `**Done**, see:\n\n${table}` },
+      { ...QUESTIONS[1], answer: wide },
+      QUESTIONS[2],
+    ],
+  } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // The answer draws beside its check mark, in Markdown, and its table as a dim grid
+  const rows = await ui.findAll({ type: 'Box', text: /^✔ / })
+  expect(rows.map(row => row.props.flexDirection)).toEqual(['row', 'row'])
+  const markdowns = await ui.findAll({ type: 'Markdown' })
+  expect(markdowns.map(one => [String(one.props.text).split('\n')[0], one.props.dimColor])).toEqual([
+    ['- a', true],
+    ['The pane docks:', true],
+    ['**Done**, see:', true],
+  ])
+  const grids = await ui.findAll({ type: 'Text', text: /^┌/ })
+  expect(grids.map(one => [one.text.split('\n')[1], one.props.dimColor])).toEqual([
+    ['│ Key │ Value │', true],
+    ['│ Key │ Value │', true],
+  ])
+  expect(rows[1]?.text).toContain('Done')
+
+  // An answer the user sends draws as written, while the model passes it with that answer
+  setIdle(true)
+  await ui.input({ key: 'Q3:typed:0', text: 'Say *not* this' })
+  expect(prompts).toEqual(['Q3 (What should the title say?): Say *not* this'])
+  expect((await ui.find({ type: 'Text', text: /^✔ / }))?.text).toBe('✔ Say *not* this')
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't2',
+    questions: [{ ...QUESTIONS[2], answer: 'Say *not* this' }],
+  } as never)
+  expect((await ui.find({ type: 'Text', text: /^✔ / }))?.text).toBe('✔ Say *not* this')
+  // and in Markdown once the model passes another
+  await $.tool.run({ tool: TOOL, tool_use_id: 't3', questions: [{ ...QUESTIONS[2], answer: 'Say *this*' }] } as never)
+  expect(await ui.find({ type: 'Text', text: /^✔ Say/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Markdown', text: 'Say *this*' }))?.props.dimColor).toBe(true)
+  await ui.unmount()
 })
 
 test('the questions keep the order of their numbers, whatever order they first came in', async ($, on) => {
@@ -879,7 +942,7 @@ test("a pane full of short questions draws a tree within the engine's bound", as
       ...extra(i),
     }))
   // The engine bounds a tree at 100,000 characters serialized
-  const answered = many(1200, i => ({ answer: 'A', isUsers: i % 2 === 1 }))
+  const answered = many(1200, i => ({ about: 'B', answer: 'A', isUsers: i % 2 === 1 }))
   expect(await sizeOf('questions', answered)).toBeLessThan(100_000)
   // All of them unread, each with its box
   expect(await sizeOf('questions-users', answered)).toBeLessThan(100_000)
@@ -955,6 +1018,68 @@ test("a read answer's grid counts in its pane's text budget as it serializes, it
   expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
   expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch(/^\+1 more/)
   await ui.unmount()
+})
+
+test("Claude's answers and what each answered question is about count in the budget as grids", async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  // Its grid fits in the 58 columns the answer has beside its check mark
+  const head = '| Heading one, long and | Heading two, long and |'
+  const table = `${head}\n|---|---|\n${Array.from({ length: 1000 }, () => '| a | b |').join('\n')}`
+  expect(table.length).toBeLessThan(20_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  for (const [at, fields] of [{ answer: table }, { about: table, answer: '' }].entries()) {
+    const answered = { id: `Q${at + 1}`, question: 'Q?', options: [], ...fields }
+    await $.tool.run({ tool: TOOL, tool_use_id: `t${at}`, questions: [answered] } as never)
+    expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+    expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch(`+${at + 1} more`)
+  }
+  // A table that fits in the pane but not beside the check mark counts as the list it draws as
+  const rows = Array.from({ length: 1000 }, () => '| a | b |').join('\n')
+  const wide = `| Heading one, long and wide | Heading two, long and wide |\n|---|---|\n${rows}`
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't2',
+    questions: [{ id: 'Q3', question: 'Q?', options: [], answer: wide }],
+  } as never)
+  expect((await ui.find({ type: 'Markdown', text: /^- a/ }))?.props.dimColor).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch('+2 more')
+  // A grid of one narrow column draws while it fits
+  const narrow = `| A |\n|---|\n${Array.from({ length: 6000 }, () => '| a |').join('\n')}`
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't3',
+    questions: [{ id: 'Q4', question: 'Q?', options: [], answer: narrow }],
+  } as never)
+  expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+  expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('an answered question counts what its Markdown answer and about add to its drawing', async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  const users = { ...PANE, requestId: 'questions-users', props: { ...PANE.props, title: "User's Qs" } }
+  for (const isUsers of [false, true]) {
+    const one = { id: isUsers ? 'Q2' : 'Q1', question: 'W?', header: 'H', options: [], isUsers }
+    const forms = [{ answer: '' }, { answer: 'A' }, { answer: 'A', about: 'B' }]
+    const drawn: number[] = []
+    for (const [at, form] of forms.entries()) {
+      await $.tool.run({ tool: TOOL, tool_use_id: `t${isUsers}${at}`, questions: [{ ...one, ...form }] } as never)
+      const ui = await $.ui.mount({ ...(isUsers ? users : PANE), surface: 'terminal' })
+      drawn.push(JSON.stringify(await ui.drawn()).length)
+      await ui.unmount()
+    }
+    const counted = forms.map(form =>
+      lengthOf({ ...one, ...form, askedAt: NOW, isUnread: isUsers && form.answer !== '' }, PANE.props.bodyColumns),
+    )
+    // The answer adds its row, beside the check mark in Claude's Qs,
+    // and the about an element of its own
+    for (const at of [1, 2]) {
+      expect(counted[at]! - counted[at - 1]!).toBeGreaterThanOrEqual(drawn[at]! - drawn[at - 1]!)
+    }
+  }
 })
 
 test('a table too wide for the pane counts in its text budget as the list it draws as', async ($, on) => {
@@ -1531,6 +1656,9 @@ test("a call auto mode blocks in the main conversation becomes a question in Cla
   await ui.press({ key: 'Q3a:option:Allow' })
   await ui.press({ key: 'Q3a:send' })
   expect(prompts).toEqual([`Q3a (${question}): Allow`])
+  // What it is about stays once it is answered, dim and as written
+  const abouts = await ui.findAll({ type: 'Text', text: `${summary}\nWhy auto mode blocked it: ${reason}\n${given}` })
+  expect(abouts.map(one => one.props.dimColor === true)).toContain(true)
   await judge()
   expect(panes.get('questions')).toBe("Claude's Qs (4)")
   expect(told()[2]).toMatch(/as Q3b: /)
