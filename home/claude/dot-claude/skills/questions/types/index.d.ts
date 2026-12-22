@@ -33,6 +33,16 @@ export type Question = {
   // its tool and the SHA-256 of its input as JSON, but for the description Claude gave its command,
   // as its answer goes as the user's own act, which alone can allow the call
   call?: string
+  // The blocked call whole, for a question about one while its answer has yet to enter,
+  // which the open question draws and the user's Allow quotes:
+  // its command, after its other fields but its description, or else its input,
+  // as auto mode reads a message as the user's approval only of the exact call it names;
+  // none for a call longer than the pane draws whole, as the user approves only what it draws
+  quoted?: string
+  // The blocked call cut, then the line that says why its question offers no Allow,
+  // for a question about a call longer than the pane draws whole while its answer has yet to enter,
+  // which the open question draws in place of the quote
+  cut?: string
   // Where User's Qs draws a question the user asked whose words or answer changed,
   // as by a follow-up:
   // past every other place but below the next number,

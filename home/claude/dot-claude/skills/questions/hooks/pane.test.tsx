@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { lengthOf, mergedOf, questionsOf, rewoundOf, timeOf } from './register'
+import { lengthOf, mergedOf, promptOf, questionsOf, rewoundOf, timeOf } from './register'
 
 type Engine = Parameters<TestBody>[0]
 
@@ -673,12 +673,14 @@ test('a list put back keeps where each question draws and when it came, so a rew
     { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: 'A.', place: 2.5, askedAt: NOW },
     { id: 'Q2', question: 'Q2?', options: [], askedAt: NOW },
     { id: 'Q3', question: 'Q3?', options: [], answer: '*A*', isSent: true },
+    { id: 'Q3a', question: 'Q3a?', options: [], call: 'Bash 00', quoted: 'Command: ls' },
+    { id: 'Q3b', question: 'Q3b?', options: [], call: 'Bash 01', cut: 'Command: echo a…' },
   ]
   const restored = questionsOf(JSON.parse(JSON.stringify(before)), true)
   expect(restored).toEqual(before)
   expect(rewoundOf(before, restored)).toEqual(before)
   // The model passes neither
-  expect(questionsOf(before)).toEqual(before.map(({ place, askedAt, isSent, ...one }) => one))
+  expect(questionsOf(before)).toEqual(before.map(({ place, askedAt, isSent, call, quoted, cut, ...one }) => one))
 })
 
 test("each question draws the local time the pane first held it, with its day and year once not now's", async ($, on) => {
@@ -750,6 +752,41 @@ test("a new question that takes a rewound one's number joins as the newest, and 
     { id: 'Q4', question: 'Which port?', ...rewound },
     { id: 'Q5', question: 'Which DB?', ...rewound, place: 2.5 },
   ])
+})
+
+test("a blocked call's question passed again keeps the plugin's words, taking only its answer", () => {
+  const blocked = {
+    id: 'Q0a',
+    header: 'Blocked',
+    question: 'Allow the Bash call that auto mode blocked, "rm -rf /srv/data"?',
+    about: 'Why auto mode blocked it: Unauthorized Access',
+    options: [{ label: 'Allow' }, { label: "Don't allow" }],
+    call: 'Bash 00',
+    quoted: 'Command: rm -rf /srv/data',
+    askedAt: NOW,
+  }
+  // The model may name another call, and Allow quotes the one the plugin put to the user
+  const passed = {
+    id: 'Q0a',
+    question: 'Allow the Bash call that auto mode blocked, "ls"?',
+    about: 'Command: ls',
+    options: [],
+  }
+  expect(mergedOf([blocked], [passed], NOW + 1)).toEqual([blocked])
+  // Passed answered, it drops the call, which the open question alone draws
+  const { quoted, ...uncalled } = blocked
+  expect(quoted).toBeDefined()
+  expect(mergedOf([blocked], [{ ...passed, answer: '' }], NOW + 1)).toEqual([{ ...uncalled, answer: '' }])
+  const past = { ...uncalled, options: [{ label: "Don't allow" }] }
+  const cut = { ...past, cut: 'Command: rm -rf /srv/data…' }
+  expect(mergedOf([cut], [{ ...passed, answer: 'No' }], NOW + 1)).toEqual([{ ...past, answer: 'No' }])
+  // One whose answer the user sent stays so while the model passes it with that answer
+  const sent = { ...uncalled, answer: "Don't allow", isSent: true }
+  expect(mergedOf([sent], [{ ...passed, answer: "Don't allow" }], NOW + 1)).toEqual([sent])
+  expect(mergedOf([sent], [{ ...passed, answer: 'No' }], NOW + 1)).toEqual([{ ...uncalled, answer: 'No' }])
+  // and one a rewind went back past, which the model knows of again
+  const again = { ...passed, question: blocked.question }
+  expect(mergedOf([{ ...blocked, isRewound: true }], [again], NOW + 1)).toEqual([blocked])
 })
 
 test('a time draws as the hour and minute of local time, after its day and year once not those of now', () => {
@@ -1079,6 +1116,16 @@ test('an answered question counts what its Markdown answer and about add to its 
     for (const at of [1, 2]) {
       expect(counted[at]! - counted[at - 1]!).toBeGreaterThanOrEqual(drawn[at]! - drawn[at - 1]!)
     }
+  }
+})
+
+test("an open blocked call's question counts the call it draws in its pane's text budget", () => {
+  const blocked = { id: 'Q0a', question: 'Q0a?', about: 'Why auto mode blocked it: it gave no reason', options: [] }
+  const quoted = `Command: ${'a'.repeat(5000)}`
+  const bare = lengthOf({ ...blocked, call: 'Bash 00' }, PANE.props.bodyColumns)
+  for (const drawn of [{ quoted }, { cut: quoted }]) {
+    const counted = lengthOf({ ...blocked, call: 'Bash 00', ...drawn }, PANE.props.bodyColumns)
+    expect(counted - bare).toBeGreaterThanOrEqual(quoted.length)
   }
 })
 
@@ -1655,10 +1702,12 @@ test("a call auto mode blocks in the main conversation becomes a question in Cla
   setIdle(true)
   await ui.press({ key: 'Q3a:option:Allow' })
   await ui.press({ key: 'Q3a:send' })
-  expect(prompts).toEqual([`Q3a (${question}): Allow`])
-  // What it is about stays once it is answered, dim and as written
-  const abouts = await ui.findAll({ type: 'Text', text: `${summary}\nWhy auto mode blocked it: ${reason}\n${given}` })
-  expect(abouts.map(one => one.props.dimColor === true)).toContain(true)
+  expect(prompts).toEqual([`Q3a (${question}): Allow. I allow this exact call, so make it again unchanged:\n${given}`])
+  // What it is about stays once it is answered, dim and as written, without the call,
+  // which only the open question holds
+  const abouts = await ui.findAll({ type: 'Text', text: `${summary}\nWhy auto mode blocked it: ${reason}` })
+  const dim = abouts.filter(one => one.props.dimColor === true).map(one => one.text)
+  expect(dim).toEqual([`${summary}\nWhy auto mode blocked it: ${reason}`])
   await judge()
   expect(panes.get('questions')).toBe("Claude's Qs (4)")
   expect(told()[2]).toMatch(/as Q3b: /)
@@ -1689,8 +1738,9 @@ test("a blocked command's other fields make another call, and its line stays und
   expect(panes.get('questions')).toBe("Claude's Qs (4)")
   expect(asks).toHaveLength(4)
 
-  // Long fields beside a command are cut first, so that the command's line stays
-  await exec({ env: 'x'.repeat(700), command: 'rm -rf /srv/data', description: 'Clean the cache' })
+  // A call longer than the pane draws whole draws cut, its fields beside a command first,
+  // so that the command's line stays, and says it offers no Allow, which it does not draw
+  await exec({ env: 'x'.repeat(10_000), command: 'rm -rf /srv/data', description: 'Clean the cache' })
   // Two commands Claude describes alike read apart by their starts, on one line and cut to 80
   await exec({ command: 'curl -s https://a.example', description: 'Fetch the page' })
   await exec({ command: `curl -s https://b.example/${'x'.repeat(80)}\n| head`, description: 'Fetch the page' })
@@ -1710,8 +1760,143 @@ test("a blocked command's other fields make another call, and its line stays und
   )
   expect((await ui.find({ type: 'Text', text: `Q0b ${restart}` }))?.text).toBe(`[Blocked] Q0b ${restart} prod-db"?`)
   const about = await ui.find({ type: 'Text', text: 'Command: rm -rf /srv/data' })
-  expect(about?.text).toMatch(/^Why auto mode blocked it: Unauthorized Access\nenv: x+…\nCommand: rm -rf \/srv\/data$/)
+  expect(about?.text).toMatch(
+    /^Why auto mode blocked it: Unauthorized Access\nenv: x+…\nCommand: rm -rf \/srv\/data\nThe pane cannot draw the call whole, so it offers no Allow: /,
+  )
+  expect(await ui.find({ type: 'Button', key: 'Q0e:option:Allow' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: "Q0e:option:Don't allow" })).toBeDefined()
   await ui.unmount()
+})
+
+test("a blocked call's Allow quotes it whole, as its question draws it, and Add a rule asks for a rule", async ($, on) => {
+  const { prompts, setIdle } = engine(on)
+  mock.session(on)
+  on('tool.judge', () => ({ decision: 'deny', reason: 'Unauthorized Access' }))
+  on('model.complete', () => ({ value: { isAnswered: false, reason: 'empty-reply', usage: USAGE } }))
+  let kept: object[] = []
+  on('state.set', { plugin: 'questions', key: 'questions' }, (_, e, next) => {
+    kept = (e.value as { value: object[] }).value
+    return next(e)
+  })
+  await drawBand($, true)
+  setIdle(true)
+  const exec = (input: object) => $.tool.judge({ tool: 'mcp__ssh__exec', input, tool_use_id: 't1' } as never)
+  // A call within what the pane draws whole, its long fields beside the command included
+  const env = `PGHOST=prod-db ${'x'.repeat(400)} PGUSER=admin`
+  const command = `psql <<'EOF'\n${'SELECT 1;\n'.repeat(500)}EOF`
+  await exec({ env, command })
+  await exec({ command: 'rm -rf build' })
+  // and one past it
+  const longer = `echo ${'a'.repeat(10_000)}`
+  await exec({ command: longer })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const call = `env: ${env}\nCommand: ${command}`
+  expect((await ui.find({ type: 'Text', text: call }))?.text).toBe(
+    `Why auto mode blocked it: Unauthorized Access\n${call}`,
+  )
+  expect(await ui.find({ type: 'Text', text: longer })).toBeUndefined()
+  // A call the pane cannot draw whole offers no Allow, as the user approves only what it draws
+  expect(await ui.find({ type: 'Button', key: 'Q0c:option:Allow' })).toBeUndefined()
+  for (const [id, label] of [
+    ['Q0a', 'Allow'],
+    ['Q0b', 'Add a rule'],
+    ['Q0c', "Don't allow"],
+  ]) {
+    await ui.press({ key: `${id}:option:${label}` })
+    await ui.press({ key: `${id}:send` })
+  }
+  const allowed = '. I allow this exact call, so make it again unchanged'
+  expect(prompts[0]).toMatch(/^Q0a \(Allow the mcp__ssh__exec call that auto mode blocked, .*\?\): Allow\. /)
+  expect(prompts[0]?.endsWith(`?): Allow${allowed}:\n${call}`)).toBe(true)
+  expect(prompts[1]).toBe(
+    'Q0b (Allow the mcp__ssh__exec call that auto mode blocked, "rm -rf build"?): Add a rule. ' +
+      'Propose a rule that allows calls like this one, for me to approve before you write it, ' +
+      'in `autoMode.allow` of `~/.claude/settings.json`, as the classifier reads `autoMode` from no project settings, ' +
+      'keeping `"$defaults"` in the list, as one without it drops the built-in rules, ' +
+      'and make the call again once the rule is written, for the classifier to check it again.',
+  )
+  // Once the answer enters, the list keeps the call no longer, whose question names it in its line
+  expect(kept.map(one => 'quoted' in one || 'cut' in one)).toEqual([false, false, false])
+  expect(kept.map(one => JSON.stringify(one).includes('PGUSER=admin'))).toEqual([false, false, false])
+  expect(await ui.find({ type: 'Text', text: 'Command: echo' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'The pane cannot draw the call whole' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test("a blocked call's question kept from before it held its quote takes it once the call is blocked again", async ($, on) => {
+  const { prompts, setIdle } = engine(on)
+  mock.session(on)
+  on('tool.judge', () => ({ decision: 'deny', reason: 'Unauthorized Access' }))
+  on('model.complete', () => ({ value: { isAnswered: false, reason: 'empty-reply', usage: USAGE } }))
+  // Stand in for an earlier version, which stored the question without the quote
+  let isOld = true
+  let writes = 0
+  on('state.set', { plugin: 'questions', key: 'questions' }, (_, e, next) => {
+    const given = e.value as { shape: string; value: Record<string, unknown>[] }
+    if (!isOld) return next(e)
+    writes += 1
+    return next({ ...e, value: { ...given, value: given.value.map(({ quoted, ...one }) => one) } } as never)
+  })
+  const judge = () => $.tool.judge({ tool: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 't1' } as never)
+  await drawBand($, true)
+  setIdle(true)
+  await judge()
+  isOld = false
+  expect(writes).toBeGreaterThan(0)
+  await judge()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'Q0a:option:Allow' })
+  await ui.press({ key: 'Q0a:send' })
+  expect(prompts).toEqual([
+    'Q0a (Allow the Bash call that auto mode blocked, "rm -rf build"?): Allow. ' +
+      'I allow this exact call, so make it again unchanged:\nCommand: rm -rf build',
+  ])
+  await ui.unmount()
+})
+
+test("a blocked call's question kept from before, for a call longer than the pane draws whole, takes its options once blocked again", async ($, on) => {
+  const { setIdle } = engine(on)
+  mock.session(on)
+  on('tool.judge', () => ({ decision: 'deny', reason: 'Unauthorized Access' }))
+  on('model.complete', () => ({ value: { isAnswered: false, reason: 'empty-reply', usage: USAGE } }))
+  // Stand in for an earlier version, which offered Allow for every call and held no cut call
+  let isOld = true
+  on('state.set', { plugin: 'questions', key: 'questions' }, (_, e, next) => {
+    const given = e.value as { shape: string; value: Record<string, unknown>[] }
+    if (!isOld) return next(e)
+    const options = [{ label: 'Allow' }, { label: "Don't allow" }]
+    return next({
+      ...e,
+      value: { ...given, value: given.value.map(({ cut, ...one }) => ({ ...one, options })) },
+    } as never)
+  })
+  const judge = () =>
+    $.tool.judge({ tool: 'Bash', input: { command: `echo ${'a'.repeat(10_000)}` }, tool_use_id: 't1' } as never)
+  await drawBand($, true)
+  setIdle(true)
+  await judge()
+  isOld = false
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', key: 'Q0a:option:Allow' })).toBeDefined()
+  await ui.unmount()
+  await judge()
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', key: 'Q0a:option:Allow' })).toBeUndefined()
+  expect(
+    await ui.find({ type: 'Text', text: 'The pane cannot draw the call whole, so it offers no Allow' }),
+  ).toBeDefined()
+  await ui.unmount()
+})
+
+test("only a blocked call's answers ask more of Claude, and Allow quotes what the question holds of it", () => {
+  const options = [{ label: 'Allow' }, { label: 'Add a rule' }]
+  const asked = { id: 'Q1', question: 'Q1?', options }
+  expect(promptOf(asked, 'Allow')).toBe('Q1 (Q1?): Allow')
+  expect(promptOf(asked, 'Add a rule')).toBe('Q1 (Q1?): Add a rule')
+  // A blocked call's question kept from before it held its quote
+  const blocked = { id: 'Q1a', question: 'Q1a?', options, call: 'Bash 00' }
+  expect(promptOf(blocked, 'Allow')).toBe('Q1a (Q1a?): Allow')
+  expect(promptOf({ ...blocked, quoted: 'Command: ls' }, 'No, wait')).toBe('Q1a (Q1a?): No, wait')
 })
 
 test("a blocked call's answer waits for the turn to end, and its question keeps its ID beside Claude's", async ($, on) => {
@@ -1783,7 +1968,10 @@ test("a blocked call's answer waits for the turn to end, and its question keeps 
   await ui.press({ key: 'Q0a:option:Allow' })
   const enter = hold()
   await ui.press({ key: 'Q0a:send' })
-  expect(prompts).toEqual([`Q0a (${blocked}): Allow`])
+  // It keeps the call to quote, as it was passed again
+  expect(prompts).toEqual([
+    `Q0a (${blocked}): Allow. I allow this exact call, so make it again unchanged:\nCommand: rm -rf build`,
+  ])
   expect(panes.get('questions')).toBe("Claude's Qs (1)")
 
   // The same call blocked again meanwhile adds no question, and Claude is told the answer comes

@@ -205,6 +205,12 @@ function definedOf<T extends object>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T
 }
 
+// Return a blocked call's question without the call, quoted or cut, once it is answered,
+// as only its open question draws it
+function uncalledOf(one: Question): Question {
+  return definedOf({ ...one, quoted: undefined, cut: undefined })
+}
+
 // Draw a question's answer field anew with the text given, which the plugin set
 function retype(id: string, text: string): void {
   fields.set(id, { text, times: (fields.get(id)?.times ?? 0) + 1 })
@@ -260,6 +266,8 @@ export function questionsOf(list: unknown[], isStored = false): Question[] {
         isSent: isStored && one.isSent === true ? true : undefined,
         isUnread: isStored && one.isUnread === true ? true : undefined,
         call: isStored && typeof one.call === 'string' ? one.call : undefined,
+        quoted: isStored && typeof one.quoted === 'string' ? one.quoted : undefined,
+        cut: isStored && typeof one.cut === 'string' ? one.cut : undefined,
         place: isStored && Number.isFinite(one.place) ? (one.place as number) : undefined,
         askedAt: isStored && Number.isFinite(one.askedAt) ? (one.askedAt as number) : undefined,
         isRewound: isStored && one.isRewound === true ? true : undefined,
@@ -285,7 +293,9 @@ function arrivedOf(one: Question, old?: Question): Question {
 // a question the user asked whose words or answer changed, as by a follow-up merged in,
 // takes a place past every other place but below the next number, which User's Qs draws it at,
 // as the newest, but for one no longer to answer,
-// a blocked call's question passed again keeps its call,
+// a blocked call's question passed again keeps the plugin's words and its call, quoted or cut,
+// taking only its answer, as Allow quotes the call the plugin put to the user,
+// and drops the call once passed answered, as the open question alone draws it,
 // one whose answer the user sent stays so while the model passes it with that answer,
 // and each question keeps the time the pane first held it, which a new one takes from now.
 export function mergedOf(held: Question[], passed: Question[], now: number): Question[] {
@@ -302,12 +312,15 @@ export function mergedOf(held: Question[], passed: Question[], now: number): Que
       moved.push({ ...old, id: `Q${++free}`, place: placeOf(old) })
       return { ...addedOf(one), place: (top + highest + 1) / 2 }
     }
+    const isSent = old.isSent && one.answer === old.answer ? true : undefined
+    if (old.call !== undefined) {
+      const kept = one.answer === undefined ? old : uncalledOf(old)
+      return definedOf({ ...kept, answer: one.answer, isSent, isRewound: undefined })
+    }
     const isChanged =
       one.isUsers === true && one.answer !== '' && (one.question !== old.question || one.answer !== old.answer)
     const place = isChanged ? (top + highest + 1) / 2 : old.place
-    const isSent = old.isSent && one.answer === old.answer ? true : undefined
-    const arrived = definedOf({ ...arrivedOf(one, old), place, askedAt: old.askedAt, isSent })
-    return old.call === undefined ? arrived : { ...arrived, call: old.call }
+    return definedOf({ ...arrivedOf(one, old), place, askedAt: old.askedAt, isSent })
   })
   const added = passed.filter(one => !held.some(old => old.id === one.id)).map(addedOf)
   return [...merged, ...added, ...moved].sort((a, b) => numberOf(a) - numberOf(b))
@@ -557,7 +570,9 @@ export function lengthOf(one: Question, columns: number): number {
     drawn.length === 0 ? text : drawn.map(piece => piece.text).join('')
   const runs = pieces.flatMap(piece => piece.runs ?? [])
   const texts = [one.header, one.id, one.question, textOf(answered, one.answer)]
-  if (isOpen) texts.push(one.about && one.call === undefined ? narrowedOf(one.about, columns) : one.about)
+  if (isOpen) {
+    texts.push(one.about && one.call === undefined ? narrowedOf(one.about, columns) : one.about, one.quoted, one.cut)
+  }
   if (!isOpen) texts.push(textOf(about, one.about))
   if (isOpen) for (const option of one.options) texts.push(option.label, option.label, option.description)
   const isAll = one.multiSelect === true && one.options.length > 1
@@ -819,6 +834,14 @@ function cutOf(text: string, most: number): string {
 // The words in front of Haiku's summary in what a blocked call's question is about
 const SUMMED = "Haiku's summary: "
 
+// The most characters of a blocked call that its question draws whole and Allow quotes
+const QUOTED = 10_000
+
+// The line that ends the cut call that the open question of a blocked call longer than that draws
+const UNQUOTED =
+  'The pane cannot draw the call whole, so it offers no Allow: ' +
+  'read the call in the transcript, and allow it in a message of your own.'
+
 // Return what tells a blocked call:
 // its tool and the SHA-256 of its whole input as JSON, which stays short however long the input,
 // without the description Claude gave its command, which may change while the call does not
@@ -836,9 +859,14 @@ async function callOf(call: { tool: string; input: unknown }): Promise<string> {
 // as two commands may share a description, else by its command or its input's fields on one line,
 // as another tool's description field may hold what the call sends,
 // and by the fields beside a command on one line, so that two calls of one command read apart,
-// and says what the call does, why auto mode blocked it,
-// and its command, after its other fields but its description, as they may change where it runs,
-// cut to 300 so that the command's line stays, or else its input, cut to 600
+// and says what the call does and why auto mode blocked it,
+// and holds the call whole, which the open question draws under that and the answer Allow quotes,
+// as the user approves only what the pane draws:
+// its command, after its other fields but its description, as they may change where it runs,
+// or else its input.
+// A call longer than the pane draws whole has no quote and no Allow,
+// and its open question draws it cut instead, its fields beside a command to 300,
+// so that the command's line stays, and all of it to 600, and then says so
 function blockedOf(
   call: { tool: string; input: unknown },
   reason: string | undefined,
@@ -863,26 +891,73 @@ function blockedOf(
       : named === ''
         ? ''
         : `, "${cutOf(named, 200)}"`) + (others === '' ? '' : `, with "${cutOf(others, 200)}"`)
-  const given =
+  const givenOf = (others: string) =>
     typeof command === 'string'
-      ? [cutOf(beside.join('\n'), 300), `Command: ${command}`].filter(line => line !== '').join('\n')
+      ? [others, `Command: ${command}`].filter(line => line !== '').join('\n')
       : `Input:\n${fields.join('\n')}`
+  const whole = givenOf(beside.join('\n'))
+  const isQuoted = whole.length <= QUOTED
   const lines = [
     summary === '' ? '' : `${SUMMED}${summary}`,
     `Why auto mode blocked it: ${reason === undefined || reason === '' ? 'it gave no reason' : reason}`,
-    cutOf(given, 600),
   ]
+  const allow = {
+    label: ALLOW,
+    description:
+      'Claude makes the call again unchanged, ' +
+      'and auto mode reads your answer, which quotes it whole, as your approval',
+  }
   return {
     id,
     header: 'Blocked',
     question: `Allow the ${call.tool} call that auto mode blocked${said}?`,
     about: lines.filter(line => line !== '').join('\n'),
     call: key,
+    quoted: isQuoted ? whole : undefined,
+    cut: isQuoted ? undefined : `${cutOf(givenOf(cutOf(beside.join('\n'), 300)), 600)}\n${UNQUOTED}`,
     options: [
-      { label: 'Allow', description: 'Claude makes the call again, and auto mode reads your answer as your approval' },
+      ...(isQuoted ? [allow] : []),
       { label: "Don't allow", description: 'Claude goes on without the call' },
+      {
+        label: RULE,
+        description:
+          'Claude proposes a rule of auto mode that allows calls like it, for you to approve, ' +
+          'then makes the call again',
+      },
     ],
   }
+}
+
+// The answers to a blocked call's question that ask more of Claude than the answer says
+const ALLOW = 'Allow'
+const RULE = 'Add a rule'
+
+// Return the prompt that sends an answer to a question:
+// its ID, the question and the answer, and for a blocked call's question,
+// what the answer asks of Claude:
+// for Allow, when the question holds the call's quote,
+// which the question of a call longer than the pane draws whole
+// and one stored before the plugin quoted calls lack,
+// to make the call again unchanged, quoted whole,
+// as auto mode reads a message as the user's approval only of the exact call it names,
+// and for Add a rule, to propose a rule of auto mode for the user to approve
+// and to make the call again once the rule is written, for the classifier to check it again,
+// as the plugin asked the question, and Claude does not know what its options mean
+export function promptOf(one: Question, answer: string): string {
+  const said = `${one.id} (${one.question}): ${answer}`
+  if (one.call === undefined) return said
+  if (answer === ALLOW && one.quoted !== undefined) {
+    return `${said}. I allow this exact call, so make it again unchanged:\n${one.quoted}`
+  }
+  if (answer === RULE) {
+    return (
+      `${said}. Propose a rule that allows calls like this one, for me to approve before you write it, ` +
+      'in `autoMode.allow` of `~/.claude/settings.json`, as the classifier reads `autoMode` from no project settings, ' +
+      'keeping `"$defaults"` in the list, as one without it drops the built-in rules, ' +
+      'and make the call again once the rule is written, for the classifier to check it again.'
+    )
+  }
+  return said
 }
 
 // Return Haiku's summary of a call auto mode blocked, in a sentence, or empty for none,
@@ -1066,7 +1141,7 @@ async function send($: EngineInterface, id: string): Promise<void> {
       return
     }
     sending.set(id, answer)
-    const prompt = `${id} (${one.question}): ${answer}`
+    const prompt = promptOf(one, answer)
     const isIdle = (await $.session.info()).state?.status === 'idle'
     const submitted = (
       isIdle || one.call !== undefined
@@ -1083,6 +1158,8 @@ async function send($: EngineInterface, id: string): Promise<void> {
 }
 
 // Wait for the answer sent to a question to enter, keeping it answered meanwhile,
+// drop the call a blocked call's question draws, quoted or cut, once it does,
+// as the list need keep it no longer,
 // and make the question one to answer again, with the answer the user gave, when it does not,
 // unless the model passed it since
 async function afterSent(
@@ -1095,7 +1172,13 @@ async function afterSent(
 ): Promise<void> {
   try {
     const sent = await submitted
-    if (sent.drop === undefined) return
+    if (sent.drop === undefined) {
+      const isCalled = (one: Question) =>
+        one.id === id && one.answer === answer && (one.quoted !== undefined || one.cut !== undefined)
+      if (!(await read($, questions)).some(isCalled)) return
+      await setList($, held => held.map(each => (isCalled(each) ? uncalledOf(each) : each)))
+      return
+    }
     sending.delete(id)
     $.ui.toast(`The answer was not sent: ${sent.drop}`)
     let isReopened = false
@@ -1230,7 +1313,8 @@ export const register: Register = on => {
       const one = { ...blockedOf(e, judged.reason, addedIdOf(held), key, summaries.get(key)), askedAt: now }
       const isDue = (each: Question) => each.answer === undefined || sending.has(each.id)
       const old = sideOf(held, CLAUDES).find(each => each.call === one.call && isDue(each))
-      asked = old === undefined ? one : { ...old, about: one.about }
+      asked =
+        old === undefined ? one : { ...old, about: one.about, options: one.options, quoted: one.quoted, cut: one.cut }
       isNew = old === undefined
       return isNew ? [...held, one] : held.map(each => (each === old ? asked : each))
     })
@@ -1594,13 +1678,12 @@ export const register: Register = on => {
           return (
             <Box flexDirection="column" marginBottom={1}>
               {drawHeading({ Box, Text }, one, false, now)}
-              {one.about !== undefined &&
-                one.about !== '' &&
-                (one.call === undefined ? (
-                  <Markdown text={narrowedOf(one.about, columns)} />
-                ) : (
-                  <Text>{one.about}</Text>
-                ))}
+              {one.call !== undefined && (
+                <Text>{[one.about, one.quoted, one.cut].filter(text => text).join('\n')}</Text>
+              )}
+              {one.call === undefined && one.about !== undefined && one.about !== '' && (
+                <Markdown text={narrowedOf(one.about, columns)} />
+              )}
               <Box flexDirection="column">
                 {one.multiSelect && one.options.length > 1 && (
                   <Button

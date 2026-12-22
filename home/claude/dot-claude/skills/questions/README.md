@@ -77,7 +77,10 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   and its command's start, as two commands may share a description,
   else by its command or input, and by the fields beside a command,
   and under it says what the call does, in a sentence Haiku writes from its input once it comes,
-  why the classifier blocked it, and its command, after the fields beside it, or its input.
+  and why the classifier blocked it, and while it is open, the call whole:
+  its command, after the fields beside it, or its input.
+  A call past 10,000 characters draws cut instead, and offers no Allow,
+  as the user approves only what the pane draws.
   Its ID is the highest number with a letter after it, such as `Q3a`, which Claude never takes,
   and the plugin tells Claude that ID.
   The same call blocked again, whatever the description Claude gave its command and the reason,
@@ -85,6 +88,16 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   and the open one shows the latest reason.
   Its answer goes as the user's own act, which auto mode reads as the user allowing the call or not,
   so one sent while Claude works waits for the turn to end.
+  Allow quotes the call whole and asks Claude to make it again unchanged,
+  as auto mode reads a message as the user's approval only of the exact call it names,
+  and the question drops the call once the answer enters or the model passes it answered.
+  The model passing such a question again changes only its answer,
+  so that the pane draws the call that Allow quotes.
+  Add a rule asks Claude to propose a rule for the user to approve,
+  in `autoMode.allow` of `~/.claude/settings.json`,
+  as the classifier reads `autoMode` from no project settings, keeping `"$defaults"` in the list,
+  as one without it drops the built-in rules,
+  and to make the call again once the rule is written, for the classifier to check it again.
 - A pane's tab counts what waits for the user there:
   the questions to answer in Claude's Qs, and the unread answers in User's Qs.
 - Before a compaction of the main conversation, the plugin tells the summarizer:
