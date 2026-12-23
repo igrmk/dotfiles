@@ -33,7 +33,7 @@ const BOARD = {
   },
   severities: { critical: { A: 1 }, major: { B: 20, C: 30 }, minor: { A: 100, XIG: 3 } },
   categories: {
-    correctness: { A: 80 }, robustness: { B: 3 }, efficiency: { C: 2 }, simplification: { A: 4 },
+    correctness: { A: 80 }, security: { B: 2 }, robustness: { B: 3 }, efficiency: { C: 2 }, simplification: { A: 4 },
     consistency: { C: 20 }, style: { B: 10 }, 'test-coverage': { A: 1 }, docs: { A: 90, XIG: 3 },
   },
   isPaused: true, pausedWindow: 'five_hour', weekLimit: 99, fiveHourLimit: 95,
@@ -280,7 +280,7 @@ for (const [name, board, heading] of [
     }
     const categories = lines.find(line => line.startsWith('CATEGORY'))
     // Two spaces at most between the columns' names, and the spare columns in the label's
-    expect(categories).toBe('CATEGORY    correct  robust  efficiency  simplify  consistency  style  tests  docs')
+    expect(categories).toBe('CATEGORY   correct  secure  robust  efficient  simple  consist  style  tests  docs')
     const findings = lines.find(line => line.startsWith('FINDINGS'))
     expect(findings).toBe(heading)
     expect([categories?.length, findings?.length]).toEqual([82, 82])

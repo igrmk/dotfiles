@@ -421,7 +421,8 @@ or for a task of several repositories "Result for snapshots <commit>, <commit>."
 and open no other report so.
 Render each finding per the format-findings skill, as ## A12. <summary> (<category>, <severity>),
 with its category from that skill's list:
-correctness, robustness, efficiency, simplification, consistency, style, test-coverage or docs,
+correctness, security, robustness, efficiency, simplification, consistency, style, test-coverage
+or docs,
 and its severity critical, major or minor, as that skill defines them,
 with a judgment call or plausible mark after it where that skill calls for one.
 Report every finding without checking whether another reviewer has raised it,

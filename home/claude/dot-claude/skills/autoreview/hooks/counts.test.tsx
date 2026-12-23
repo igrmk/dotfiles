@@ -26,14 +26,18 @@ test('countsOf counts the findings by status, severity and category, each by let
       finding('B1', 'fixed', 'docs', 'major'),
       finding('B2', 'question', 'style', 'minor, plausible'),
       finding('XTY1', 'declined', 'robustness', 'major'),
+      finding('XTY2', 'fixed', 'security', 'minor'),
     ),
   )
   expect(counts).toEqual({
-    statuses: { open: { A: 1 }, fixed: { A: 1, B: 1 }, question: { B: 1 }, declined: { XTY: 1 } },
-    severities: { critical: { A: 1 }, minor: { A: 1, B: 1 }, major: { B: 1, XTY: 1 } },
-    categories: { correctness: { A: 1 }, docs: { A: 1, B: 1 }, style: { B: 1 }, robustness: { XTY: 1 } },
+    statuses: { open: { A: 1 }, fixed: { A: 1, B: 1, XTY: 1 }, question: { B: 1 }, declined: { XTY: 1 } },
+    severities: { critical: { A: 1 }, minor: { A: 1, B: 1, XTY: 1 }, major: { B: 1, XTY: 1 } },
+    categories: {
+      correctness: { A: 1 }, docs: { A: 1, B: 1 }, style: { B: 1 }, robustness: { XTY: 1 },
+      security: { XTY: 1 },
+    },
     uncounted: [],
-    ratedAs: { A1: 'critical', A2: 'minor', B1: 'major', B2: 'minor', XTY1: 'major' },
+    ratedAs: { A1: 'critical', A2: 'minor', B1: 'major', B2: 'minor', XTY1: 'major', XTY2: 'minor' },
   })
 })
 

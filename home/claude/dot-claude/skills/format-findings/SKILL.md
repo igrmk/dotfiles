@@ -47,8 +47,10 @@ Every rendered finding carries every field:
 - Put each field in a bullet with a bold label,
   indenting its continuation lines by two spaces.
 - `Path:` is repo-relative `file:line` and points at the line the finding anchors to.
-- Category is one of these slugs: correctness, robustness, efficiency, simplification,
-  consistency, style, test-coverage and docs, where docs take in code comments and commit messages.
+- Category is one of these slugs: correctness, security, robustness, efficiency, simplification,
+  consistency, style, test-coverage and docs,
+  where security is what lets someone run, read, change or block what they should not,
+  and docs take in code comments and commit messages.
   When none of them fits a finding, give it the closest,
   and report as another finding that this list lacks a category for it.
 - Severity comes after the category:

@@ -213,11 +213,12 @@ function unfenced(text: string): string {
   return lines.map((line, i) => (blank.has(i) ? ' '.repeat(line.length) : line)).join('\n')
 }
 // The categories in the order of the format-findings skill's list,
-// by the names the categories table gives their columns, words of 4 to 11 characters,
-// so that the table fits COLUMNS, as all eight in full take 94 columns even at gaps of one space
+// by the names the categories table gives their columns, words of 4 to 9 characters,
+// so that the table keeps its gaps of two spaces at COLUMNS,
+// as all nine in full take 103 columns even at gaps of one space
 const CATEGORIES: Record<string, string> = {
-  correctness: 'correct', robustness: 'robust', efficiency: 'efficiency', simplification: 'simplify',
-  consistency: 'consistency', style: 'style', 'test-coverage': 'tests', docs: 'docs',
+  correctness: 'correct', security: 'secure', robustness: 'robust', efficiency: 'efficient',
+  simplification: 'simple', consistency: 'consist', style: 'style', 'test-coverage': 'tests', docs: 'docs',
 }
 // The statuses in the order of the review file's status lines, per the review-file skill,
 // by the names the findings table gives their columns, of 4 to 6 characters,
