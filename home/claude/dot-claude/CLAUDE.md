@@ -45,6 +45,9 @@
 - Never read another machine's Claude Code data.
 - Don't guess why another Claude session or a subagent does something: ask it,
   even when the user asks you why.
+- Give every long command a time limit, a subagent's commands included,
+  and check at a set time that background work still makes progress,
+  rather than only wait for it to end.
 - Answer each question sent mid-turn at the end of that turn's final message,
   unless the `questions` plugin's panes show it with its answer.
 - Say things as simply as possible.
