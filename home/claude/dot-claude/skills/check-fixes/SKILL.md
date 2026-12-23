@@ -45,7 +45,7 @@ check that first and most closely, and still check the rest.
 
 Of a review file, read only the findings the request names
 and those whose `- Status:` field is open, question, disputed or posted,
-which `grep -n -i -E '^- Status: (open|question|disputed|posted)[[:space:]]*$'` finds,
+which `grep -n -i -E '^- Status:[[:space:]]*(open|question|disputed|posted)[[:space:]]*$'` finds,
 in any case, as a file in an older layout capitalizes its statuses,
 as a long review holds more findings than a context does.
 When the request names a file that holds those findings whole, read that file instead,

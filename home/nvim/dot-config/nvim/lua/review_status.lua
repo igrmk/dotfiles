@@ -92,14 +92,15 @@ local function on_win(_, _, buf, toprow, botrow)
     if not vim.api.nvim_buf_get_name(buf):match('%.review$') then return false end
     local lines = vim.api.nvim_buf_get_lines(buf, toprow, botrow + 1, false)
     for i, line in ipairs(lines) do
-        local col, status = line:match('^%- Status: ()(%a+)%s*$')
+        local col, status = line:match('^%- Status:%s*()(%a+)%s*$')
         -- A status is lowercase, or capitalized in an older review file
         local group = status and groups[status:lower()]
         -- In an older review file, a severity may have a mark after it,
         -- as `minor, judgment call` or `major, plausible`
         if not group then
-            col, status = line:match('^%- Severity: ()(%a+)')
-            group = severities[status]
+            local rest
+            col, status, rest = line:match('^%- Severity:%s*()(%a+)%s*(.*)$')
+            group = (rest == '' or rest and rest:sub(1, 1) == ',') and severities[status]
         end
         if group then
             vim.api.nvim_buf_set_extmark(buf, ns, toprow + i - 1, col - 1, {
