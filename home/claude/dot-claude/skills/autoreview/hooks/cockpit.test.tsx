@@ -174,7 +174,8 @@ for (const pane of [COCKPIT, FINDINGS]) {
   }
 }
 
-// The usage rows' states, bold and yellow where they say that the review is paused, and gray elsewhere:
+// The usage rows' states, bold and yellow where they say that the review is paused,
+// and gray elsewhere:
 // BOARD's 5-hour window is at 94.6% and its week at 60%, but for the reading given
 const atLimit = { kind: 'five_hour', percentUsed: 94, resetsAt: now + 4e6 }
 for (const [name, board, fiveHour, week, reading] of [
@@ -237,6 +238,25 @@ test('the rounds table shows a reviewer the user paused as paused, once it is id
   expect(['A', 'B', 'C', 'D', 'E', 'F'].map(statesOf)).toEqual([
     ['verifying', undefined], ['finishing', undefined], ['paused', 'warning'], ['paused', 'warning'], ['finished', undefined],
     ['failed', 'error'],
+  ])
+})
+
+test("the rounds table gives a talk's or a finishing's own time, and the last round's before it", async (...args) => {
+  // Also with the time of a paused round, which is not its last one
+  const free = { task: undefined, roundAt: undefined, roundSince: undefined, since: now - 15e5, lastRoundMs: 7e5 }
+  const reviewers = [
+    { ...reviewer('A', 'busy'), since: now - 3e4 },
+    { ...reviewer('B', 'busy'), ...free, isTalking: true },
+    { ...reviewer('C', 'busy'), ...free },
+    { ...reviewer('D', 'idle'), ...free, since: undefined },
+  ]
+  const lines = await drawn(args, { ...BOARD, reviewers, isPaused: false, pausedWindow: undefined }, COCKPIT, 82)
+  const rounds = lines.slice(lines.findIndex(line => line.startsWith('ROUND')))
+  expect(['A', 'B', 'C', 'D'].map(label => rounds.find(line => line.startsWith(`${label} `)))).toEqual([
+    expect.stringMatching(/^A +37 +verifying +\S+ +1m 00s +3m 20s /),
+    expect.stringMatching(/^B +37 +talking +\S+ +25m 00s +11m 40s /),
+    expect.stringMatching(/^C +37 +finishing +\S+ +25m 00s +11m 40s /),
+    expect.stringMatching(/^D +37 +finished +\S+ +1m 40s +3m 20s /),
   ])
 })
 

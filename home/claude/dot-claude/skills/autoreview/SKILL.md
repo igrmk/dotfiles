@@ -95,7 +95,8 @@ while, for two reviews in different folders that share a name,
 the letter rule of the "Start a reviewer" section keeps their worktrees apart.
 A repository of the work that shares its main worktree with one before it in the target,
 as another worktree of it, adds `-<folder>` to that path,
-`<folder>` being the name of its own folder.
+`<folder>` being the name of its own folder,
+and `-2`, `-3` and so on after it, the lowest that is free, where that path is taken.
 The worktrees stay from task to task,
 as moving one to the next snapshot rewrites only the files that changed and keeps what git ignores,
 such as installed dependencies and build caches.
@@ -263,16 +264,20 @@ Once it goes on:
 - Take the snapshot of its last task from its entry in the stats file:
   the `snapshots` of the last of its `tasks`, else its `lastSnapshots`.
 - Write it a round file of its own, per the "When findings arrive" section,
-  with the ID of every finding in the round files kept for it and of each one that its report names,
+  when there is any finding to put in it, with the ID of every finding
+  in the round files kept for it and of each one that its report names,
   as the review file holds what became of each since.
-- Send it one task: its paused task as above, or a report when it has none,
-  with every change since that snapshot added, whatever the other reviewers have checked of it,
-  below these lines:
+- Send it one task, which opens as any other:
+  its paused task as above, or a report when it has none.
+  Put these lines right below its findings line, or the review file's line when it has none,
+  with no empty line before them, as the `autoreview` plugin reads the first one only there,
+  and below them every change since that snapshot, whatever the other reviewers have checked of it:
 
   ```
   You were paused while the other reviewers went on.
   Compare <the snapshot of its last task> with <commit>.
-  Check all that changed between them, and each finding of the round file, as nobody did it for you.
+  Check all that changed between them, and each finding of the round file, if there is one,
+  as nobody did it for you.
   ```
 
 - Send it at the snapshot of the others' newest task, as another snapshot would start a round,
@@ -282,7 +287,8 @@ Once it goes on:
 - Have it go on with a paused `/code-review` alone, at that task's own snapshot, as above,
   and keep the files for it until its result is back.
   Then send it a report of every change since that snapshot,
-  with the lines above and a round file of its own, as these items say.
+  with the lines above, and a round file of its own when there is any finding to put in it,
+  as these items say.
 - Send it nothing when it has no paused task and missed no report.
 
 ## Arguments of `add`
@@ -735,13 +741,8 @@ but for these differences:
 
 - When the plugin says it has done nothing for a while,
   read the end of `<review>.<name>.codex-events.jsonl`, which holds what Codex did.
-  When it is stuck, stop its background command with TaskStop, then send it this message:
-
-  ```
-  Go on.
-  <what was stuck>. Go on with your task, and say in your report that you have.
-  ```
-
+  When it is stuck, stop its background command with TaskStop,
+  then send it its message again, as after a failed run, with what was stuck added at its end.
 - It has no live context to render, so neither adopt nor replace one: add another.
 - Its row in the Cockpit counts its tokens as each run ends, and leaves its cost and context empty.
   The usage limits count Claude's plan alone, but their pauses pause it as well.
@@ -821,10 +822,8 @@ but for these differences:
   waits for the user's OK: ask the user.
   So does a judgment call whose choice is the user's.
   So does a fix that changes the permissions or other settings,
-  or a part of a `CLAUDE.md` that the reviewed work leaves alone, such as by adding a rule,
-  which a reviewer's finding cannot authorize;
-  a fix to the lines that the reviewed work changes in a `CLAUDE.md` goes ahead,
-  since the user asked for that change.
+  or that adds a rule to a `CLAUDE.md` or changes one, also one that the reviewed work adds,
+  which a reviewer's finding cannot authorize: ask with the rule's exact text.
   Each finding that waits only on the user's decision is Question until the user answers,
   with a `- Progress:` field saying what it asks, per the `review-file` skill.
   Call it a question for the user, not something the review waits on, as it holds nothing up:
@@ -996,15 +995,6 @@ Take the repositories in the order the target names them:
   one review of them all finds what it would in each,
   where a review per repository multiplies the cost by their number.
 
-A session with several review files, as from before a split of the work counted as one review,
-merges them into the first:
-move the others' findings and checkout items into it,
-and their settings files' reviewers and `target` entries into its settings file,
-taking them out of the others, so that the plugin finds the first alone.
-For a Codex reviewer moved so, rename its two files to the first review's name,
-and move its worktrees to it with `git worktree move`, in its settings file entry too,
-as the `codex-reviewer` script finds its thread and its worktrees by that name.
-
 ## Questions once nothing is left
 
 Once every reviewer with a task has handed back its result and nothing is left,
@@ -1028,6 +1018,8 @@ this session's context window estimated, with a `~`,
 until its first response since a start or a compaction,
 how long each reviewer's round under way has run, a paused one included, else its last,
 and the one before it,
+or while it talks or finishes with no task out, how long it has, a talk since the newest message,
+and its last round's time,
 how many new findings of each severity its last result gave,
 an unrated one under the severity that the review file gives it,
 as you assess the severity a finding lacks, per the `review-file` skill,
@@ -1115,7 +1107,10 @@ When the user asks for the panes while a reviewer runs, tell the user to pause t
 and once every reviewer that had a task out has confirmed its pause or handed back its result,
 tell the user to run `/tui fullscreen` and then resume the review.
 
-Claude Code loads the plugin as a session starts and on `/reload-plugins`, which only the user runs,
+Claude Code loads the plugin's module, `hooks/register.tsx`, again by itself once it changes,
+as after an edit, a merge or a pull, unless `CLAUDE_CODE_PLUGIN_DIR_WATCH` is `0`.
+Apart from that, it loads the plugin only as a session starts and on `/reload-plugins`,
+which only the user runs,
 so a session started before the plugin was installed, or before it had its agent type,
 shows no pane, or lacks the type, until the user runs `/reload-plugins` or restarts the session:
 ask the user for `/reload-plugins` when the user asks for the pane in such a session,

@@ -44,6 +44,9 @@ function fake() {
     if (range !== undefined) after.range(offset)
     return piece
   }
+  // The debug log's lines, and whether a move fails, as on a full disk
+  const logged: string[] = []
+  const moves = { failing: false }
   const $ = {
     fs: {
       read: async (path: string, range?: { offset?: number; length?: number }) => {
@@ -63,6 +66,7 @@ function fake() {
     process: {
       run: async ([command, from = '', to = '']: string[]) => {
         const file = files.get(from)
+        if (moves.failing) return { exitCode: 1, stderr: 'no space left\n' }
         if (command !== 'mv' || file === undefined) return { exitCode: 1 }
         files.delete(from)
         put(to, file.text)
@@ -71,9 +75,9 @@ function fake() {
       },
     },
     clock: { now: async () => clock },
-    ui: { log: () => undefined },
+    ui: { log: (line: string) => void logged.push(line) },
   } as unknown as Engine
-  return { $, files, put, failing, failOnce, unreadable, vanishing, badRanges, after, looks }
+  return { $, logged, files, put, failing, failOnce, unreadable, vanishing, badRanges, after, looks, moves }
 }
 
 // The paths of the review of a name: its review file, its settings file and its stats file
@@ -553,4 +557,19 @@ test("a stats file renamed from the old rounds file keeps each reviewer's last r
     'rw-c': { tasks: [], rounds: 2 },
     'rw-d': { tasks: [], rounds: 2, lastPauseAt: 9000 },
   })
+})
+
+test('a stats file whose move fails is logged, and the next write holds its change', async () => {
+  const { $, logged, files, put, moves } = fake()
+  const { review, settings, stats } = pathsOf('unmoved')
+  put(settings, '{}')
+  put(stats, JSON.stringify({ reviewers: {} }))
+  ;(await statsOf($, review)).roundAt = 3
+  moves.failing = true
+  await writeStats($)
+  expect(logged).toEqual([expect.stringContaining(`the stats file ${stats} was not written: no space left`)])
+  moves.failing = false
+  ;(await statsOf($, review)).turnEndAt = 4
+  await writeStats($)
+  expect(JSON.parse(files.get(stats)?.text ?? '{}')).toMatchObject({ roundAt: 3, turnEndAt: 4 })
 })

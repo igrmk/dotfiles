@@ -96,9 +96,101 @@ test('countsOf counts a status after a blank line under the heading, as Markdown
   expect(counts.uncounted).toEqual([])
 })
 
+test('countsOf counts no status below a line of other blanks than spaces, tabs and a return, as set-fields', () => {
+  const below = (line: string) => countsOf(file(`### A1. Spaced\n${line}\n- Status: open\n- Category: docs\n- Severity: minor`))
+  for (const line of [' ', '\t', '\r', ' \t\r']) expect(below(line).statuses).toEqual({ open: { A: 1 } })
+  for (const line of ['\x1c', '\x85', '\xa0', '\u2028', '  Text', ' \xa0', '\t\xa0\t']) {
+    expect(below(line).statuses).toEqual({})
+  }
+})
+
+// The statuses that a file with one finding of these lines counts
+const statusesOf = (heading: string, ...lines: string[]) =>
+  countsOf(file([`### ${heading}`, ...lines].join('\n'))).statuses
+
+test('countsOf takes no line of a comment for an MR for its field, as set-fields', () => {
+  for (const heading of ['A1. f.py:5', 'A1. `f.py:5`', 'A1. docs/Some Page.md:5', 'A1. The whole MR']) {
+    for (const line of ['- Rename: say what it holds', '- Path: where it went', '- Status: fixed', 'Text']) {
+      expect(statusesOf(heading, '- Status: posted', '', line, '- Status: open')).toEqual({ posted: { A: 1 } })
+    }
+    // A comment that lacks its status, and one whose text stands above it
+    expect(statusesOf(heading, 'Text', '- Status: fixed')).toEqual({})
+    for (const line of ['- Rename: say what it holds', '- round: 5', '-  Round: 5']) {
+      expect(statusesOf(heading, line, '- Status: fixed')).toEqual({})
+    }
+    // Its round and its marks, which a review file with reviewers gives it
+    for (const line of ['- Round: 5', '- Judgment call: yes', '- Confidence: plausible']) {
+      expect(statusesOf(heading, line, '- Status: fixed', '', '- Move it down')).toEqual({ fixed: { A: 1 } })
+    }
+  }
+})
+
+test("countsOf reads a finding's fields past the lines indented under them, as set-fields", () => {
+  // A wrapped line, and a fence indented in a field, with an empty line in it
+  const quoted = ['  ```', '  a', '', '- Status: fixed', '  ```']
+  const fence = ['  ```', '  a', '', '  ### B9. b', '  ```']
+  for (const under of [['  second'], ['\tsecond', '    third'], fence]) {
+    expect(statusesOf('A1. A summary', '- Progress: first', ...under, '- Status: open')).toEqual({ open: { A: 1 } })
+  }
+  // The line indented less ends that fence, as it ends the list item that holds it
+  expect(statusesOf('A1. A summary', '- Progress: first', ...quoted)).toEqual({ fixed: { A: 1 } })
+  // A fence at a line's start ends the fields
+  expect(statusesOf('A1. A summary', '- Progress: first', '```', 'a', '```', '- Status: open')).toEqual({})
+})
+
+test("fieldsOf ends a finding's fields at an empty line, but for a field that goes on below it", () => {
+  const labelsOf = (...lines: string[]) =>
+    fieldsOf(['### A1. A summary', ...lines].join('\n')).split('\n').map(line => /^- ([^:]+):/.exec(line)?.[1])
+  const table = ['', '  | a |', '  |---|', '', '  Text', '']
+  for (const own of ['Path', 'Details', 'Failure']) {
+    for (const next of ['Status', 'Progress', 'Failure', 'Fix']) {
+      expect(labelsOf(`- ${own}: a`, ...table, `- ${next}: b`, '- Round: 3')).toEqual([own, next, 'Round'])
+      // Also one after it, but only right below such a field
+      expect(labelsOf(`- ${own}: a`, `- ${next}: b`, ...table, '- Round: 3')).toEqual([own, next, 'Round'])
+      expect(labelsOf(`- ${own}: a`, ...table, `- ${next}: b`, '', '- Round: 3')).toEqual([own, next])
+      expect(labelsOf(`- ${own}: a`, '', `- ${next}: b`)).toEqual([own])
+    }
+  }
+  // The text of a comment for an MR may be indented
+  expect(labelsOf('- Status: open', '- Round: 3', ...table, '- Fix: b')).toEqual(['Status', 'Round'])
+})
+
+test('countsOf names the rating that a finding lacks though its summary ends in an anchor', () => {
+  const crash = '### A1. Crash at f.py:5\n- Status: open'
+  for (const [fields, lack] of [
+    ['- Category: docs\n- Severity: none', 'Severity'],
+    ['- Category: docs',                   'Severity'],
+    ['- Severity: minor',                  'Category'],
+  ]) {
+    expect(countsOf(file(`${crash}\n${fields}`)).uncounted).toEqual([`A1 has no \`- ${lack}:\` field of the list`])
+  }
+  // One with neither field reads as a comment, in a CRLF file too
+  const comment = file('### A1. f.py:5\n- Status: open\n\nMove it down')
+  for (const text of [comment, comment.replaceAll('\n', '\r\n')]) expect(countsOf(text).uncounted).toEqual([])
+})
+
+test('countsOf reads a status below each outcome field', () => {
+  for (const label of ['Declined', 'Disputed', 'Accepted', 'Progress', 'Fix']) {
+    expect(statusesOf('A1. A summary', `- ${label}: No`, '- Status: declined')).toEqual({ declined: { A: 1 } })
+  }
+})
+
+test('countsOf and newFindingsOf read no rating quoted in a finding\'s details', () => {
+  const details = '- Details: It says\n\n- Category: security\n- Severity: critical'
+  const counts = countsOf(file(`### A1. Quoted\n- Status: open\n${details}`))
+  expect([counts.categories, counts.severities]).toEqual([{}, {}])
+  // The heading's rating stays the one of a result's finding
+  expect(newFindingsOf(result(`### A1. Quoted (docs, minor)\n${details}`), undefined, 'A').found).toEqual({ minor: 1 })
+})
+
 test('countsOf reads no status quoted in a finding\'s details', () => {
-  const counts = countsOf(file('### A1. Quoted\n- Category: docs\n- Severity: minor\n- Details: It says\n\n- Status: open'))
-  expect(counts.uncounted).toEqual(['A1 has no `- Status:` field under the heading'])
+  for (const above of ['', '- Fix: b\n']) {
+    const block = `### A1. Quoted\n- Category: docs\n- Severity: minor\n- Details: It says\n\n${above}- Status: open`
+    const lack = 'has no `- Status:` field under the heading'
+    expect(countsOf(file(block)).uncounted).toEqual([`A1 ${lack}`])
+    // Nor in those of one with no letter in its ID
+    expect(countsOf(file(block.replace('A1', '1'))).uncounted).toEqual(expect.arrayContaining([`1 ${lack}`]))
+  }
 })
 
 test('countsOf names the first three findings of a lack and how many more have it', () => {
@@ -518,4 +610,34 @@ test('lacksStep starts anew at another key, and ends with none or in a turn', ()
 test('lacksStep tells a key once', () => {
   expect(lacksStep({ key: 'k', at: 0 }, 'k', 2 * M, false, 'k').isDue).toBe(false)
   expect(lacksStep({ key: 'k', at: 0 }, 'k', 2 * M, false, 'j').isDue).toBe(true)
+})
+
+test('countsOf takes an anchor whose path has spaces for a comment in any file', () => {
+  for (const heading of ['docs/Some Page.md:3', '`docs/Some Page.md:3`']) {
+    const comment = `### A1. ${heading}\n- Status: open\n\nThis page is out of date.`
+    for (const status of ['open', 'posted', 'fixed', 'declined']) {
+      expect(countsOf(`# Review\n\n${comment.replace('open', status)}\n`).uncounted).toEqual([])
+    }
+  }
+  // As is a posted finding with a summary, and no other
+  const summed = '### A1. One\n- Status: open\n'
+  expect(countsOf(`# Review\n\n${summed.replace('open', 'posted')}`).uncounted).toEqual([])
+  expect(countsOf(`# Review\n\n${summed}`).uncounted).toHaveLength(2)
+})
+
+test('countsOf gives the same key for the same lacks and headings in another order', () => {
+  const blocks = ['### A1. One\n- Status: open', '### G2. Two\n- Status: odd', '### B3. Three\n- Status: open', '### Notes', '### Ideas']
+  const keyOf = (all: string[]) => countsOf(`# Review\n\n${all.join('\n\n')}\n`).lacksKey
+  expect(keyOf(blocks)).toMatch('G2')
+  expect(keyOf([...blocks].reverse())).toBe(keyOf(blocks))
+  expect(keyOf(blocks.slice(1))).not.toBe(keyOf(blocks))
+})
+
+test('countsOf tells a review of comments for an MR by its header alone', () => {
+  const human = 'Each open finding is one comment to paste on its\nanchor line.'
+  const finding = `### A1. One\n- Status: open\n- Details: ${human}`
+  expect(countsOf(`# Review\n\n${human}\n\n${finding}\n`).isHumanReview).toBe(true)
+  expect(countsOf(`# Review\n\n${finding}\n`).isHumanReview).toBeUndefined()
+  // Also before its first finding
+  expect(countsOf(`# Review\n\n${human}\n`).isHumanReview).toBe(true)
 })

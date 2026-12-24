@@ -213,8 +213,10 @@ test('a call made while a new stats file reads the review file gets the same sta
 
 test('a later review of a file whose findings carry rounds counts on past them', async () => {
   const { $, files, put, review, settings, stats } = await underWay('rounds')
-  // A round in a fence, as a quoted layout, counts as none
-  put(review, '### A1. One\n- Round: 0\n\n### A2. Two\n- Round: 7\n\n```\n- Round: 99\n```\n')
+  // A round in a fence, as a quoted layout, or in the text of a comment for an MR counts as none
+  const comment = '### A3. a.ts:5\n- Status: posted\n- Round: 3\n\n- Round: 98\n'
+  // An ID may lack its letter
+  put(review, `### A1. One\n- Round: 0\n\n### 2. Two\n- Round: 7\n\n\`\`\`\n- Round: 99\n\`\`\`\n\n${comment}`)
   files.delete(settings)
   files.delete(stats)
   await forgetEnded($, review)

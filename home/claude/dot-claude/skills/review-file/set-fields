@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -X utf8
 """Set fields of a review file's findings, and rebuild the status lines of its "Status" section.
 
 Usage: set-fields <review file> [<ID> <field> <text>]...
@@ -9,31 +9,44 @@ A text keeps its line breaks, and each later line gets two spaces to stand under
 so pass it wrapped per the reflow skill to the width it will have in the file,
 counting its label and those spaces, which its later lines leave out,
 keeping only their indent under the field's text, as two spaces for a nested item's wrapped line,
-and with no empty line, which would end the field.
+and with an empty line only where the field goes on below one, as told below.
 A new field goes where the review-file skill puts it:
 declined, disputed, accepted and progress right after the Path field, in that order,
-status right after the heading, and fix after the last field.
-A finding with no Path, Category or Severity field among those right under its heading,
-as a comment for an MR per the review-human skill,
-has as its fields only those above its comment, and a new one goes after them,
-but declined, disputed, accepted and progress go in that order right after its Status field,
-else right after the heading.
+status above the first field, and fix after the last one.
+With no Path field, the four go right after the Status field, else above the first field,
+and with no field at all, a new one goes right after the heading.
+A finding's fields are the run of `- <label>:` items right under its heading,
+with the labels of the review-file skill, each with the lines indented under it,
+up to the first other line or an empty one,
+so a comment for an MR, per the review-human skill, starts below an empty line.
+From its Path, Details or Failure field on, a field goes on below an empty line
+with the lines indented there, as a table in it, and another empty line may follow those.
+An edit that would add a field fails while the finding has it on a line further down,
+and so does one that takes out a field it has there too,
+and one that would have another line read as a field, as a label quoted below the fields.
 Fenced code ends no finding and holds no field, as the autoreview plugin reads it.
-A heading in it whose number no finding outside it has, as one that a fence left open swallows,
-but for a number with no letter beside findings with letters that no status line names,
-which the plugin takes for none,
-fails an edit of that number, and an edit of a field that runs over it, which would delete it.
-After the edits, a status line that names that number fails the call,
-else the number is named on stderr, as the plugin names it.
+Every fence must close, in the file and in each text, an indented one before text indented less,
+with a tab counting as one space, and the "Status" section may hold none, else the call fails.
+A fence opens on a line of its own, so none after a list marker, as `- ~~~sh`, counts as one.
+But two fences left open may close each other, and swallow the findings and fields between them,
+which then read just as an example does.
+So at a line's start in fenced code, a finding's heading fails the call.
+Indent an example with its fence instead, as the script indents a field's text,
+under a line of text that is not indented where no field holds it,
+else it becomes a part of the field above it.
+A text that opens with a fence starts on the line under its label, where the fence counts as one.
 The status lines are rebuilt from the findings' statuses where the first of them was,
-so another number of theirs that no heading has, as a round's or a removed finding's, drops out,
-and other lines stay in place, as a note that opens as a status line and holds no number.
+so another number of theirs that no heading has, as a removed finding's, drops out.
+A status line holds a status and then numbers alone, as `Open: A1, A3 to A9`, and may wrap.
+Every other line stays in place as a note,
+also one that opens as a status line but holds more, as `Fixed: A1 (round 3)`.
 Two findings with one ID fail the call.
 The edits apply in order, so a field taken out and set again moves to its place,
 and the file is written only when every edit applies.
 A run holds a lock on the file from its read to its write, so that runs at once apply in turn,
 and writes through a symlink, keeping the file's mode, its encoding, UTF-8,
 and each line's ending, a new line taking the one that most of its lines have.
+It runs in Python's UTF-8 mode, so that it reads its arguments as UTF-8 in any locale.
 """
 import collections
 import fcntl
@@ -56,19 +69,39 @@ FIELDS = {
     'progress': 'Progress',
 }
 AFTER_PATH = ['Declined', 'Disputed', 'Accepted', 'Progress']
-# A status line, as `Open: A1, B2`, which holds a number
-STATUS_LINE = re.compile(rf'({"|".join(s.capitalize() for s in STATUSES)}): .*\d')
-FENCE = re.compile(r'[ \t]*(`{3,}|~{3,})(.*)$')
+# The labels of a finding's fields, per the review-file and format-findings skills,
+# as the plugin has them
+LABELS = ['Status', 'Category', 'Severity', 'Judgment call', 'Confidence', 'Round', 'Path',
+          *AFTER_PATH, 'Details', 'Failure', 'Fix']
+# A finding's number, and one with the end of a range after it, as in `A1 to A17`
+ID = r'[A-Z]*[0-9]+'
+RANGE = rf'{ID}(?:\s+to\s+{ID})?'
+STATUS = rf'(?:{"|".join(s.capitalize() for s in STATUSES)}):'
+# A status line, as `Open: A1, B2`, or `Fixed: A1 to A17, B2` in an older file,
+# which may run over line breaks between its words, up to the end of a line
+STATUS_LINE = re.compile(rf'{STATUS}\s*{RANGE}(?:\s*,\s*{RANGE})*[ \t\r]*$', re.M)
+# A fence's mark, and what follows it.
+# One of backticks counts only with no backtick after it, as a line may start with inline code.
+FENCE = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)$')
 # The blanks of a line, as the plugin reads them
 BLANKS = ' \t\r'
-# A finding's heading, as `### A12. <summary>`
-FINDING = re.compile(r'### ([A-Z]*\d+)\. ')
-# A line of finding numbers that continues a status line
-NUMBERS = re.compile(r'[A-Z]*\d+(, [A-Z]*\d+)*,?')
+# A heading that ends a finding, with the mark of one of level 3 and the number that it gives,
+# as `### A12. <summary>`, in any digits, though only 0 to 9 make a finding's number
+HEADING = re.compile(r'##? |(###) (?:([A-Z]*\d+)\. )?')
+# A field of a finding, as `- Fix: <text>`
+FIELD = re.compile(rf'- ({"|".join(LABELS)}):')
+# Where an indented line is no part of the field above it, as an empty line alone may not part them
+APART = 'under a line of text that is not indented'
 
 
 class Error(Exception):
     pass
+
+
+def fence_holds(line):
+    """Return what to say of a line that a fence left open may hide, as it reads like an example."""
+    return (f'a code fence holds "{line}", so close the fence, or indent it with its code, '
+            f'{APART} where no field holds it')
 
 
 class Line(str):
@@ -90,55 +123,39 @@ def fenced(lines):
 
     As in CommonMark, a fence of backticks opens only at a line with no backtick after its mark,
     and a fence ends only at a line of its own character, at least as long,
-    with nothing but blanks after its mark,
-    or, for an indented fence, as in a finding's field,
-    at a line indented less that holds more than blanks,
-    where the list item that holds it ends, or at the file's end,
-    each holding its lines up to its last that is not empty.
+    with nothing but blanks after its mark.
     Blanks are spaces, tabs and carriage returns, and an indent spaces and tabs,
     as the plugin reads them.
-    A fence at a line's start that never closes holds no line, so the findings after it still count.
-    For every heading and field,
-    these are the fences that the plugin's unfenced and `findings` find,
-    as a line at column 0 ends an indented fence:
-    they differ only in where an indented fence that never closes ends,
-    which this script alone reads.
+    A fence that never closes fails the call, as does an indented one, as in a finding's field,
+    with a line indented less that holds more than blanks before it closes,
+    where the list item that holds it ends.
+    The plugin's unfenced and `findings` find the same fences in a file whose fences all close.
     """
     inside, indented = Fenced(), set()
-
-    def add(start, end, indent):
-        held = range(start, end)
-        inside.update(held)
-        if indent:
-            indented.update(held)
-
-    def unclosed(start, end):
-        # Up to its last line that is not empty, as the empty lines after it end the list item
-        while end > start + 1 and not lines[end - 1].strip():
-            end -= 1
-        return end
-
     opened = None
     for i, line in enumerate(lines):
         indent = len(line) - len(line.lstrip(' \t'))
         fence = FENCE.match(line)
         mark, after = (fence[1], fence[2]) if fence else ('', '')
-        closes = (opened is not None and mark[:1] == opened[1][0]
-                  and len(mark) >= len(opened[1]) and not after.strip(BLANKS))
-        if (opened is not None and not closes and opened[2] > 0
-                and line.strip(BLANKS) and indent < opened[2]):
-            add(opened[0], unclosed(opened[0], i), opened[2])
-            opened = None
-        if not mark:
-            continue
         if opened is None:
-            if not (mark[0] == '`' and '`' in after):
+            if mark:
                 opened = (i, mark, indent)
-        elif closes:
-            add(opened[0], i + 1, opened[2])
+        elif (mark[:1] == opened[1][0] and len(mark) >= len(opened[1])
+                and not after.strip(BLANKS)):
+            held = range(opened[0], i + 1)
+            inside.update(held)
+            if opened[2]:
+                indented.update(held)
             opened = None
-    if opened is not None and opened[2] > 0:
-        add(opened[0], unclosed(opened[0], len(lines)), opened[2])
+        elif indent < opened[2] and line.strip(BLANKS):
+            raise Error(f'line {i + 1} is indented less than the code fence "{lines[opened[0]]}" '
+                        f'of line {opened[0] + 1}, so close the fence above it, '
+                        'or indent it, but only when it belongs to the code')
+    if opened is not None:
+        # With whole blocks below the open one, each fence reads as the other kind,
+        # so that it is the last one's closing fence that is left
+        raise Error(f'the code fence "{lines[opened[0]]}" of line {opened[0] + 1}, or one above it, '
+                    'never closes')
     inside.indented = frozenset(indented)
     return inside
 
@@ -147,70 +164,82 @@ def findings(lines, inside):
     """Return the ID and the line range of each finding, from its heading to the next one."""
     spans = []
     for i, line in enumerate(lines):
-        heading = None if i in inside else re.match(r'(#{1,3}) ', line)
+        heading = HEADING.match(line)
         if not heading:
+            continue
+        id = heading[2]
+        if i in inside:
+            if id:
+                raise Error(fence_holds(line))
             continue
         if spans and spans[-1][2] is None:
             spans[-1][2] = i
-        named = FINDING.match(line)
-        if named:
-            spans.append([named[1], i, None])
-        elif heading[1] == '###':
+        if id and id.isascii():
+            spans.append([id, i, None])
+        elif heading[1]:
             raise Error(f'the heading "{line}" names no finding')
     if spans and spans[-1][2] is None:
         spans[-1][2] = len(lines)
     return spans
 
 
-def fields(lines, start, end, inside, comment=False):
+def fields(lines, start, end, inside):
     """Return the label and the line range of each field of the finding at `start`,
-    each running over its indented lines and the fenced code right after them,
-    but for a `comment`, over indented fenced code alone,
-    as its comment, which a `suggestion` block at a line's start may open, follows its fields."""
+    and the line that ends them, the first below them that is not empty, else `end`."""
     out = []
+    # A comment for an MR, which starts below an empty line, may open with an indented line,
+    # but has no Path, Details or Failure field above it
+    is_ordinary = has_gone_on = False
     for i in range(start + 1, end):
-        field = None if i in inside else re.match(r'- ([A-Z][A-Za-z ]*):', lines[i])
-        if field:
-            out.append([field[1], i, i + 1])
-        elif out and out[-1][2] == i and (
-                (i in inside.indented if comment else i in inside) or i not in inside
-                and lines[i][:1] in (' ', '\t') and lines[i].strip()):
+        line = lines[i]
+        if i not in inside.indented and not line.strip(BLANKS):
+            continue
+        below_empty = bool(out) and out[-1][2] != i
+        if i in inside.indented or line[:1] in (' ', '\t'):
+            if not out or below_empty and not is_ordinary:
+                return out, i
+            has_gone_on = has_gone_on or below_empty
             out[-1][2] = i + 1
+        else:
+            # A fence at a line's start ends them by its first line
+            field = FIELD.match(line)
+            if not field or below_empty and not has_gone_on:
+                return out, i
+            if below_empty:
+                # The empty lines go with the lines they part, so that no edit leaves them alone
+                out[-1][2] = i
+            out.append([field[1], i, i + 1])
+            is_ordinary = is_ordinary or field[1] in ('Path', 'Details', 'Failure')
+            has_gone_on = False
+    return out, end
+
+
+def read(lines, have):
+    """Return the lines of each of the fields given, without the empty ones that end them."""
+    out = []
+    for _, start, end in have:
+        while not lines[end - 1].strip(BLANKS):
+            end -= 1
+        out.append(lines[start:end])
     return out
-
-
-def own_fields(lines, start, end, inside):
-    """Return the fields of the finding at `start`, as `fields` does,
-    but for a comment for an MR, which carries none of the fields of a finding's own layout,
-    only those above its comment, whose own lines may look like fields."""
-    # They start at the first line under the heading that is not empty, as the plugin reads it
-    at = next((i for i in range(start + 1, end) if lines[i].strip()), end)
-    lead = []
-    for f in fields(lines, start, end, inside, comment=True):
-        if f[1] != at:
-            break
-        lead.append(f)
-        at = f[2]
-    if any(f[0] in ('Path', 'Category', 'Severity') for f in lead):
-        return fields(lines, start, end, inside)
-    return lead
 
 
 def render(label, text):
     first, *rest = text.split('\n')
-    return [f'- {label}:' + (f' {first}' if first else '')] + [f'  {line}' for line in rest]
+    if FENCE.match(first):
+        first, rest = '', [first, *rest]
+    return ([f'- {label}:' + (f' {first}' if first else '')]
+            + [f'  {line}' if line else '' for line in rest])
 
 
 def place(label, have, start):
     """Return the line before which a new field of `label` goes."""
+    top = have[0][1] if have else start + 1
     if label == 'Status':
-        return start + 1
-    after = next((f for f in have if f[0] == 'Path'), None)
-    if after is None:
-        # With no Path field, the four go right after the Status field, else the heading
-        after = next((f for f in have if f[0] == 'Status'), ('', start, start + 1))
+        return top
     if label in AFTER_PATH:
-        at = after[2]
+        # With no Path field, the four go right after the Status field, else above the first one
+        at = next((f[2] for name in ('Path', 'Status') for f in have if f[0] == name), top)
         for f in have:
             if f[1] == at and f[0] in AFTER_PATH[:AFTER_PATH.index(label)]:
                 at = f[2]
@@ -218,13 +247,27 @@ def place(label, have, start):
     return have[-1][2] if have else start + 1
 
 
+def check_below(lines, id, label, cut, end, inside):
+    """Fail when a line from `cut` on, which ends the fields of the finding `id`,
+    reads as its `label` field, as it may be the field, cut off from the others,
+    or a line of an example or a comment."""
+    below = next((i for i in range(cut, end)
+                  if (field := FIELD.match(lines[i])) and field[1] == label), None)
+    if below is None:
+        return
+    if below in inside:
+        raise Error(f'{id}: {fence_holds(lines[below])}')
+    # A field ends them only below an empty line
+    what = 'an empty line' if FIELD.match(lines[cut]) else f'the line {json.dumps(lines[cut])}'
+    raise Error(f'{id}: {what} ends its fields above "{lines[below]}", '
+                f'so move that field up to them, or when it is none, indent it {APART}')
+
+
 def set_field(lines, id, name, text):
     label = FIELDS.get(name.lower())
     if label is None:
         raise Error(f'no field {name}: give one of {", ".join(FIELDS)}')
     text = text.rstrip('\r\n')
-    if any(not line.strip() for line in text.split('\n')[1:]):
-        raise Error(f'{id}: the {name} text holds an empty line, which would end the field')
     if label == 'Status':
         if not text:
             raise Error(f'{id}: a status cannot be taken out')
@@ -234,62 +277,76 @@ def set_field(lines, id, name, text):
     inside = fenced(lines)
     span = next((s for s in findings(lines, inside) if s[0] == id), None)
     if span is None:
-        if id in swallowed(lines):
-            raise Error(f'{id} has its heading in a code fence')
         raise Error(f'no finding {id}')
     _, start, end = span
-    have = own_fields(lines, start, end, inside)
+    have, cut = fields(lines, start, end, inside)
     old = next((f for f in have if f[0] == label), None)
     new = render(label, text) if text else []
-    if old is not None:
-        # Refuse to delete a finding whose heading the field's fenced code holds,
-        # looking for the swallowed ones, which reads the whole file, only when it holds a heading
-        quoted = [m[1] for m in map(FINDING.match, lines[old[1]:old[2]]) if m]
-        hidden = swallowed(lines) if quoted else []
-        held = next((id for id in quoted if id in hidden), None)
-        if held is not None:
-            raise Error(f'{id}: its {name} field runs over the heading of {held} in a code fence')
-        lines[old[1]:old[2]] = new
-    elif new:
-        at = place(label, have, start)
-        lines[at:at] = new
+    try:
+        # With the fences of the old lines and of the new ones closed,
+        # every other line stays in fenced code or out of it.
+        # Check the text before it is indented, so an error counts its lines as the caller does.
+        fenced(text.split('\n'))
+    except Error as error:
+        raise Error(f'{id}: in the text of its {label} field, {error}') from None
+    if not old or not text:
+        check_below(lines, id, label, cut, end, inside)
+    at, stop = old[1:] if old else [place(label, have, start)] * 2
+    expected = [*read(lines, [f for f in have if f[1] < at]), *([new[:]] if new else []),
+                *read(lines, [f for f in have if f[1] >= stop])]
+    if new and at < len(lines) and lines[at][:1] in (' ', '\t') and lines[at].strip(BLANKS):
+        # Keep an indented line right under the heading out of the new field
+        new.append('')
+    lines[at:stop] = new
+    # The finding's fields must read as before but for this one
+    finding = lines[start:end + len(new) - (stop - at)]
+    found = read(finding, fields(finding, 0, len(finding), fenced(finding))[0])
+    if found == expected:
+        return
+    if found[:len(expected)] != expected:
+        raise Error(f'{id}: the {name} text holds an empty line, which would end the field')
+    raise Error(f'{id}: "{found[len(expected)][0]}" would read as a field of it then, '
+                f'so indent that line {APART}')
 
 
 def status_section(lines, inside):
-    """Return the range of the "Status" section's lines under its heading,
-    those that are no status line, each with whether it is in fenced code,
-    the place of the first status line among them, or None,
-    and the numbers the status lines name."""
+    """Return the range of the "Status" section's lines under its heading, up to the next heading,
+    those that are no status line, and the place of the first status line among them, or None."""
     top = next((i for i, line in enumerate(lines) if line == '## Status' and i not in inside), None)
     if top is None:
         raise Error('no "Status" section')
-    bottom = next((i for i in range(top + 1, len(lines))
-                   if lines[i].startswith('## ') and i not in inside), len(lines))
-    # Fenced code in the section, as a note may quote a status line, stays as it is
-    kept, at, named, i = [], None, [], top + 1
+    bottom = next((i for i in range(top + 1, len(lines)) if HEADING.match(lines[i])), len(lines))
+    # It might be a fence left open that hides the status lines or the heading below them
+    code = next((i for i in range(top + 1, bottom) if i in inside), None)
+    if code is not None:
+        raise Error(f'the "Status" section holds a code fence at line {code + 1}, so take it out')
+    kept, at, i = [], None, top + 1
     while i < bottom:
-        if i not in inside and STATUS_LINE.match(lines[i]):
+        line = None
+        if re.match(STATUS, lines[i]):
+            # It runs no further than its paragraph
+            end = next((j for j in range(i, bottom) if not lines[j].strip()), bottom)
+            line = STATUS_LINE.match('\n'.join(lines[i:end]))
+        if line:
             at = len(kept) if at is None else at
-            named += re.findall(r'[A-Z]*\d+', lines[i])
-            i += 1
-            while i < bottom and i not in inside and NUMBERS.fullmatch(lines[i]):
-                named += re.findall(r'[A-Z]*\d+', lines[i])
-                i += 1
+            i += line[0].count('\n') + 1
+            # Keep the lines above and below it apart, so that they never read as one status line
+            kept.append('')
         else:
-            kept.append((lines[i], i in inside))
+            kept.append(lines[i])
             i += 1
-    return top + 1, bottom, kept, at, named
+    return top + 1, bottom, kept, at
 
 
-def status_lines(lines, hidden):
-    """Rebuild the "Status" section's lines from the findings' statuses,
-    failing where they name one of `hidden`, the findings whose headings fenced code holds."""
+def status_lines(lines):
+    """Rebuild the "Status" section's lines from the findings' statuses."""
     by_status = {s: [] for s in STATUSES}
     inside = fenced(lines)
     for id, start, end in findings(lines, inside):
-        status = next((f for f in own_fields(lines, start, end, inside) if f[0] == 'Status'), None)
+        have, _ = fields(lines, start, end, inside)
+        status = next((f for f in have if f[0] == 'Status'), None)
         if status is None:
-            raise Error(f'{id} has no Status field')
+            raise Error(f'{id} has no Status field in the run of fields under its heading')
         # All that follows the colon, with the spaces, tabs and `\r` at its ends taken off,
         # as the plugin reads it
         value = lines[status[1]].split(':', 1)[1].strip(BLANKS).lower()
@@ -299,11 +356,7 @@ def status_lines(lines, hidden):
         if value not in by_status:
             raise Error(f'{id} has the status {json.dumps(value)}, which the review-file skill lacks')
         by_status[value].append(id)
-    top, bottom, kept, at, named = status_section(lines, inside)
-    lost = next((id for id in named if id in hidden), None)
-    if lost is not None:
-        raise Error(f'{lost}, which the status lines name, has its heading in a code fence')
-    # Checked after the fences, as one left open shows a heading that another quotes
+    top, bottom, kept, at = status_section(lines, inside)
     count = collections.Counter(sum(by_status.values(), []))
     twice = next((id for id in count if count[id] > 1), None)
     if twice is not None:
@@ -312,29 +365,14 @@ def status_lines(lines, hidden):
     new = []
     for status, ids in by_status.items():
         if ids:
-            new += [(line, False) for line in ['', *textwrap.wrap(
-                f'{status.capitalize()}: {", ".join(ids)}', WIDTH), '']]
+            new += ['', *textwrap.wrap(
+                f'{status.capitalize()}: {", ".join(ids)}', WIDTH, break_long_words=False), '']
     # One empty line after the heading, between paragraphs and at the end
     body = ['']
-    for line, quoted in kept[:at] + new + kept[at:] + [('', False)]:
-        if quoted:
-            body.append(line)
-        elif line.strip() or body[-1].strip():
+    for line in kept[:at] + new + kept[at:] + ['']:
+        if line.strip() or body[-1].strip():
             body.append(line if line.strip() else '')
     lines[top:bottom] = body
-
-
-def swallowed(lines):
-    """Return the numbers of the findings' headings in fenced code that no finding outside has,
-    but for numbers with no letter beside findings with letters, which the plugin takes for none,
-    unless a status line names them, as a file may hold findings of both kinds."""
-    inside = fenced(lines)
-    found = {span[0] for span in findings(lines, inside)}
-    lettered = any(not id.isdigit() for id in found)
-    named = status_section(lines, inside)[-1]
-    quoted = [FINDING.match(lines[i]) for i in sorted(inside)]
-    return [m[1] for m in quoted if m and m[1] not in found
-            and (m[1] in named or not (lettered and m[1].isdigit()))]
 
 
 def locked(path):
@@ -353,7 +391,7 @@ def locked(path):
 
 
 def edit(path, args):
-    """Apply the edits to the review file at `path`, through any symlink, and return `hidden`."""
+    """Apply the edits to the review file at `path`, through any symlink."""
     path = os.path.realpath(path)
     with locked(path) as file:
         text = file.read().decode('utf-8')
@@ -370,8 +408,7 @@ def edit(path, args):
         for i in range(0, len(args), 3):
             # A text's line breaks become the file's, whatever ending it was given with
             set_field(lines, args[i], args[i + 1], re.sub(r'\r*\n', '\n', args[i + 2]))
-        hidden = swallowed(lines)
-        status_lines(lines, hidden)
+        status_lines(lines)
         # A failed write leaves the review file whole, and nothing beside it that it made
         handle, new = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.set-fields-')
         try:
@@ -385,7 +422,6 @@ def edit(path, args):
         except BaseException:
             os.remove(new)
             raise
-    return hidden
 
 
 def main():
@@ -394,12 +430,9 @@ def main():
         sys.exit('Usage: set-fields <review file> [<ID> <field> <text>]...')
     path = args[0]
     try:
-        hidden = edit(path, args[1:])
-    except (Error, OSError, UnicodeError) as error:
+        edit(path, args[1:])
+    except (Error, OSError, ValueError) as error:
         sys.exit(f'set-fields: {error}; {path} is unchanged')
-    for id in dict.fromkeys(hidden):
-        print(f'set-fields: {id} has its heading in a code fence, so no status line names it',
-              file=sys.stderr)
 
 
 if __name__ == '__main__':

@@ -134,6 +134,19 @@ the file keeps every finding in place, per the "The file" section.
   Then rename a `.md` file to `.review`, where the editor colors the statuses,
   and give the command to open it again.
 - Wrap per the `reflow` skill.
+- Open every code fence on a line of its own, not after a list marker,
+  and close it, an indented one before any text indented less, with a tab counting as one space,
+  as a fence left open may hide the findings and fields below it.
+  Indent a field's fenced code with its fence, and put none in the "Status" section.
+  The `set-fields` script fails while a fence never closes, while that section holds one,
+  and while fenced code holds a finding's heading at a line's start.
+- Keep a finding's fields together right under its heading, and indent each field's later lines,
+  also those that quote another field,
+  as an empty line ends the fields, and so does a line not indented that opens no field.
+  Only its Path, Details and Failure fields, and those after them, may go on below an empty line,
+  as with a table, with the lines there indented, and an empty line may follow those.
+  The `set-fields` script fails an edit that sets a field whose label its finding has only below,
+  and one after which a line below the fields would read as a field.
 - Keep field labels plain, e.g. `- Fix:`, since vim shows bold markers as raw asterisks.
 
 ## Reviewers

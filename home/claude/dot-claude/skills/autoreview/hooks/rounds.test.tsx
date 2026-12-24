@@ -15,6 +15,7 @@ import type { Stats } from './register'
 // A reviewer's rounds as the tasks, pauses, drops and results the fixing session passes note them
 const A = 'aaaaaaa1'
 const B = 'bbbbbbb2'
+const [C, D, E, H, P, X, Y] = ['ccccccc3', 'ddddddd4', 'eeeeeee5', '1111111a', 'fffffff6', '0000000b', '9999999c']
 const empty = (): Stats => ({ reviewers: {} })
 const task = (commit: string, skill = 'check-fixes') => `Snapshot ${commit}: run /${skill} on this report.\n/repo: ${commit}`
 const pause = (commit: string, verb = 'Pause') => `${verb} the task at snapshot ${commit}.\n\nStop working on it.`
@@ -136,6 +137,134 @@ test('a late result of a paused report ends its round and gives the report back'
   answered(all, result(A), 41000)
   expect(all.reviewers['rw-a']).toMatchObject({ tasks: [], rounds: 1, lastRoundMs: 40000, lastSnapshots: [A] })
   expect([all.reports, all.roundIsReport, all.roundSnapshots]).toEqual([1, true, [A]])
+})
+
+// Tasks of two checkouts, which may be at one commit:
+// those at A and B and at B and B share B, which only the second holds twice
+const taskOf = (one: string, other: string) =>
+  `Snapshots ${one}, ${other}: run /check-fixes on this report.\n/repo: ${one}\n/other: ${other}`
+const pauseOf = (...commits: string[]) => `Pause the task at snapshots ${commits.join(', ')}.\n\nStop working on it.`
+
+test("a late result of another task gives back no paused report whose commits it holds", () => {
+  const all = empty()
+  sent(all, taskOf(A, B), 1000)
+  sent(all, pauseOf(A, B), 2000)
+  noteSentIn(all, 'rw-b', undefined, taskOf(B, B), 3000, false, undefined)
+  noteSentIn(all, 'rw-b', undefined, pauseOf(B, B), 4000, false, undefined)
+  const before = [all.reports, B, B]
+  expect([all.reports, ...(all.pausedReport ?? [])]).toEqual(before)
+  answered(all, `Result for snapshots ${A}, ${B}.\n\nNothing left.`, 5000)
+  expect([all.reports, ...(all.pausedReport ?? [])]).toEqual(before)
+  expect(all.roundSnapshots).toBeUndefined()
+})
+
+test('a pause of a task leaves one out whose commits it holds', () => {
+  const all = empty()
+  sent(all, taskOf(B, B), 1000)
+  sent(all, taskOf(A, B), 2000)
+  sent(all, pauseOf(A, B), 3000)
+  expect(all.reviewers['rw-a']?.tasks.map(one => one.pausedAt)).toEqual([undefined, 3000])
+})
+
+test('a pause of a task leaves one out at fewer of its commits', () => {
+  const all = empty()
+  sent(all, task(A), 1000)
+  sent(all, taskOf(A, B), 2000)
+  sent(all, pauseOf(A, B), 3000)
+  expect(all.reviewers['rw-a']?.tasks.map(one => one.pausedAt)).toEqual([undefined, 3000])
+})
+
+test('a report at one commit of the round under way starts a round of its own', () => {
+  const all = empty()
+  sent(all, taskOf(A, B), 1000)
+  sent(all, task(A), 2000)
+  expect([all.reports, all.roundSnapshots]).toEqual([2, [A]])
+})
+
+test('a late result goes to the paused task of just its commits, not to one that holds more', () => {
+  const all = empty()
+  sent(all, taskOf(A, B), 1000)
+  sent(all, task(A), 2000)
+  sent(all, pauseOf(A, B), 3000)
+  sent(all, pause(A), 3000)
+  sent(all, taskOf(C, D), 4000)
+  answered(all, result(A, finding('A1', 'minor')), 5000)
+  const taken = all.reviewers['rw-a']?.tasks[0]?.taken ?? []
+  expect(taken.map(one => [one.snapshots, one.lateFound !== undefined])).toEqual([[[A, B], false], [[A], true]])
+})
+
+test('a pause of two tasks at once leaves one out whose commits they hold', () => {
+  const all = empty()
+  sent(all, taskOf(B, B), 1000)
+  sent(all, taskOf(A, B), 2000)
+  sent(all, taskOf(C, D), 3000)
+  sent(all, pauseOf(A, B, C, D), 4000)
+  expect(all.reviewers['rw-a']?.tasks.map(one => one.pausedAt)).toEqual([undefined, 4000, 4000])
+})
+
+// The short commit fits both commits of the task, on either side and in either order
+for (const [name, given, pause, answer] of [
+  ['a pause and a result', ['12345670', '1234567f'], ['1234567', '12345670'],  '1234567, 12345670'],
+  ['a task',               ['1234567', '12345670'],  ['12345670', '1234567f'], '1234567f, 12345670'],
+] as const) {
+  test(`${name} with a short commit that fits two leaves a task at one of them alone`, () => {
+    const all = empty()
+    sent(all, task('12345670'), 500)
+    sent(all, taskOf(given[0], given[1]), 1000)
+    sent(all, pauseOf(...pause), 2000)
+    expect([all.reports, all.pausedReport]).toEqual([1, [...given]])
+    expect(all.reviewers['rw-a']?.tasks.map(one => one.pausedAt)).toEqual([undefined, 2000])
+    answered(all, `Result for snapshots ${answer}.\n\nNothing left.`, 3000)
+    expect([all.reports, all.pausedReport]).toEqual([2, undefined])
+    expect(all.reviewers['rw-a']?.tasks.map(one => one.snapshots)).toEqual([['12345670']])
+  })
+}
+
+test('a late result that names a commit twice leaves the task that went on and holds it once', () => {
+  const all = empty()
+  const of = (...commits: string[]) => `Snapshots ${commits.join(', ')}: run /check-fixes on this report.`
+  sent(all, of(B, B, C), 1000)
+  sent(all, pauseOf(B, B, C), 2000)
+  sent(all, of(A, B, C), 3000)
+  answered(all, `Result for snapshots ${B}, ${B}.\n\nNothing left.`, 4000)
+  expect(all.reviewers['rw-a']?.tasks.map(one => one.snapshots)).toEqual([[A, B, C]])
+})
+
+test('a result goes to the task of just its commits, not to one sent before or after it that holds more', () => {
+  const both = empty()
+  sent(both, taskOf(A, B), 1000)
+  sent(both, task(A), 2000)
+  answered(both, result(A), 3000)
+  expect(both.reviewers['rw-a']?.tasks).toEqual([])
+  // The late result of a paused task leaves the one that went on with it
+  const late = empty()
+  sent(late, task(A), 1000)
+  sent(late, pause(A), 2000)
+  sent(late, taskOf(A, B), 3000)
+  answered(late, result(A), 4000)
+  expect(late.reviewers['rw-a']?.tasks.map(one => one.snapshots)).toEqual([[A, B]])
+})
+
+// A result that names commits of two tasks out,
+// which share the one of a repository that did not change, or one commit of the other task twice
+for (const [name, given, answer, left] of [
+  ["another task's commit too",       [[A, D], [B, D], [C, D]], [B, D, A],    [[C, D]]],
+  ["another task's one commit twice", [[A, C], [B, D]],         [A, C, B, B], [[B, D]]],
+] as const) {
+  test(`a result that names ${name} ends the newest task that holds the most of its commits`, () => {
+    const all = empty()
+    for (const [i, [one, other]] of given.entries()) sent(all, taskOf(one, other), 1000 * (i + 1))
+    answered(all, `Result for snapshots ${answer.join(', ')}.\n\nNothing left.`, 9000)
+    expect(all.reviewers['rw-a']?.tasks.map(one => one.snapshots)).toEqual(left.map(one => [...one]))
+  })
+}
+
+test("a pause of an earlier round's task that holds the round's commits keeps the report counted", () => {
+  const all = empty()
+  sent(all, taskOf(A, B), 1000)
+  noteSentIn(all, 'rw-b', undefined, taskOf(B, B), 2000, false, undefined)
+  sent(all, pauseOf(A, B), 3000)
+  expect([all.reports, all.pausedReport, all.roundSnapshots]).toEqual([2, undefined, [B, B]])
 })
 
 test('a pause of one reviewer while the review runs keeps the report counted, and a pause of the review takes it back', () => {
@@ -1067,8 +1196,6 @@ test("a launch with an old agent's live context under the old one's name keeps i
 // A step is when it went, in the unit given, what the reviewer's tree had spent by then,
 // and its message.
 type Step = [number, number, string]
-const [C, D, E, H, P, X, Y] = ['ccccccc3', 'ddddddd4', 'eeeeeee5', '1111111a', 'fffffff6', '0000000b', '9999999c']
-const pauseOf = (...commits: string[]) => `Pause the task at snapshots ${commits.join(', ')}.\n\nStop working on it.`
 
 // Play the steps to rw-a and return each round a result ended,
 // as its time in the unit and its input tokens
@@ -1903,6 +2030,17 @@ test('a late result counts the first of the tasks at its snapshot that a task we
   expect(all.reviewers['rw-a']?.lastSeverities).toEqual({ major: 1 })
 })
 
+test('a result that gives only a finding with no letter in its ID starts the fixing, and a numbered section none', () => {
+  for (const [heading, left] of [['## 3. Old (style, major)', 1], ['## 3. What I checked', 0]] as const) {
+    const all = empty()
+    sent(all, task(A), 1000)
+    answered(all, result(A, heading), 61000)
+    expect([all.reviewers['rw-a']?.lastLeft, all.firstResultAt]).toEqual([left, left === 1 ? 61000 : undefined])
+    // It is no finding of the reviewer's own
+    expect(all.reviewers['rw-a']?.lastFinding).toBeUndefined()
+  }
+})
+
 test("a result that came before the newest round, noted late, starts none of that round's fixing", () => {
   const all = empty()
   sent(all, task(A), 1000)
@@ -1913,4 +2051,176 @@ test("a result that came before the newest round, noted late, starts none of tha
   sent(all, task(A), 5500)
   answered(all, result(A, finding('A2', 'major')), 6000)
   expect(all.firstResultAt).toBe(6000)
+})
+
+test('checks of two checkouts that come to one commit are a round and a task of their own, with a result of their own', () => {
+  const all = empty()
+  const of = (first: string, second: string) =>
+    `Snapshots ${first}, ${second}: run /check-fixes on this report.\n/repo: ${first}\n/other: ${second}`
+  sent(all, of(A, B), 1000)
+  sent(all, of(B, B), 2000)
+  expect([all.reports, all.reviewers['rw-a']?.tasks.length]).toEqual([2, 2])
+  answered(all, `Result for snapshots ${B}, ${B}.\n\nNothing left.`, 3000)
+  expect(all.reviewers['rw-a']?.lastSnapshots).toEqual([B, B])
+  // Of three, two share a commit, the one and then the other
+  const ofThree = (...commits: string[]) =>
+    `Snapshots ${commits.join(', ')}: run /check-fixes on this report.\n${commits.map((one, i) => `/r${i}: ${one}`).join('\n')}`
+  sent(all, ofThree(A, A, B), 4000)
+  sent(all, ofThree(A, B, B), 5000)
+  expect([all.reports, all.reviewers['rw-a']?.tasks.length]).toEqual([4, 2])
+  // The same three in another order, and abbreviated, are the task it holds
+  sent(all, ofThree(B, A.slice(0, 7), B), 6000)
+  expect([all.reports, all.reviewers['rw-a']?.tasks.length]).toEqual([4, 2])
+})
+
+test("a task gives each checkout's path, though two share a commit, and a later line of its text none", () => {
+  const all = empty()
+  const opening = `Snapshots ${A}, ${A}: run /check-fixes on this report.\n/repo: ${A}\n/other: ${A}`
+  sent(all, `${opening}\n\nCompare it with these:\n/old: ${A}\n/older: ${B}`, 1000)
+  expect(all.lastTask?.pathOf).toEqual({ '@0': '/repo', '@1': '/other' })
+})
+
+test("a report to a reviewer whose paused first review ended at the round's snapshot starts no round", () => {
+  const all = empty()
+  const send = (name: string, text: string, at: number) => noteSentIn(all, name, undefined, text, at, false, undefined)
+  const reviewers = [{ name: 'rw-a' }, { name: 'rw-b', paused: true }]
+  for (const name of ['rw-a', 'rw-b']) noteSentIn(all, name, undefined, task(A, 'code-review'), 1000, true, { reviewers })
+  noteSentIn(all, 'rw-b', undefined, pause(A), 1500, false, { reviewers })
+  noteResultIn(all, 'rw-a', undefined, result(A), 1800, false)
+  // A report that only declines, at the unchanged snapshot
+  send('rw-a', task(A), 2000)
+  noteResultIn(all, 'rw-a', undefined, result(A), 3000, false)
+  const before = [1, 2000]
+  expect([all.reports, all.roundAt]).toEqual(before)
+  send('rw-b', task(A, 'code-review'), 3500)
+  noteResultIn(all, 'rw-b', undefined, result(A), 3800, false)
+  const caughtUp = 'You were paused while the other reviewers went on.'
+  const review = 'The review file is /x.review.'
+  const findings =
+    'The findings this report names and the open, question, disputed and posted ones are in /x.round.md, whole.'
+  // Right below the line on its findings, or on the review file when it has none,
+  // whatever its path holds
+  const breaks = ['\r', '\u2028', '\u2029']
+  const odd = breaks.map(one => review.replace('/x', `/x${one}y`))
+  const lines = [review, `${review}\n${findings}`, ...odd].map(one => `${one}\n${caughtUp}`)
+  // The repository's path may stand as a list item, and hold any of them too
+  const places = ['- /repo', ...breaks.map(one => `/re${one}po`)]
+  const inFindings = breaks.map(one => `${review}\n${findings.replace('/x', `/x${one}y`)}\n${caughtUp}`)
+  const ended = ['\r', ' ', '\t', '  ', '\t \r'].map(one => [review, findings, caughtUp].map(line => line + one).join('\n'))
+  const catchesUp = [
+    ...[...lines, ...inFindings, ...ended].map(one => `${task(A)}\n${one}`),
+    ...places.map(one => `${task(A).replace('/repo', one)}\n${review}\n${caughtUp}`),
+  ]
+  for (const [i, opening] of catchesUp.entries()) {
+    send('rw-b', `${opening}\nCompare ${A} with ${A}.`, 4000 + 100 * i)
+    expect([all.reports, all.roundAt]).toEqual(before)
+    noteResultIn(all, 'rw-b', undefined, result(A), 4050 + 100 * i, false)
+  }
+  // The next reports that only decline start one each, though they hold that line elsewhere,
+  // or in a path, or hold more on it
+  const quotes = [
+    `\n${caughtUp}`,
+    `\n${findings}\n${caughtUp}`,
+    `It says:\n${caughtUp}`,
+    `\`\`\`\n${findings}\n${caughtUp}\n\`\`\``,
+    `\`\`\`\n${review}\n${caughtUp}\n\`\`\``,
+    `Quoted: ${caughtUp}`,
+    `${caughtUp} It says so.`,
+    `The findings this report names in its example say this:\n${caughtUp}`,
+    `${findings} So it says.\n${caughtUp}`,
+    `${findings.replace('/x.round.md', 'some file')}\n${caughtUp}`,
+    `${findings.replace('whole.', 'whole!')}\n${caughtUp}`,
+  ]
+  const inPath = breaks.flatMap(one => {
+    const odd = (line: string) => line.replace('/x', `/x${one}${caughtUp}${one}y`)
+    return [odd(review), `${review}\n${odd(findings)}`]
+  })
+  const openings = [`${review}\n${findings}`, review].flatMap(lines => quotes.map(quote => `${lines}\n${quote}`))
+  for (const [i, opening] of [...openings, ...inPath].entries()) {
+    const at = 6000 + 1000 * i
+    send('rw-a', `${task(A)}\n${opening}\n`, at)
+    expect([all.reports, all.roundAt]).toEqual([2 + i, at])
+    noteResultIn(all, 'rw-a', undefined, result(A), at + 500, false)
+  }
+})
+
+test('a report that catches a paused reviewer up on two repositories starts no round', () => {
+  const all = empty()
+  const reviewers = [{ name: 'rw-a' }, { name: 'rw-b', paused: true }]
+  const of = (skill: string) => `Snapshots ${A}, ${B}: run /${skill} on this report.\n/repo: ${A}\n/other: ${B}`
+  const done = `Result for snapshots ${A}, ${B}.\n\nNothing left.`
+  for (const name of ['rw-a', 'rw-b']) noteSentIn(all, name, undefined, of('code-review'), 1000, true, { reviewers })
+  for (const name of ['rw-a', 'rw-b']) noteResultIn(all, name, undefined, done, 1500, false)
+  sent(all, of('check-fixes'), 2000)
+  answered(all, done, 2500)
+  noteSentIn(all, 'rw-b', undefined, of('check-fixes'), 2600, false, undefined)
+  noteResultIn(all, 'rw-b', undefined, done, 2700, false)
+  const caughtUp = 'The review file is /x.review.\nYou were paused while the other reviewers went on.'
+  noteSentIn(all, 'rw-b', undefined, `${of('check-fixes')}\n${caughtUp}\n`, 3000, false, undefined)
+  expect([all.reports, all.roundAt]).toEqual([1, 2000])
+})
+
+test("a report to a reviewer added during the round starts a round at the full review's snapshot", () => {
+  const all = empty()
+  sent(all, task(A), 1000)
+  answered(all, result(A), 1500)
+  const reviewers = [{ name: 'rw-a', paused: true }, { name: 'rw-b' }]
+  noteSentIn(all, 'rw-b', undefined, task(A, 'code-review'), 2000, true, { reviewers })
+  noteResultIn(all, 'rw-b', undefined, result(A, finding('B1', 'major')), 4000, false)
+  // A report that only declines, at the unchanged snapshot
+  noteSentIn(all, 'rw-b', undefined, task(A), 5000, false, { reviewers })
+  expect([all.reports, all.roundAt, all.firstResultAt]).toEqual([2, 5000, undefined])
+})
+
+test("a paused task's late result goes to it though a commit of its own repeats in it", () => {
+  const all = empty()
+  const check = (one: string, other: string) =>
+    `Snapshots ${one}, ${other}: run /check-fixes on this report.\n/repo: ${one}\n/other: ${other}`
+  // Two checkouts at one commit, of which one moves on
+  sent(all, check(B, B), 1000)
+  sent(all, `Pause the task at snapshots ${B}, ${B}.\n\nStop working on it.`, 2000)
+  sent(all, check(A, B), 3000)
+  answered(all, `Result for snapshots ${B}, ${B}.\n\n${finding('A1', 'minor')}`, 4000)
+  const tasks = all.reviewers['rw-a']?.tasks
+  expect(tasks?.map(one => one.snapshots)).toEqual([[A, B]])
+  expect(tasks?.[0]?.taken?.map(one => one.lateFound?.found)).toEqual([{ minor: 1 }])
+})
+
+test('a task sent again after a failed run leaves the newest snapshot sent as it is', () => {
+  const all = empty()
+  const send = (name: string, text: string, at: number) => noteSentIn(all, name, undefined, text, at, false, undefined)
+  const reviewers = [{ name: 'rw-a' }, { name: 'rw-b', paused: true }]
+  noteSentIn(all, 'rw-b', undefined, task(A, 'code-review'), 1000, true, { reviewers })
+  noteSentIn(all, 'rw-b', undefined, pause(A), 1500, false, { reviewers })
+  send('rw-a', task(B), 2000)
+  // The paused first review goes on at its own snapshot, twice, as its first run failed
+  for (const at of [3000, 4000]) send('rw-b', task(A, 'code-review'), at)
+  expect([all.roundSnapshots, all.lastTask?.snapshots]).toEqual([[B], [B]])
+})
+
+test("a launch on a full review noted late leaves the newest round's fixing", () => {
+  const all = empty()
+  sent(all, task(A), 5000)
+  answered(all, result(A, finding('A1', 'major')), 5500)
+  noteSentIn(all, 'rw-b', undefined, task(B, 'code-review'), 1000, true, { reviewers: [{ name: 'rw-a' }, { name: 'rw-b' }] })
+  expect([all.firstResultAt, all.lastFixMs]).toEqual([5500, undefined])
+})
+
+test("a launch on a full review noted late leaves the fixing of another first review's findings", () => {
+  const all = empty()
+  const settings = { reviewers: [{ name: 'rw-a' }, { name: 'rw-b' }] }
+  noteSentIn(all, 'rw-a', undefined, task(A, 'code-review'), 1000, true, settings)
+  answered(all, result(A, finding('A1', 'major')), 5500)
+  noteSentIn(all, 'rw-b', undefined, task(A, 'code-review'), 2000, true, settings)
+  expect([all.firstResultAt, all.lastFixMs]).toEqual([5500, undefined])
+  noteResultIn(all, 'rw-b', undefined, result(A), 6000, false)
+  // One launched since ends it
+  noteSentIn(all, 'rw-c', undefined, task(A, 'code-review'), 7000, true, settings)
+  expect(all.firstResultAt).toBeUndefined()
+})
+
+test("a task's line gives its repository's path with a colon in it", () => {
+  const all = empty()
+  sent(all, `Snapshots ${A}, ${B}: run /check-fixes on this report.\n/m: ${A}\n- /src:suffix: b: ${B}`, 1000)
+  expect(all.lastTask?.pathOf).toEqual({ '@0': '/m', '@1': '/src:suffix: b' })
 })

@@ -26,7 +26,8 @@ When the user asks for the fields back, drop the sentence and give the open find
 - Anchor on a line of a file the MR changes, since GitLab takes line comments only there;
   for a defect elsewhere, anchor on the changed line that causes it.
 - Under the heading and its `- Status:` field, per the `review-file` skill,
-  goes the comment, ready to paste on that line.
+  goes an empty line, so that no line of the comment reads as a field of the finding,
+  and then the comment, ready to paste on that line.
 - Say "here" for the anchor line;
   name another place only when the reader needs it, by its repo and repo-relative path,
   in backticks, since GitLab renders a `__` in a bare path as bold.

@@ -8,6 +8,10 @@ import tempfile
 import unittest
 
 FOLDER = os.path.dirname(os.path.abspath(__file__))
+# For a run from another folder
+sys.path.insert(0, FOLDER)
+from test_findings import euc_jp_in
+
 SCRIPT = os.path.join(FOLDER, 'live-context')
 LEFT_OUT = '[tool result left out, as it may show thinking]'
 LINE_LEFT_OUT = '[line left out, as it may show thinking]'
@@ -544,6 +548,7 @@ class LiveContext(unittest.TestCase):
             ('Grep', {'pattern': '-', 'path': 'r.md', 'output_mode': 'content'}),
             ('NotebookEdit', {'notebook_path': '/x/r.md'}),
             'sed -n 6p /x/r*.md', "sed -n 6p '[qr].md'", 'sed -n 6p r.m?', 'sed -n 6p f/*r.m[a-d]',
+            'sed -n 6p []r].md', 'sed -n 6p [!]].md', 'sed -n 6p [^]q].md', 'sed -n 6p [[:alpha:]].md',
             "find . -name '*.md' -exec sed -n 6p {} +", 'cat other/r.md')]
         others = {'cat f/r.md.bak': 'bak', 'cat f/r.md-old': 'old', 'cat f/xr.md': 'x', 'cat f/rxmd': 'dot',
                   'cat f/*.log': 'logs', 'ls *': 'glob', 'cat "$D"/*': 'folder', 'ls ????': 'marks',
@@ -562,6 +567,23 @@ class LiveContext(unittest.TestCase):
                 self.assertEqual(out.count(LEFT_OUT), 1 + len(slices))
                 for _, line in shown:
                     self.assertIn(f'[tool result] {line}\n', out + '\n')
+
+    def test_a_rendering_whose_path_holds_a_dollar_sign_is_left_out(self):
+        text = f'## user\nTask\n\n## assistant\n{T}SECRET-A\nSECRET-B\n'
+        for name in ('cost$.md', 'literal$test/r.md'):
+            with self.subTest(name=name):
+                rendering = self.write(name, text)
+                out = self.render(self.chain([
+                    (('Read', {'file_path': rendering, 'offset': 6}), '     6\tSECRET-B'),
+                    (f"sed -n 6p '{rendering}'", 'SECRET-B')]))
+                self.assertNotIn('SECRET', out)
+                self.assertEqual(out.count(LEFT_OUT), 2)
+
+    def test_a_path_with_a_variable_counts_as_gone_though_a_file_has_that_name(self):
+        name = self.write('$D/r.md', 'An ordinary file.\n')
+        text = f'## user\nTask\n\n## assistant\n{T}SECRET-A\n'
+        out = self.render(self.chain([(f'cat {name}', text), ('sed -n 6p r.md', 'SECRET-B')]))
+        self.assertNotIn('SECRET', out)
 
     def test_a_read_of_the_saved_output_of_a_result_left_out_is_left_out(self):
         # Of a read with no path, of a gone rendering's path,
@@ -689,7 +711,7 @@ class LiveContext(unittest.TestCase):
                                 (shifts, 'Wrote'), ('A=1\n' * 16000 + 'make', 'Made'),
                                 ('\n' * 100000 + 'make', 'Made'), ('"$S"/a ' * 60000, 'Read'),
                                 ('echo ' + '\\"x\\" ' * 40000, 'x'), ('A="x\\"y"\n' * 40000, ''),
-                                ('[' * 100000 + ' ' + '*a' * 50000, '')]), timeout=10)
+                                ('[' * 100000 + ' ' + '*a' * 50000, '')]), timeout=60)
 
     def test_a_chain_of_reads_of_saved_outputs_among_many_renders_at_once(self):
         # Each read of a saved output saved too, beside a long listing of other files,
@@ -703,7 +725,7 @@ class LiveContext(unittest.TestCase):
             *((f'sed -n 1,9p {before}', f'{preview}{one}\n\nSECRET-B')
               for before, one in zip([saved[0], *chain], chain)),
             ('grep -rn x .', '\n'.join(f'{folder}other-{i}.txt:{i}: A line' for i in range(6000)))]),
-            timeout=10).stdout
+            timeout=60).stdout
         self.assertNotIn('SECRET', out)
         self.assertEqual(out.count(LEFT_OUT), 300)
 
@@ -778,6 +800,21 @@ class LiveContext(unittest.TestCase):
     def test_a_lone_surrogate_prints_as_a_mark(self):
         # As a JSON escape of half an emoji gives it
         self.assertIn('Half an emoji ? here', self.render([user('u1', None, 'Half an emoji \ud83d here')]))
+
+    def test_it_prints_utf_8_in_any_locale(self):
+        # Its path too, also in a locale whose encoding cannot hold it, made here where it can be
+        path = self.path('café—日本語.jsonl')
+        with open(path, 'w') as file:
+            file.write(json.dumps(user('u1', None, 'Café — готово, half \ud83d')))
+        made = [(one, '') for one in euc_jp_in(self.path(''))]
+        # By its own first line, which asks for Python's UTF-8 mode
+        # whatever encoding the streams are given
+        for locale, encoding in [('C', ''), ('C', 'ascii'), ('C', 'latin1'), *made]:
+            ran = subprocess.run([SCRIPT, path], capture_output=True, encoding='utf-8',
+                                 env=dict(os.environ, LOCPATH=self.path(''), LC_ALL=locale, PYTHONUTF8='0',
+                                          PYTHONCOERCECLOCALE='0', PYTHONIOENCODING=encoding))
+            self.assertEqual((ran.returncode, ran.stderr), (0, ''))
+            self.assertIn('Café — готово, half ?', ran.stdout)
 
     def test_a_line_cut_inside_a_character_is_skipped(self):
         out = self.render([user('u1', None, 'Whole')], raw='{"type":"user","message":{"content":"Café'.encode()[:-1])

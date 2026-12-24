@@ -99,7 +99,7 @@ local function on_win(_, _, buf, toprow, botrow)
         -- as `minor, judgment call` or `major, plausible`
         if not group then
             local rest
-            col, status, rest = line:match('^%- Severity:%s*()(%a+)%s*(.*)$')
+            col, status, rest = line:match('^%- Severity:%s*()(%a+)(.-)%s*$')
             group = (rest == '' or rest and rest:sub(1, 1) == ',') and severities[status]
         end
         if group then

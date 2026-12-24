@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,18 @@ def run(*ids, text=REVIEW):
         os.unlink(file.name)
 
 
+def euc_jp_in(folder):
+    """Make a locale in the folder whose encoding cannot hold every path,
+    and return its name in a list,
+    which is empty where it cannot be made, as on macOS or with no `localedef`."""
+    name = 'ja_JP.eucJP'
+    if not shutil.which('localedef'):
+        return []
+    made = subprocess.run(['localedef', '-i', 'ja_JP', '-f', 'EUC-JP', os.path.join(folder, name)],
+                          capture_output=True)
+    return [name] if made.returncode == 0 else []
+
+
 class FindingsTest(unittest.TestCase):
     def test_prints_the_named_findings_whole_in_the_file_order(self):
         ran = run('C3', 'B2')
@@ -65,6 +78,11 @@ class FindingsTest(unittest.TestCase):
             '### B2. Second\n\n- Status: Open\n\n#### A detail heading inside B2\n\nMore of B2.\n\n'
             '### C3. Third\n\n- Status: Declined\n\n```sh\n# A shell comment, no heading\n```\n\n',
         )
+
+    def test_a_number_holds_the_digits_0_to_9_alone(self):
+        ran = run('G\u0662', text=REVIEW.replace('### B2.', '### G\u0662.'))
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(ran.stdout, '')
 
     def test_a_finding_runs_past_a_hash_line_of_fenced_code(self):
         self.assertIn('# A shell comment, no heading\n```\n\n', run('C3').stdout)
@@ -144,14 +162,17 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(ran.stdout, "### XIG1. An outside reporter's\n\n- Status: Open")
 
     def test_utf_8_is_read_and_printed_whatever_the_locale(self):
-        env = dict(os.environ, LC_ALL='C', LANG='C', PYTHONUTF8='0', PYTHONCOERCECLOCALE='0')
         with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, 'a.review')
+            path = os.path.join(folder, 'café—日本語.review')
             with open(path, 'w', encoding='utf-8') as file:
                 file.write(REVIEW.replace('Text of A1.', 'Text of A1, café ✓.'))
-            ran = subprocess.run([sys.executable, SCRIPT, path, 'A1'], capture_output=True, env=env)
-            self.assertEqual(ran.returncode, 0, ran.stderr)
-            self.assertIn('Text of A1, café ✓.', ran.stdout.decode('utf-8'))
+            for locale in ['C', *euc_jp_in(folder)]:
+                env = dict(os.environ, LC_ALL=locale, LANG='C', PYTHONUTF8='0', PYTHONCOERCECLOCALE='0',
+                           LOCPATH=folder)
+                # By its own first line, which asks for Python's UTF-8 mode
+                ran = subprocess.run([SCRIPT, path, 'A1'], capture_output=True, env=env)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertIn('Text of A1, café ✓.', ran.stdout.decode('utf-8'))
 
     def test_a_file_it_cannot_read_fails_in_a_line(self):
         # The undecodable file holds the finding asked for, so only a failed decode fails it

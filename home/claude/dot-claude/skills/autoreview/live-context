@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -X utf8
 r"""Print a session's live context as text, for a new reviewer to read as its own memory.
 
 That is the session's last compaction summary, the messages that compaction kept,
@@ -57,7 +57,8 @@ or opens with an unescaped quote that no word, path or variable follows,
 in a repr's string, or a JSON string inside another, that opens with a line of thinking,
 in a repr's line of thinking whose text opens with a `"` that no word, path or variable follows,
 in a line that quotes a slice of a rendering, as a transcript's raw line does,
-and in thinking that a message or a call's input quotes."""
+and in thinking that a message or a call's input quotes.
+It runs in Python's UTF-8 mode, so that it prints UTF-8 in any locale."""
 import fnmatch
 import functools
 import glob
@@ -204,12 +205,14 @@ def is_rendering(word, is_thoughtful):
     given whether the call's result holds a line of thinking:
     that of a file that opens with a record and holds a line of thinking,
     or, when the result holds one, of a file that opens with a record or is gone,
-    since many calls name a doc beside the file they read."""
+    since many calls name a doc beside the file they read,
+    or of any path with a `$`, which may be a variable."""
     if not RENDERING.fullmatch(word):
         return False
     path = os.path.expanduser(word)
+    # A `$` may stand in the path itself, as in `cost$.md`, or open a variable
     thought = opening(path)
-    return thought or is_thoughtful and (thought is not None or not os.path.exists(path))
+    return thought or is_thoughtful and (thought is not None or '$' in word or not os.path.exists(path))
 
 
 def left_out_of(records):
@@ -231,8 +234,9 @@ def left_out_of(records):
             if name in names:
                 return True
             # A long word is code, no glob, and slow to match as one.
-            # Each `[…]` counts as any character, as some Pythons raise on one such as `[\w-.]`.
-            name = re.sub(r'\[[^]]*\]', '?', name) if len(name) < 256 else ''
+            # Each `[…]` counts as any character, as some Pythons raise on one such as `[\w-.]`,
+            # with a `]` that opens it, as in `[!]]`, and a `[:alpha:]` part of it.
+            name = re.sub(r'\[[!^]?\]?(?:\[:\w+:\]|[^]])*\]', '?', name) if len(name) < 256 else ''
             return GLOB.search(name) and name.strip('*?') and any(fnmatch.fnmatchcase(one, name) for one in names)
         # A listing puts each file's path first in a line before its lines,
         # as `<path>:6:` or `<path>-6-`,
@@ -443,8 +447,9 @@ def main(path):
 
 
 if __name__ == '__main__':
-    # A lone surrogate, which a JSON escape of half an emoji gives, prints as a mark
-    sys.stdout.reconfigure(errors='replace')
+    # In UTF-8 whatever PYTHONIOENCODING says,
+    # with a mark for a lone surrogate, which a JSON escape of half an emoji gives
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     # The transcript's path, maybe as the skill gives it, with `~` and `*`, matching one file,
     # or a file's own path, which may hold a `[`
     path = os.path.expanduser(sys.argv[1]) if len(sys.argv) == 2 else ''

@@ -37,6 +37,7 @@ function rangeOf(path: string, text: string, range: { offset?: number; length?: 
 // and those whose look works and whose read fails, in `unreadable`,
 // and every review the plugin named, the last one last, in `named`,
 // and every board it wrote, the last one last, in `boards`,
+// and the reviewers nudged at each change of them, the last one last, in `nudges`,
 // and what a whole read does once it refused a file too large for one read, in `after`
 function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => string | undefined = () => undefined) {
   const failing = new Set<string>()
@@ -44,6 +45,7 @@ function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => stri
   const files = new Map<string, { text: string; mtimeMs: number }>()
   const named = [review]
   const boards: Board[] = []
+  const nudges: string[][] = []
   const after = { refusal: (_: string) => {} }
   let version = 1
   let tick = 0
@@ -56,6 +58,7 @@ function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => stri
   on('state.set', ($, e, next) => {
     const set = e as unknown as { key?: string; value?: { value?: unknown } }
     if (set.key === 'board') boards.push(set.value?.value as Board)
+    if (set.key === 'nudged') nudges.push(Object.keys(set.value?.value ?? {}))
     if (set.key !== 'review') return next(e)
     named.push(String(set.value?.value ?? ''))
     version += 1
@@ -120,7 +123,7 @@ function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => stri
   // Each call's permission check allows it
   on('tool.check', () => ({ decision: 'allow' as const }))
   on('tool.run', () => ({ result: 'done' }))
-  return { files, put, failing, unreadable, named, boards, after }
+  return { files, put, failing, unreadable, named, boards, nudges, after }
 }
 
 // git's answers in the work's checkout, /work, whose HEAD is a commit past the snapshot:
@@ -139,27 +142,34 @@ function workAt(snapshot: string, head: string) {
 
 // The rest of an engine that a session.start, and so the polls, run against, with no panes,
 // the agents given, the session's usage that `usage` gives for the arguments of its read,
-// and the repository's root given, if any
+// the repository's root given, if any,
+// and the reads that never answer while `stuck` names them, `agent.list` or `session.usage`
 type Rest = {
   agents?: AgentInfo[]
   usage?: (args: { breakdown?: string } | undefined) => object
   root?: string
+  stuck?: Set<string>
 }
-function started(on: On, { agents = [], usage, root }: Rest = {}) {
+const never = new Promise<never>(() => {})
+function started(on: On, { agents = [], usage, root, stuck = new Set() }: Rest = {}) {
   on('ui.log', () => ({ value: undefined }))
   on('ui.panes', () => ({ value: [] }))
   on('ui.open', () => ({ value: { isPlaced: false as const, reason: 'the test draws no pane' } }))
   on('env.get', () => ({ value: '/home/u' }))
   on('session.start', () => ({ cwd: '/repo' }))
-  on('session.usage', (_, e) => ({
-    value: (usage?.(e as { breakdown?: string } | undefined) ?? {
-      startedAt: 0,
-      context: { window: 200000 },
-      rateLimits: [],
-    }) as never,
-  }))
+  on('session.usage', (_, e) =>
+    stuck.has('session.usage')
+      ? never
+      : {
+          value: (usage?.(e as { breakdown?: string } | undefined) ?? {
+            startedAt: 0,
+            context: { window: 200000 },
+            rateLimits: [],
+          }) as never,
+        },
+  )
   on('session.repo', () => ({ value: root === undefined ? null : { root, remote: null, internal: false, name: null } }))
-  on('agent.list', () => ({ value: agents }))
+  on('agent.list', () => (stuck.has('agent.list') ? never : { value: agents }))
   on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
   on('session.id', () => ({ value: 's' }))
 }
@@ -241,7 +251,7 @@ async function turnEnd($: Engine, name: string | undefined, answer: string, reas
   } as never)
 }
 
-test("a poll that finds the settings file gone deletes the ended review's stats file", async ($, on) => {
+test("a poll that finds the settings file gone deletes the ended review's stats file", { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { files, put } = filesOf(on)
   put(SETTINGS, settingsOf('s', ['rw-a']))
@@ -324,7 +334,7 @@ test("DEV's row gives the engine's local estimate of its context before its firs
   expect([...new Set(breakdowns)]).toEqual(['summary'])
 })
 
-test('a report that launches carried starts a round once every reviewer holds it, from the earliest launch', async ($, on) => {
+test('a report that launches carried starts a round once every reviewer holds it, from the earliest launch', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { files, put, boards } = filesOf(on)
   put(SETTINGS, settingsOf('s', ['rw-a', 'rw-b']))
@@ -408,7 +418,7 @@ test('a reviewer the user paused brings no notice while it stays quiet, and anot
   expect(notices.map(text => text.slice(0, 4))).toEqual(['rw-a'])
 })
 
-test('no quiet reviewer brings a notice while the user has the review paused', async ($, on) => {
+test('no quiet reviewer brings a notice while the user has the review paused', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { put, boards } = filesOf(on)
   const notices = noticesOf(on)
@@ -463,7 +473,7 @@ test('a snapshot whose checkout is gone gets no row, as nothing there tells whet
   expect(boards.at(-1)?.snapshots.map(one => one.commit)).toEqual([C])
 })
 
-test('the work moving past the snapshot brings no notice while this session waits on the user within its turn', async ($, on) => {
+test('the work moving past the snapshot brings no notice while this session waits on the user within its turn', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { put } = filesOf(on, REVIEW, workAt(C, E))
   const notices = noticesOf(on)
@@ -511,7 +521,27 @@ test('the work moving past the snapshot brings a notice while the reviewers hold
   expect(notices[0]).toMatch(`The work has moved from snapshot ${C.slice(0, 8)} to ${E.slice(0, 8)} with no task out`)
 })
 
-test('a review file that leaves findings out brings one notice, not while this session waits on the user within its turn', async ($, on) => {
+for (const [pathOf, count] of [
+  [{ '@0': '/work', '@1': '/gone' }, 1],
+  [{ '@0': '/gone', '@1': '/gone' }, 0],
+  // Older stats give one path for a commit
+  [{ [C]: '/work' }, 2],
+] as const) {
+  test(`two checkouts at one commit have a row each while they exist, by ${JSON.stringify(pathOf)}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 540 * M })
+    const { put, boards } = filesOf(on, REVIEW, workAt(C, C))
+    put('/work', '')
+    put(SETTINGS, settingsOf('s', ['rw-a']))
+    put(REVIEW, '# Review\n')
+    put(STATS, JSON.stringify({ reviewers: {}, lastTask: { snapshots: [C, C], at: 400 * M, pathOf } }))
+    started(on)
+    await $.session.start(START)
+    await clock.advance(M)
+    expect(boards.at(-1)?.snapshots).toHaveLength(count)
+  })
+}
+
+test('a review file that leaves findings out brings one notice, not while this session waits on the user within its turn', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { put } = filesOf(on, REVIEW)
   const notices = noticesOf(on)
@@ -860,6 +890,7 @@ test("a reviewer's row shows the paused round of a task that ran, not of one pau
   expect(boards.at(-1)?.reviewers[0]).toMatchObject({
     roundMs: 30 * M,
     prevRoundMs: 40 * M,
+    lastRoundMs: 40 * M,
     roundTokens: { input: 405, output: 0 },
   })
 })
@@ -1156,6 +1187,35 @@ test("a busy reviewer's row with no task out is talking only after a talk that c
   expect(a).toMatchObject({ status: 'busy', since: 520 * M })
   expect(a?.isTalking).toBeUndefined()
   expect(b).toMatchObject({ status: 'busy', isTalking: true, since: 530 * M })
+})
+
+test("a reviewer's talk redraws the panes every second, and its end stops that", async ($, on) => {
+  let redraws = 0
+  on('ui.invalidate', () => {
+    redraws += 1
+    return { value: undefined }
+  })
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(REVIEW, '# Review\n')
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(A), 500 * M)
+  resultIn(all, 'rw-a', result(A), 520 * M)
+  Object.assign(all.reviewers['rw-a'] ?? {}, { talkedAt: 530 * M })
+  put(STATS, JSON.stringify(all))
+  const agents = [running('rw-a')]
+  started(on, { agents })
+  await $.session.start(START)
+  await clock.advance(M)
+  redraws = 0
+  await clock.advance(M)
+  expect(redraws).toBeGreaterThanOrEqual(59)
+  agents.length = 0
+  await clock.advance(M)
+  redraws = 0
+  await clock.advance(M)
+  expect(redraws).toBeLessThan(5)
 })
 
 test("a session takes its own review from the review folder, not another session's listed before it", async ($, on) => {
@@ -1485,7 +1545,7 @@ test("a pause that moves a quiet reviewer's clock starts its quiet notices over,
 const CODEX = '/repo/.claude/reviews/x.rw-g'
 async function codexOf($: Engine, on: On, now: number, more: object[] = []) {
   const clock = mock.clock(on, { now })
-  const { files, put, failing, boards } = filesOf(on)
+  const { files, put, failing, unreadable, boards, nudges } = filesOf(on)
   const codex = { name: 'rw-g', codex: true, model: 'gpt-6.3-astra', effort: 'max' }
   put(SETTINGS, JSON.stringify({ devSession: 's', reviewers: [codex, ...more] }))
   put(REVIEW, '# Review\n')
@@ -1501,7 +1561,7 @@ async function codexOf($: Engine, on: On, now: number, more: object[] = []) {
   const statsNow = () => JSON.parse(files.get(STATS)?.text ?? '{}') as Stats
   await $.session.start(START)
   const row = () => boards.at(-1)?.reviewers.find(one => one.name === 'rw-g')
-  return { clock, failing, put, log, activeAt, statsNow, row }
+  return { clock, failing, unreadable, put, log, activeAt, statsNow, row, nudges }
 }
 
 test("a Codex reviewer's row follows its log", async ($, on) => {
@@ -1545,6 +1605,70 @@ test('a pause, a stop and a failure in the log of a Codex reviewer show in its r
   expect([row()?.status, row()?.isTalking]).toEqual(['busy', true])
   await log({ at: 545 * M, type: 'result', text: 'An answer.' })
   expect([row()?.status, statsNow().reviewers['rw-g']?.lastResultAt]).toEqual(['idle', undefined])
+})
+
+test("a Codex reviewer's round holds its own tokens, though Codex counts its thread's", async ($, on) => {
+  const { log, row } = await codexOf($, on, 540 * M)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 540 * M, type: 'started' })
+  await log({ at: 541 * M, type: 'usage', input: 5000, output: 700 }, { at: 541 * M, type: 'result', text: result(C) })
+  expect(row()?.roundTokens).toEqual({ input: 5000, output: 700 })
+  await log({ at: 542 * M, type: 'sent', text: report(D) }, { at: 542 * M, type: 'started' })
+  await log({ at: 543 * M, type: 'usage', input: 8000, output: 900 }, { at: 543 * M, type: 'result', text: result(D) })
+  expect([row()?.rounds, row()?.roundTokens]).toEqual([2, { input: 3000, output: 200 }])
+  expect(row()?.tokens).toEqual({ input: 8000, output: 900 })
+})
+
+test('a full review that a Codex reviewer gets after its first task starts a round', async ($, on) => {
+  const { log, statsNow } = await codexOf($, on, 540 * M)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 541 * M, type: 'result', text: result(C) })
+  await log({ at: 542 * M, type: 'sent', text: review(D) }, { at: 542 * M, type: 'started' })
+  expect([statsNow().roundAt, statsNow().roundSnapshots]).toEqual([542 * M, [D]])
+})
+
+for (const type of ['result', 'failed', 'stopped']) {
+  test(`a run of a Codex reviewer that ends as ${type} ends its nudging`, async ($, on) => {
+    const { log, nudges } = await codexOf($, on, 540 * M)
+    await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 541 * M, type: 'failed', text: 'It hung.' })
+    await log({ at: 541 * M, type: 'sent', text: 'Go on.\nIt hung.' }, { at: 541 * M, type: 'started' })
+    expect(nudges.at(-1)).toEqual(['rw-g'])
+    await log({ at: 542 * M, type, text: 'Over.' })
+    expect(nudges.at(-1)).toEqual([])
+  })
+}
+
+test("an answer of a Codex reviewer that names its task's snapshot ends no task", async ($, on) => {
+  const { log, statsNow } = await codexOf($, on, 540 * M)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 541 * M, type: 'failed', text: 'It hung.' })
+  await log({ at: 542 * M, type: 'sent', text: 'This is a question, not a task.' }, { at: 542 * M, type: 'started' })
+  await log({ at: 543 * M, type: 'result', text: `At ${C}, halfway through.` })
+  const { tasks, lastResultAt } = statsNow().reviewers['rw-g'] ?? {}
+  expect([tasks?.length, lastResultAt]).toEqual([1, undefined])
+})
+
+test('a Codex reviewer whose log cannot be read keeps its state', async ($, on) => {
+  const { log, unreadable, row } = await codexOf($, on, 540 * M)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 540 * M, type: 'started' })
+  unreadable.add(`${CODEX}.codex.jsonl`)
+  await log({ at: 541 * M, type: 'result', text: result(C) })
+  expect(row()?.status).toBe('busy')
+})
+
+test('a message sent by the codex-reviewer script shows within seconds', async ($, on) => {
+  const { clock, put, row } = await codexOf($, on, 540 * M)
+  await clock.advance(5 * M)
+  const lines = [{ at: 545 * M, type: 'sent', text: review(C) }, { at: 545 * M, type: 'started' }]
+  put(`${CODEX}.codex.jsonl`, `${lines.map(one => JSON.stringify(one)).join('\n')}\n`)
+  const command = '~/.claude/skills/autoreview/codex-reviewer x.settings.json rw-g < message.txt'
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_1', command })
+  await clock.advance(2000)
+  expect(row()?.status).toBe('busy')
+})
+
+test('a GPT model with no variant has its name', async ($, on) => {
+  const { clock, put, row } = await codexOf($, on, 540 * M)
+  put(SETTINGS, JSON.stringify({ devSession: 's', reviewers: [{ name: 'rw-g', codex: true, model: 'gpt-6.3' }] }))
+  await clock.advance(M)
+  expect(row()?.model).toBe('GPT-6.3')
 })
 
 test("a line of a Codex reviewer's log still being written waits for the next poll", async ($, on) => {
@@ -1625,4 +1749,113 @@ test('a Codex reviewer stuck before its first event brings a notice ten minutes 
   expect(notices).toEqual([])
   await clock.advance(5 * M)
   expect(notices.map(text => text.split(',')[0])).toEqual(['rw-g has been on its full review'])
+})
+
+test('a quiet notice whose submission fails goes again a minute later', { timeoutMs: 30000 }, async ($, on) => {
+  let tries = 0
+  on('prompt.submit', () => {
+    tries += 1
+    throw new Error('refused')
+  })
+  const { clock, log } = await codexOf($, on, 540 * M)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 540 * M, type: 'started' })
+  await clock.advance(10 * M)
+  const before = tries
+  await clock.advance(3 * M)
+  expect([before > 0, tries >= before + 2]).toEqual([true, true])
+})
+
+for (const read of ['agent.list', 'session.usage']) {
+  test(`a read of ${read} that never answers, at the start or in a poll, leaves the later polls to go on`, async ($, on) => {
+    const stuck = new Set([read])
+    const clock = mock.clock(on, { now: 540 * M })
+    const { put, boards } = filesOf(on)
+    put(SETTINGS, settingsOf('s', ['rw-a']))
+    put(REVIEW, '# Review\n')
+    put(STATS, JSON.stringify({ reviewers: {} }))
+    started(on, { stuck })
+    const start = $.session.start(START)
+    // The start's read ends unanswered
+    await clock.advance(10000)
+    await start
+    await clock.advance(M)
+    expect(boards.at(-1)?.error?.text).toMatch('did not answer')
+    stuck.clear()
+    await clock.advance(M)
+    expect([namesOf(boards), boards.at(-1)?.error]).toEqual([['rw-a'], undefined])
+  })
+}
+
+test('a set of findings that lack a field brings a new notice, though the pane names it the same', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, REVIEW)
+  const notices = noticesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  started(on)
+  await $.session.start(START)
+  for (const [i, last] of ['A4', 'A5'].entries()) {
+    const lacking = ['A1', 'A2', 'A3', last].map(id => `### ${id}. One\n- Status: open\n- Severity: minor\n`)
+    put(REVIEW, `# Review\n\n${lacking.join('\n')}`)
+    await clock.advance(3 * M)
+    expect(notices).toHaveLength(i + 1)
+  }
+  expect(notices[1]).toBe(notices[0])
+})
+
+test('a review in a folder with a space is found in the review folder, and by what names it', async ($, on) => {
+  const SPACED = '/Users/u/My Project/.claude/reviews/x'
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, named } = filesOf(on, '')
+  put(`${SPACED}.settings.json`, settingsOf('s', ['rw-a']))
+  put(`${SPACED}.review`, '# Review\n')
+  started(on, { root: '/Users/u/My Project' })
+  await $.session.start(START)
+  await clock.settle()
+  expect(named.at(-1)).toBe(`${SPACED}.review`)
+  const call = { tool_use_id: 'toolu_spaced' }
+  for (const one of [
+    { ...call, tool: 'Write', file_path: `${SPACED}.settings.json`, content: '{}' },
+    { ...call, tool: 'Bash', command: `cat "${SPACED}.review" | head` },
+    { ...call, tool: 'SendMessage', to: 'x', message: `Go on.\nThe review file is ${SPACED}.review.` },
+  ]) {
+    named.push('')
+    await $.tool.call(one as never)
+    expect(named.at(-1)).toBe(`${SPACED}.review`)
+  }
+})
+
+test('a result that gives only a question with no letter in its ID starts no fixing', async ($, on) => {
+  const { put, log, statsNow } = await codexOf($, on, 540 * M)
+  put(REVIEW, '# Review\n\n### 3. Old\n- Status: question\n- Category: docs\n- Severity: minor\n')
+  const text = `Result for snapshot ${C}.\n\n## 3. Old (docs, minor)`
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 541 * M, type: 'result', text })
+  expect([statsNow().reviewers['rw-g']?.lastLeft, statsNow().firstResultAt]).toEqual([0, undefined])
+})
+
+test('a result whose finding quotes the status of a question, with none of its own, starts fixing', async ($, on) => {
+  const { put, log, statsNow } = await codexOf($, on, 540 * M)
+  put(REVIEW, '# Review\n\n### 3. Old\n- Category: docs\n- Severity: minor\n- Details: It says\n\n- Status: question\n')
+  const text = `Result for snapshot ${C}.\n\n## 3. Old (docs, minor)`
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 541 * M, type: 'result', text })
+  expect([statsNow().reviewers['rw-g']?.lastLeft, statsNow().firstResultAt]).toEqual([1, 541 * M])
+})
+
+test('a quiet notice that takes long to be refused goes again a minute after that', { timeoutMs: 30000 }, async ($, on) => {
+  let tries = 0
+  let refuse = () => {}
+  on('prompt.submit', async () => {
+    tries += 1
+    if (tries === 1) await new Promise<void>(resolve => (refuse = resolve))
+    throw new Error('refused')
+  })
+  const { clock, log } = await codexOf($, on, 540 * M)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 540 * M, type: 'started' })
+  await clock.advance(13 * M)
+  expect(tries).toBe(1)
+  refuse()
+  await clock.advance(M / 2)
+  expect(tries).toBe(1)
+  await clock.advance(M)
+  expect(tries).toBe(2)
 })

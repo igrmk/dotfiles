@@ -22,7 +22,7 @@ export type Reviewer = {
   // A row neither busy nor idle leaves it out.
   task?: 'reviewing' | 'verifying'
   // When it started on that task, or busy with no task out,
-  // when the message that started its talk went to it, else when it started finishing:
+  // when the newest message of its talk went to it, else when it started finishing:
   // when its last task ended, by its result or its pause, in milliseconds since the epoch
   since?: number
   // While on that task, when its round began, before any pause that cut it short,
@@ -59,6 +59,8 @@ export type Reviewer = {
   // with what the paused tasks in it ran, each before its pause and on to its late result
   roundMs?: number
   prevRoundMs?: number
+  // How long its last round that ended took, in milliseconds
+  lastRoundMs?: number
   // How long all its rounds took, in milliseconds, each from when its clock started to its result,
   // the round under way so far included, and what its paused tasks ran
   totalMs?: number
