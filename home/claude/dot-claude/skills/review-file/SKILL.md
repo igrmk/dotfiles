@@ -112,6 +112,8 @@ the file keeps every finding in place, per the "The file" section.
   and rewrite the header when the user renames the session,
   and whenever the conversation that ran the review writes the file under a new session ID,
   as after the user leaves for the agents view, which `$CLAUDE_CODE_SESSION_ID` then gives.
+  In Codex, the command is `codex resume <session ID>`, with the ID from `$CODEX_THREAD_ID`,
+  and the item gives no session name.
   Another conversation that updates the file leaves the resume item alone,
   except per the "Reviewers" section.
 - Whenever you create the file, give the command to open it:
