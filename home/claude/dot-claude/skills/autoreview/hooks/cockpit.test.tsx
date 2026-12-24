@@ -71,7 +71,8 @@ async function drawn(
   return (await drawnTexts([$, on], board, pane, columns, other, unit, usageNow)).map(one => one.text)
 }
 
-// The same lines, each with its color
+// The same lines, each with its color and whether it is bold and dim,
+// with when each reviewer was nudged, by its name
 async function drawnTexts(
   [$, on]: Parameters<TestBody>,
   board: object,
@@ -80,7 +81,8 @@ async function drawnTexts(
   other?: 'drawn' | 'undrawn',
   unit: 'tokens' | 'dollars' = 'tokens',
   usageNow: object = USAGE,
-): Promise<{ text: string; color: unknown }[]> {
+  nudges: Record<string, number> = {},
+): Promise<{ text: string; color: unknown; isBold: boolean; isDim: boolean }[]> {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   const panes = [
     { ...pane, isShown: true, isFocused: false, isPlaced: true },
@@ -93,8 +95,9 @@ async function drawnTexts(
   on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
   on('state.get', (_, e) => {
     const key = JSON.stringify(e)
-    if (key.includes('"board"')) return { value: { value: { shape: 'board-61', value: board }, version: 1 } }
+    if (key.includes('"board"')) return { value: { value: { shape: 'board-62', value: board }, version: 1 } }
     if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: usageNow }, version: 1 } }
+    if (key.includes('"nudged"')) return { value: { value: { shape: 'nudged-1', value: nudges }, version: 1 } }
     if (key.includes('"unit"')) return { value: { value: { shape: 'unit-1', value: unit }, version: 1 } }
     return { value: { value: undefined, version: 0 } }
   })
@@ -108,9 +111,10 @@ async function drawnTexts(
   // A Text drawn within another's line, as a dim part of it, is no line of its own,
   // though findAll lists it after the Text that holds it
   const found = await ui.findAll({ type: 'Text' })
-  const lines: { text: string; color: unknown }[] = []
+  const lines: { text: string; color: unknown; isBold: boolean; isDim: boolean }[] = []
   for (let i = 0; i < found.length; i += 1 + textsIn(found[i]?.children ?? [])) {
-    lines.push({ text: found[i]?.text ?? '', color: found[i]?.props.color })
+    const { color, bold, dimColor } = found[i]?.props ?? {}
+    lines.push({ text: found[i]?.text ?? '', color, isBold: bold === true, isDim: dimColor === true })
   }
   await ui.unmount()
   return lines
@@ -170,22 +174,32 @@ for (const pane of [COCKPIT, FINDINGS]) {
   }
 }
 
-// The usage rows' states, yellow where they say that the review is paused:
-// BOARD's 5-hour window is at 94.6% and its week at 60%
-for (const [name, board, fiveHour, week] of [
+// The usage rows' states, bold and yellow where they say that the review is paused, and gray elsewhere:
+// BOARD's 5-hour window is at 94.6% and its week at 60%, but for the reading given
+const atLimit = { kind: 'five_hour', percentUsed: 94, resetsAt: now + 4e6 }
+for (const [name, board, fiveHour, week, reading] of [
   ['paused at a window\'s limit', { fiveHourLimit: 94 }, 'paused', 'active'],
   ['paused at a window\'s limit raised since', { fiveHourLimit: 99 }, 'paused', 'active'],
   ['paused by the user', { pausedWindow: undefined, fiveHourLimit: 94, weekLimit: undefined }, 'user pause', 'user pause'],
   ['resumed at a window\'s limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: 94 }, 'reached', 'active'],
   ['with no limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: undefined, weekLimit: undefined }, '', ''],
-] as const) {
+  ['right at a limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: 94 }, 'reached', 'active', atLimit],
+  [
+    'at a limit of a window that started anew since',
+    { isPaused: false, pausedWindow: undefined, fiveHourLimit: 94 }, 'active', 'active', { ...atLimit, resetsAt: now - 1 },
+  ],
+] as [string, object, string, string, object?][]) {
   test(`the Cockpit gives the windows' states of a review ${name}`, async (...args) => {
-    const lines = await drawnTexts(args, { ...BOARD, ...board }, COCKPIT, 82)
+    const usageNow = reading === undefined ? USAGE : { at: now, windows: [reading, USAGE.windows[1]] }
+    const lines = await drawnTexts(args, { ...BOARD, ...board }, COCKPIT, 82, undefined, 'tokens', usageNow)
     expect(lines[1]?.text).toBe('WINDOW  state       used  resets       pause at  autoresume')
     // The label padded to 6, a gap of 2 and the state padded to 10
-    const rows = lines.slice(3, 5).map(line => [line.text.slice(0, 8).trim(), line.text.slice(8, 18).trim(), line.color])
-    const colorOf = (state: string) => (state.endsWith('pause') || state === 'paused' ? 'warning' : undefined)
-    expect(rows).toEqual([['5h', fiveHour, colorOf(fiveHour)], ['week', week, colorOf(week)]])
+    const rows = lines.slice(3, 5).map(({ text, color, isBold, isDim }) => [
+      text.slice(0, 8).trim(), text.slice(8, 18).trim(), color, isBold, isDim,
+    ])
+    const styleOf = (state: string) =>
+      state.endsWith('pause') || state === 'paused' ? ['warning', true, false] : [undefined, false, true]
+    expect(rows).toEqual([['5h', fiveHour, ...styleOf(fiveHour)], ['week', week, ...styleOf(week)]])
     expect(lines.map(line => line.text)).not.toContain('review paused')
   })
 }
@@ -198,7 +212,51 @@ for (const [name, board, usageNow] of [
   test(`the Cockpit says in a line of its own that a review is paused ${name}`, async (...args) => {
     const lines = await drawnTexts(args, { ...BOARD, ...board }, COCKPIT, 82, undefined, 'tokens', usageNow)
     const at = lines.findIndex(line => line.text.startsWith('AGENT')) - 2
-    expect(lines[at]).toEqual({ text: 'review paused', color: 'warning' })
+    expect(lines[at]).toMatchObject({ text: 'review paused', color: 'warning' })
+  })
+}
+
+test('the rounds table shows a reviewer the user paused as paused, once it is idle with no task out', async (...args) => {
+  const idle = { task: undefined, since: undefined, roundAt: undefined, roundSince: undefined }
+  const reviewers = [
+    { ...reviewer('A', 'busy'), isPaused: true },
+    { ...reviewer('B', 'busy'), ...idle, isPaused: true },
+    { ...reviewer('C', 'idle'), ...idle, isPaused: true, pausedAt: now - 6e4 },
+    { ...reviewer('D', 'idle'), ...idle, isPaused: true },
+    { ...reviewer('E', 'idle'), ...idle },
+    { ...reviewer('F', 'failed'), ...idle, isPaused: true },
+  ]
+  const lines = await drawnTexts(args, { ...BOARD, reviewers, isPaused: false, pausedWindow: undefined }, COCKPIT, 82)
+  const at = lines.findIndex(line => line.text.startsWith('ROUND'))
+  const statesOf = (label: string) =>
+    lines.slice(at).flatMap(({ text, color }) => {
+      const [, state] = text.match(new RegExp(`^${label} +37 +([a-z]+) `)) ?? []
+      return state === undefined ? [] : [state, color]
+    })
+  // Yellow where paused, as a window's row is
+  expect(['A', 'B', 'C', 'D', 'E', 'F'].map(statesOf)).toEqual([
+    ['verifying', undefined], ['finishing', undefined], ['paused', 'warning'], ['paused', 'warning'], ['finished', undefined],
+    ['failed', 'error'],
+  ])
+})
+
+test('the rounds table shows a nudged reviewer as nudging, but for one the user paused', async (...args) => {
+  const reviewers = [reviewer('A', 'busy'), { ...reviewer('B', 'busy'), isPaused: true }]
+  const nudges = { 'rw-a': now - 6e4, 'rw-b': now - 6e4 }
+  const board = { ...BOARD, reviewers, isPaused: false, pausedWindow: undefined }
+  const lines = await drawnTexts(args, board, COCKPIT, 82, undefined, 'tokens', USAGE, nudges)
+  const rounds = lines.slice(lines.findIndex(line => line.text.startsWith('ROUND'))).map(line => line.text)
+  expect(rounds.find(line => line.startsWith('A '))).toMatch(/^A +37 +nudging /)
+  expect(rounds.find(line => line.startsWith('B '))).toMatch(/^B +37 +verifying /)
+})
+
+for (const isPaused of [false, true]) {
+  test(`the agents table tells the reviewers the user paused from the rest ${isPaused ? 'of a paused review' : 'while the review runs'}`, async (...args) => {
+    const reviewers = [reviewer('A', 'idle'), { ...reviewer('B', 'idle'), isPaused: true }, reviewer('C', 'idle')]
+    const lines = await drawnTexts(args, { ...BOARD, reviewers, isPaused, pausedWindow: undefined }, COCKPIT, 82)
+    const at = lines.findIndex(line => line.text.startsWith('AGENT'))
+    const rows = lines.slice(at + 2, at + 6).map(line => [line.text.slice(0, 3), line.color])
+    expect(rows).toEqual([['DEV', undefined], ['├╴A', undefined], ['├╴B', 'warning'], ['└╴C', undefined]])
   })
 }
 
@@ -274,7 +332,7 @@ for (const [name, board, tail] of [
   test(name, async (...args) => {
     const lines = await drawnTexts(args, board, FINDINGS, 82)
     const colored = tail.map(text => ({ text, color: text === ' ' ? undefined : 'warning' }))
-    expect(lines.slice(-tail.length)).toEqual(colored)
+    expect(lines.slice(-tail.length).map(({ text, color }) => ({ text, color }))).toEqual(colored)
   })
 }
 

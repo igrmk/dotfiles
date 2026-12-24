@@ -138,6 +138,85 @@ test('a late result of a paused report ends its round and gives the report back'
   expect([all.reports, all.roundIsReport, all.roundSnapshots]).toEqual([1, true, [A]])
 })
 
+test('a pause of one reviewer while the review runs keeps the report counted, and a pause of the review takes it back', () => {
+  const all = empty()
+  for (const name of ['rw-a', 'rw-b']) noteSentIn(all, name, undefined, task(A), 1000, false, undefined)
+  const reviewers = [{ name: 'rw-a' }, { name: 'rw-b', paused: true }]
+  noteSentIn(all, 'rw-b', undefined, pause(A), 31000, false, { reviewers })
+  expect(all.reviewers['rw-b']?.tasks[0]).toMatchObject({ pausedAt: 31000, msBeforePause: 30000 })
+  expect([all.reports, all.pausedReport, all.roundSnapshots]).toEqual([1, undefined, [A]])
+  // rw-a ends the round, and the next report is the second
+  noteResultIn(all, 'rw-a', undefined, result(A), 61000, false)
+  noteSentIn(all, 'rw-a', undefined, task(B), 70000, false, undefined)
+  expect(devRoundCount(all)).toBe(2)
+  // rw-b goes on at the snapshot of the round under way, in which its task starts no round
+  noteSentIn(all, 'rw-b', undefined, task(B), 80000, false, { reviewers: [{ name: 'rw-a' }, { name: 'rw-b' }] })
+  expect([devRoundCount(all), all.roundAt, all.reviewers['rw-b']?.rounds]).toEqual([2, 70000, 1])
+  // The review pauses while rw-b's mark stays, which takes the report back
+  noteSentIn(all, 'rw-a', undefined, pause(B), 90000, false, { paused: 'user', reviewers })
+  expect([all.reports, all.pausedReport]).toEqual([1, [B]])
+})
+
+const MARKED = { name: 'rw-a', paused: true }
+for (const [what, settings] of [
+  ['a marked reviewer, by a pause of the review,',                { paused: 'user', reviewers: [MARKED] }],
+  ['a marked reviewer, by a pause of the review, beside another', { paused: 'user', reviewers: [MARKED, { name: 'rw-b' }] }],
+  ['a reviewer with no mark, while another has one,',             { reviewers: [{ name: 'rw-a' }, { ...MARKED, name: 'rw-b' }] }],
+  // As the limit of Codex's plan may mark the last one that runs
+  ['a marked reviewer, while no other runs,',                     { reviewers: [MARKED, { ...MARKED, name: 'rw-b' }] }],
+] as const) {
+  test(`a pause of the report of ${what} takes the report back`, () => {
+    const all = empty()
+    sent(all, task(A), 1000)
+    noteSentIn(all, 'rw-a', undefined, pause(A), 31000, false, { ...settings, reviewers: [...settings.reviewers] })
+    expect([all.reports, all.pausedReport]).toEqual([0, [A]])
+  })
+}
+
+test('a paused first review that goes on at its own snapshot starts no round, nor does the report it then gets', () => {
+  const [C, D] = ['ccccccc3', 'ddddddd4']
+  const all = empty()
+  const send = (name: string, text: string, at: number) => noteSentIn(all, name, undefined, text, at, false, undefined)
+  const reviewers = [{ name: 'rw-a' }, { name: 'rw-b', paused: true }]
+  for (const name of ['rw-a', 'rw-b']) {
+    noteSentIn(all, name, undefined, task(A, 'code-review'), 1000, true, { reviewers: [{ name: 'rw-a' }, { name: 'rw-b' }] })
+  }
+  noteSentIn(all, 'rw-b', undefined, pause(A), 2000, false, { reviewers })
+  noteResultIn(all, 'rw-a', undefined, result(A), 3000, false)
+  // rw-a is two reports on once rw-b goes on
+  send('rw-a', task(C), 4000)
+  noteResultIn(all, 'rw-a', undefined, result(C), 5000, false)
+  send('rw-a', task(D), 6000)
+  const before = [2, 6000, [D], [D]]
+  const seen = () => [devRoundCount(all), all.roundAt, all.roundSnapshots, all.lastTask?.snapshots]
+  expect(seen()).toEqual(before)
+  send('rw-b', task(A, 'code-review'), 7000)
+  expect(seen()).toEqual(before)
+  noteResultIn(all, 'rw-b', undefined, result(A), 8000, false)
+  send('rw-b', task(D), 9000)
+  expect(seen()).toEqual(before)
+  expect(all.reviewers['rw-b']?.rounds).toBe(2)
+})
+
+for (const isReviewFirst of [false, true]) {
+  const order = isReviewFirst ? 'the review' : 'the report'
+  test(`a paused review with a report and a first review out counts the report once, ${order} going on first`, () => {
+    const C = 'ccccccc3'
+    const all = empty()
+    const send = (name: string, text: string, at: number) => noteSentIn(all, name, undefined, text, at, false, undefined)
+    send('rw-a', task(B), 1000)
+    noteSentIn(all, 'rw-b', undefined, task(B, 'code-review'), 2000, true, { reviewers: [{ name: 'rw-a' }, { name: 'rw-b' }] })
+    for (const name of ['rw-a', 'rw-b']) noteSentIn(all, name, undefined, pause(B), 3000, false, { paused: 'user' })
+    expect(devRoundCount(all)).toBe(1)
+    // The report goes on at a new snapshot, and the review at its own
+    const goingOn = [() => send('rw-a', task(C), 4000), () => send('rw-b', task(B, 'code-review'), 4000)]
+    for (const goOn of isReviewFirst ? goingOn.reverse() : goingOn) goOn()
+    noteResultIn(all, 'rw-b', undefined, result(B), 5000, false)
+    send('rw-b', task(C), 6000)
+    expect([devRoundCount(all), all.roundSnapshots, all.lastTask?.snapshots]).toEqual([1, [C], [C]])
+  })
+}
+
 test('a result ends the oldest task it names, with the tasks out before it', () => {
   const all = empty()
   sent(all, task(A), 1000)
@@ -169,6 +248,7 @@ test("a reviewer's paused round and this session's paused report that nothing we
   // The task sent again goes on with them, and counts once
   sent(all, task(A), 40000)
   expect([all.reviewers['rw-a']?.rounds, devRoundCount(all)]).toEqual([1, 1])
+  expect([all.reports, all.pausedReport, all.roundSnapshots, all.roundAt]).toEqual([1, undefined, [A], 40000])
 })
 
 test("a full review that goes on from a paused report takes the report's number, so no later round reuses one", () => {

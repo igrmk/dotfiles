@@ -28,7 +28,7 @@ const FINDINGS_TITLE = 'A-rev Findings'
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'autoreview', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-61',
+  shape: 'board-62',
 })
 const closed = atom({ plugin: 'autoreview', key: 'closed' } as const, false, { shape: 'closed-1' })
 const findingsClosed = atom({ plugin: 'autoreview', key: 'findingsClosed' } as const, false, {
@@ -732,11 +732,12 @@ function quietNotice(
 }
 
 // Return when this session first nudged a reviewer it has had no report from since,
-// while it is busy, or idle with its task out, and the review runs,
+// while it is busy, or idle with its task out, and neither the review nor it is paused,
 // so that failed and paused show over a nudge
 function nudgedAtOf(one: Reviewer | undefined, nudges: Record<string, number>, isPaused?: boolean) {
   const isWatched = one?.status === 'busy' || (one?.status === 'idle' && one.task !== undefined)
-  return one === undefined || !isWatched || isPaused === true ? undefined : nudges[one.name]
+  if (one === undefined || !isWatched || isPaused === true || one.isPaused === true) return undefined
+  return nudges[one.name]
 }
 
 // Return a time in milliseconds since the epoch as the local date and time,
@@ -1206,13 +1207,21 @@ function fixFrom(spanEndAt: number | undefined): number | undefined {
 
 // What a review's settings file, `<review>.settings.json`, tells, as the fixing session writes it,
 // per the autoreview skill: the fixing session's ID, the reviewers,
+// each with whether the user paused it while the others go on,
 // whether the review is paused and how, the window whose limit paused it
 // while that pause waits for the user, the shares of the plan's usage
 // at which it pauses, for which windows a pause at the limit lifts by itself,
 // and the snapshots of a change with nothing new to review
 type Settings = {
   devSession?: string
-  reviewers?: { name: string; agent?: string; started?: string; effort?: string; model?: string }[]
+  reviewers?: {
+    name: string
+    agent?: string
+    started?: string
+    effort?: string
+    model?: string
+    paused?: boolean
+  }[]
   paused?: 'user' | 'five-hour' | 'weekly'
   pausedBy?: 'five-hour' | 'weekly'
   limits?: { week?: number; fiveHour?: number }
@@ -1259,10 +1268,17 @@ function settingsIn(text: string): Settings | undefined {
     reviewers: Array.isArray(reviewers)
       ? reviewers.flatMap(one => {
           if (typeof one !== 'object' || one === null) return []
-          const { name, agent, started, effort, model } = one as Record<string, unknown>
+          const { name, agent, started, effort, model, paused: isPaused } = one as Record<string, unknown>
           if (typeof name !== 'string') return []
           return [
-            { name, agent: stringOf(agent), started: stringOf(started), effort: stringOf(effort), model: stringOf(model) },
+            {
+              name,
+              agent: stringOf(agent),
+              started: stringOf(started),
+              effort: stringOf(effort),
+              model: stringOf(model),
+              ...(isPaused === true && { paused: true }),
+            },
           ]
         })
       : undefined,
@@ -2434,7 +2450,8 @@ async function noteSent(
   const path = await reviewNow($, { kind: 'sent', name, agent, text, at, isLaunch, from })
   if (path === undefined) return
   const all = await statsOf($, path)
-  noteSentIn(all, name, agent, text, at, isLaunch, isLaunch ? await settingsAt($, path) : undefined, from)
+  const settings = isLaunch || PAUSE.test(text) ? await settingsAt($, path) : undefined
+  noteSentIn(all, name, agent, text, at, isLaunch, settings, from)
   await writeStats($)
 }
 
@@ -2495,7 +2512,8 @@ function transplantIn(all: Stats, name: string, agent: string, from: string, set
 
 // Note in the stats a task, a pause or a drop sent a reviewer at a time,
 // by message or by the launch of its agent, with the settings file, read for a launch,
-// for whether a task is out and for the reviewer of the agent whose live context it carries.
+// for whether a task is out and for the reviewer of the agent whose live context it carries,
+// and for a pause, for whether it pauses this reviewer alone.
 export function noteSentIn(
   all: Stats,
   name: string,
@@ -2535,10 +2553,15 @@ export function noteSentIn(
     }
     for (const task of named) task.pausedAt = at
     // A paused report leaves this session's count of reports and counts as the one under way,
-    // per devRoundCount, once, though the pause goes to every reviewer that holds it
+    // per devRoundCount, once, though the pause goes to every reviewer that holds it,
+    // but for a pause of this reviewer while others run, as the round goes on for them
+    const entries = settings?.paused === undefined ? (settings?.reviewers ?? []) : []
+    const isAlone =
+      entries.some(entry => entry.name === name && entry.paused === true) &&
+      entries.some(entry => entry.paused !== true)
     const round = all.roundSnapshots ?? []
     const isReport = (task: Task) => task.kind === 'verifying' && round.every(commit => holds(task, commit))
-    if (all.roundIsReport === true && round.length > 0 && named.some(isReport)) {
+    if (!isAlone && all.roundIsReport === true && round.length > 0 && named.some(isReport)) {
       all.reports = Math.max(0, (all.reports ?? 0) - 1)
       all.roundIsReport = false
       all.pausedReport = round
@@ -2571,7 +2594,13 @@ export function noteSentIn(
     skill === 'check-fixes' &&
     (one.lastResultAt ?? -1) >= (all.roundAt ?? 0) &&
     (one.lastSnapshots === undefined || isSameSnapshots(one.lastSnapshots, snapshots))
-  if ((isNewSnapshot || isReportAgain) && !isLaunch && !isHeld) {
+  // Nor does a paused task sent again at its own snapshot, as a /code-review that goes on there
+  // while the others may be rounds ahead, and it leaves the newest snapshot sent as it is,
+  // but for a report that a pause of the review took back, which starts its round anew.
+  const isGoingOn =
+    (kind === 'reviewing' || all.roundSnapshots !== undefined) &&
+    one.tasks.some(task => task.pausedAt !== undefined && isSame(task))
+  if ((isNewSnapshot || isReportAgain) && !isLaunch && !isHeld && !isGoingOn) {
     startRound(all, snapshots, at, skill === 'check-fixes')
   }
   // A launch on a full review with no task out, as an added reviewer's,
@@ -2579,7 +2608,7 @@ export function noteSentIn(
   // and a launch on a check, as an adopted or a warm reviewer's, ends nothing,
   // as it comes while this session fixes.
   if (isLaunch && kind === 'reviewing' && !isTaskOutIn(all, settings)) endFixing(all, at)
-  all.lastTask = { snapshots, at, pathOf }
+  if (!isGoingOn) all.lastTask = { snapshots, at, pathOf }
   if (!isHeld) {
     one.startedAt ??= at
     // A task sent while the reviewer holds paused tasks, a launch's too, goes on with all of them,
@@ -3644,6 +3673,8 @@ export const register: Register = on => {
         startedAt?: number
         effort?: string
         model?: string
+        // Whether the user paused it while the others go on
+        paused?: boolean
       }[]
       // The counts of the review file's findings, none while it has not read
       statuses?: Record<string, Record<string, number>>
@@ -4128,7 +4159,8 @@ export const register: Register = on => {
             // No earlier than its task's start,
             // as a task sent to one long idle starts its watch anew
             const floor = Math.max(awakeAt, seenSince.get(one.name)?.at ?? now, facts.task?.since ?? 0)
-            const quietSince = isWatched && !file.isPaused ? quietSinceOf(facts.activeAt, now, floor) : undefined
+            const isPaused = file.isPaused || one.paused === true
+            const quietSince = isWatched && !isPaused ? quietSinceOf(facts.activeAt, now, floor) : undefined
             return { ...one, label, status, facts, quietSince }
           })
           .sort((a, b) => a.label.localeCompare(b.label))
@@ -4167,7 +4199,7 @@ export const register: Register = on => {
             ownContext.window > 0 && { percent: Math.round((100 * tokens) / ownContext.window) }),
         })
         const reviewers = described.map(
-          ({ label, name, agent, status, facts, startedAt, effort, model }): Reviewer => {
+          ({ label, name, agent, status, facts, startedAt, effort, model, paused }): Reviewer => {
             const { task, totals, round, pausedAt, freeSince, talkingSince, activeAt, lastUnrated, ...about } = facts
             // Its own loop's facts, whose last response gives its model and context
             const own = agent === undefined ? undefined : agents[agent]
@@ -4187,8 +4219,10 @@ export const register: Register = on => {
                 (talkingSince !== undefined
                   ? { isTalking: true, since: talkingSince }
                   : freeSince !== undefined && { since: freeSince })),
-              // Paused while the review is paused and the pause took its task
-              ...(file.isPaused &&
+              // Whether the user paused it while the others go on,
+              // and paused while it or the review is, and the pause took its task
+              ...(paused === true && { isPaused: true }),
+              ...((file.isPaused || paused === true) &&
                 status === 'idle' &&
                 !task &&
                 pausedAt !== undefined && { pausedAt }),
@@ -4238,11 +4272,14 @@ export const register: Register = on => {
         }
         const reviewerStats = file.settingsReviewers.map(one => all.reviewers[one.name])
         // A report that launches carried, as those of adopted reviewers,
-        // starts a round of this session's once every reviewer holds it,
+        // starts a round of this session's
+        // once every reviewer that the user has not paused holds it,
         // from the earliest of those tasks, as a report by message does;
         // a warm launch's, which the new reviewer alone holds, starts none,
-        // unless it is the only reviewer the settings file names
-        const newest = reviewerStats.map(one => tasksOutOf(one).at(-1))
+        // unless it is the only such reviewer the settings file names
+        const newest = file.settingsReviewers
+          .filter(one => one.paused !== true)
+          .map(one => tasksOutOf(all.reviewers[one.name]).at(-1))
         const report = newest[0]
         if (
           report?.kind === 'verifying' &&
@@ -4476,7 +4513,8 @@ export const register: Register = on => {
 
         // Tell this session of a reviewer quiet on its task, or busy after its result,
         // as the autoreview skill checks on it then,
-        // unless the review is paused, or the last notice for it has not entered yet.
+        // unless the review or the reviewer is paused,
+        // or the last notice for it has not entered yet.
         // A notice that does not enter, as while a Stop stands, goes again RETRY_MS later.
         // A quiet stretch is the same while its tree has done nothing since,
         // by when it last did anything, which a floor or a reload leaves alone,
@@ -4879,6 +4917,12 @@ export const register: Register = on => {
     const severityTotals = Object.keys(SEVERITIES).map(name =>
       rated.length > 0 ? String(rated.reduce((sum, one) => sum + (one.lastSeverities?.[name] ?? 0), 0)) : '',
     )
+    // Whether a reviewer waits on the user or on a window of the plan's usage,
+    // its task paused, if any
+    const hasPaused = (one: Reviewer) =>
+      one.status !== 'busy' &&
+      one.task === undefined &&
+      (one.pausedAt !== undefined || (one.isPaused === true && one.status === 'idle'))
     const roundLines = linesOf(
       [
         ['ROUND', '#', 'state', 'at', 'dur', 'prev', ...tokenHeads, ...Object.values(SEVERITIES)],
@@ -4909,7 +4953,8 @@ export const register: Register = on => {
           // or nudging since this session first nudged it;
           // busy with no task out, talking since a message went to it,
           // else finishing its last task since it ended;
-          // paused since a pause took its task;
+          // paused since a pause took its task,
+          // or with no time for one the user paused while it had none out;
           // failed once its run failed;
           // finished since its last round ended,
           // or with no time for one with rounds and no time of its last result;
@@ -4921,7 +4966,7 @@ export const register: Register = on => {
                 ? [TASKS[one.task], one.roundAt]
                 : one.status === 'busy'
                   ? [one.isTalking ? 'talking' : 'finishing', one.since]
-                  : one.pausedAt !== undefined
+                  : hasPaused(one)
                     ? ['paused', one.pausedAt]
                     : one.status === 'failed'
                       ? ['failed', undefined]
@@ -5012,15 +5057,17 @@ export const register: Register = on => {
       [{ width: 4 }, { width: 6 }, { width: 8 }, { width: 6 }],
     )
     // A round's row is bold while busy or on its task,
-    // yellow when nudging, red when failed, and gray otherwise.
+    // yellow when nudging or paused, as a window's row is, red when failed, and gray otherwise.
     const styleOf = (one: Reviewer | undefined) => {
       const isWorking = one?.status === 'busy' || one?.task !== undefined
-      const hasFailed = one?.status === 'failed'
+      const isPausedRow = one !== undefined && hasPaused(one)
+      const hasFailed = one?.status === 'failed' && !isPausedRow
       const isNudged = nudgedAt(one) !== undefined
+      const isBold = isWorking || hasFailed || isNudged || isPausedRow
       return {
-        bold: isWorking || hasFailed || isNudged,
-        dimColor: !isWorking && !hasFailed && !isNudged,
-        color: hasFailed ? 'error' : isNudged ? 'warning' : undefined,
+        bold: isBold,
+        dimColor: !isBold,
+        color: hasFailed ? 'error' : isNudged || isPausedRow ? 'warning' : undefined,
       } as const
     }
     // A snapshot's row is bold while it is behind the work there, as another round will follow,
@@ -5076,9 +5123,16 @@ export const register: Register = on => {
           <Box flexDirection="column" overflowX="scroll">
             <Text>{agentLines[0]}</Text>
             <Text dimColor>{ruleOf(agentLines)}</Text>
-            {agentLines.slice(1, -1).map(line => (
-              <Text dimColor>{line}</Text>
-            ))}
+            {agentLines.slice(1, -1).map((line, i) => {
+              // The row of a reviewer the user paused while the others go on is bold and yellow,
+              // which tells it from the others while the whole review is paused too.
+              const isMarked = reviewers[i - (developer === undefined ? 0 : 1)]?.isPaused === true
+              return (
+                <Text bold={isMarked} dimColor={!isMarked} color={isMarked ? 'warning' : undefined}>
+                  {line}
+                </Text>
+              )
+            })}
             {hasAgentTotal && <Text>{totaled(agentLines.at(-1))}</Text>}
           </Box>
         )}

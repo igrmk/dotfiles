@@ -6,7 +6,7 @@ description: >-
   pause, resume or end the review, and limit its usage.
   Use when the user runs /autoreview or asks for a reviewer,
   and when findings arrive from a reviewer.
-argument-hint: "add [level] [model] [warm] [pause [5h|week] <N>] [autoresume [5h|week]] [target] | pause [[5h|week] <N|off>] | autoresume [5h|week] [off] | resume | end"
+argument-hint: "add [level] [model] [warm] [pause [5h|week] <N>] [autoresume [5h|week]] [target] | pause [<letter>... | [5h|week] <N|off>] | autoresume [5h|week] [off] | resume [<letter>...] | end"
 ---
 
 # autoreview
@@ -37,8 +37,8 @@ put the question without leaning to an answer, giving what the user said that be
 as no reviewer sees the user's messages, and ask each once it has no task out,
 as a message to a reviewer at work reaches the run under way,
 which ends with its task's result and leaves the question unanswered.
-To pause a task, as when the user pauses the review,
-send each reviewer that has it this message, whose first line the `autoreview` plugin reads,
+To pause a task, as when the user pauses the review or a reviewer,
+send each reviewer that is to pause it this message, whose first line the `autoreview` plugin reads,
 naming every snapshot of the task, as "Pause the task at snapshots <commit>, <commit>.":
 
 ```
@@ -135,7 +135,8 @@ with the review file's header items that name them and that say "Nothing new to 
 as they serve only the plugin while the review runs:
 a later `add` makes them anew, with a target of its own, and the plugin leaves the review alone.
 Delete the round files, as `<review>.<commit>.round.md`, too,
-as they hold only the findings of the reports, which the review file keeps.
+as they hold only the findings of the reports, which the review file keeps,
+and the texts of paused tasks, as `<review>.<name>.task.md`.
 
 Never stop a reviewer.
 Its run stops by itself as its turn ends.
@@ -158,11 +159,15 @@ The first argument names what to do, else it is `add`:
   `pause 5h <N>` once the plan's 5-hour usage does, and `pause <N>` once either does,
   and the same with `off` in place of `<N>` drops those,
   per the "Usage limits" section.
+  `pause <letter>...`, as `pause c d f`, pauses those reviewers alone,
+  per the "Paused reviewers" section.
 - `autoresume` has a pause at a usage limit lift by itself once its window starts anew,
   or a `pause` raises its share above the usage or takes it out,
   `autoresume 5h` and `autoresume week` for that window alone,
   and `off` after any of them drops that, per the "Usage limits" section.
-- `resume` resumes it, as above.
+- `resume` resumes it, as above, or while the review runs, every paused reviewer;
+  `resume <letter>...`, as `resume a b`, has those reviewers alone go on,
+  per the "Paused reviewers" section.
 - `end` ends it, as above.
 
 ## Usage limits
@@ -210,6 +215,70 @@ which the plugin then lifts as it lifts any such pause.
 A `pause` that raises a share or takes it out while `pausedBy` names a window
 leaves the pause as it is, as it waits for the user's `resume`: say so in the reply.
 A resume the user asks for holds until the window starts anew or the share changes.
+
+## Paused reviewers
+
+The user may pause some reviewers while the others go on, as to spend less.
+Mark each with `"paused": true` in its settings file entry, all of them in one write,
+which the `autoreview` plugin reads and the Cockpit shows as their state, with their rows in yellow,
+then pause the task that each has out, if any.
+Write the marks first, as by them the plugin tells whether the round goes on for others.
+Until the user has a marked reviewer go on, give it no task and ask it nothing:
+wherever this skill has this session send every reviewer something, ask them or wait for them,
+it means those with no mark.
+
+- `pause <letter>...` marks those reviewers.
+  When it names every reviewer with no mark, pause the review instead, as `pause` alone does,
+  so that the review never runs with nobody in it.
+- `resume <letter>...` takes those reviewers' marks out.
+  While the review is paused, it also marks every other reviewer and resumes the review,
+  so that `resume a b` has A and B alone go on.
+- `resume` alone takes every mark out while the review runs.
+  While the review is paused, it resumes the review and leaves the marks,
+  as does a usage limit's pause that lifts by itself:
+  name in the reply the reviewers still paused.
+
+Letters come in either case.
+Find their reviewers before changing anything.
+Say in the reply when no reviewer carries one, and go on with the rest,
+or change nothing when none is left.
+
+A reviewer that goes on checks everything from where it was paused, not only the newest changes:
+the rest of its paused task, every change since that task's snapshot,
+or with no paused task, since the snapshot of its last one,
+and every finding fixed, accepted or declined since, whichever round did it.
+While a reviewer is marked, keep for it:
+
+- the whole text of its paused task, if any, in `<review>.<name>.task.md` beside the review file,
+  as a compaction of this session may lose it;
+- the round file of that task and those of the reports it misses, as they name those findings.
+
+Once it goes on:
+
+- Take the snapshot of its last task from its entry in the stats file:
+  the `snapshots` of the last of its `tasks`, else its `lastSnapshots`.
+- Write it a round file of its own, per the "When findings arrive" section,
+  with the ID of every finding in the round files kept for it and of each one that its report names,
+  as the review file holds what became of each since.
+- Send it one task: its paused task as above, or a report when it has none,
+  with every change since that snapshot added, whatever the other reviewers have checked of it,
+  below these lines:
+
+  ```
+  You were paused while the other reviewers went on.
+  Compare <the snapshot of its last task> with <commit>.
+  Check all that changed between them, and each finding of the round file, as nobody did it for you.
+  ```
+
+- Send it at the snapshot of the others' newest task, as another snapshot would start a round,
+  or, when the review was paused, at the new snapshot that every reviewer going on gets.
+  While this session has changes that no task holds yet, as while it fixes a round's findings,
+  send it with the next report instead, so that it checks them once.
+- Have it go on with a paused `/code-review` alone, at that task's own snapshot, as above,
+  and keep the files for it until its result is back.
+  Then send it a report of every change since that snapshot,
+  with the lines above and a round file of its own, as these items say.
+- Send it nothing when it has no paused task and missed no report.
 
 ## Arguments of `add`
 
@@ -447,7 +516,7 @@ as the `autoreview` plugin reads it there, in place of the review file's header:
   "reviewers": [
     {"name": "rw-<letter>", "agent": "<agent ID>",
      "worktrees": {"<repository>": "<its worktree>"},
-     "started": "2026-12-02 01:10", "effort": "max", "model": "opus"}
+     "started": "2026-12-02 01:10", "effort": "max", "model": "opus", "paused": true}
   ],
   "paused": "user",
   "pausedBy": "five-hour",
@@ -467,6 +536,7 @@ or once the plugin finds the settings file in the review folder of the session's
 Once this conversation goes on under a new session ID, write that ID in `devSession`
 before doing anything else, as the plugin knows the review under that ID only once it is there.
 `reviewers` holds each reviewer, as the "Start a reviewer" section gives it,
+with `paused` only while it is paused by itself, per the "Paused reviewers" section,
 `paused` is `"user"`, `"five-hour"` or `"weekly"` while the review is paused,
 per the "Usage limits" section, and is left out otherwise,
 `pausedBy` names the window whose limit paused the review while that pause waits for the user,
@@ -640,7 +710,7 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   and one may stay busy after its result on a background run it left behind.
   When one on its task, or busy after its result, has done nothing, nor its subagents,
   for ten minutes, and again each time that time doubles,
-  the `autoreview` plugin sends this session a message, unless the review is paused.
+  the `autoreview` plugin sends this session a message, unless the review or the reviewer is paused.
   Then read the ends of its transcript and of its subagents' transcripts written last,
   among which the work under way is,
   in `~/.claude/projects/*/<this session's ID>/subagents/`, as `agent-<agent ID>.jsonl`.
@@ -705,7 +775,8 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   so that each reviewer reads them in one read, with the Read tool's `allow_large`,
   rather than finding by finding, as each read sends the reviewer's whole context again.
   Send the report only once that command exits 0, as a failed one leaves the round file empty,
-  and then delete each earlier round file that no task out names.
+  and then delete each earlier round file that no task out names,
+  but for those kept for a paused reviewer, per the "Paused reviewers" section.
   Their `- Fix:`, `- Accepted:` and `- Declined:` fields say how each was fixed,
   or why it was accepted or declined, which the report does not repeat,
   as this session writes the report out once per reviewer:
@@ -871,7 +942,7 @@ so that it follows what other sessions spend while this one is idle;
 the state of each usage window, `paused` while its limit holds the review paused,
 `user pause`, for every window, while the user has it paused otherwise,
 else `reached` once its usage has reached its limit, as after a resume there,
-and `active` until then;
+`active` until then, and none for a window with no limit;
 the reviewers' and this session's states and since when, rounds, tokens and context windows,
 this session's context window estimated, with a `~`,
 until its first response since a start or a compaction,
@@ -935,7 +1006,8 @@ Where Claude Code does not give the costs, as on a host that keeps no cost ledge
 the pane leaves them empty and says so under the agents table.
 The pane notes under the agents table when this session priced a model of no known price
 at another model's rates, as `/cost` does.
-A reviewer shows as nudging, while busy, or idle with its task out, unless the review is paused,
+A reviewer shows as nudging, while busy, or idle with its task out,
+unless the review or the reviewer is paused,
 from when this session first sent it a message to go on or to stop its background runs
 until its next report, or a task, a pause or a drop goes to it;
 else as full review or verifying while on its task;

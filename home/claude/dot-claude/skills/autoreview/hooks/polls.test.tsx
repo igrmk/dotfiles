@@ -346,6 +346,86 @@ test('a report that launches carried starts a round once every reviewer holds it
   expect(boards.at(-1)?.developer?.rounds).toBe(1)
 })
 
+test('a report that a launch carries starts a round though a reviewer the user paused does not hold it', { timeoutMs: 30000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { files, put } = filesOf(on)
+  const reviewers = [{ name: 'rw-a', agent: 'a1' }, { name: 'rw-b', agent: 'b1', paused: true }]
+  put(SETTINGS, JSON.stringify({ devSession: 's', reviewers }))
+  put(REVIEW, '# Review\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'a1' }))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(M)
+  await launch($, 'rw-a', report(C))
+  await clock.advance(M)
+  expect(JSON.parse(files.get(STATS)?.text ?? '{}').reports).toBe(1)
+})
+
+for (const isPaused of [false, true]) {
+  const what = isPaused ? 'is paused with the round going on for the others' : 'takes the report back'
+  test(`a reviewer ${isPaused ? 'the user paused' : 'with no mark'} whose task a message pauses ${what}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 540 * M })
+    const { files, put, boards } = filesOf(on)
+    const reviewers = [{ name: 'rw-a', agent: 'a1' }, { name: 'rw-b', agent: 'b1', ...(isPaused && { paused: true }) }]
+    put(SETTINGS, JSON.stringify({ devSession: 's', reviewers }))
+    put(REVIEW, '# Review\n')
+    const all: Stats = { reviewers: {} }
+    for (const name of ['rw-a', 'rw-b']) sentIn(all, name, report(C), 500 * M)
+    // rw-a has handed back its result, so no poll finds the report with every reviewer that runs
+    resultIn(all, 'rw-a', result(C), 510 * M)
+    put(STATS, JSON.stringify(all))
+    started(on)
+    await $.session.start(START)
+    await clock.advance(M)
+    await send($, 'b1', pause(C))
+    await clock.advance(M)
+    expect(JSON.parse(files.get(STATS)?.text ?? '{}').reports).toBe(isPaused ? 1 : 0)
+    const [a, b] = boards.at(-1)?.reviewers ?? []
+    expect([a?.isPaused, a?.pausedAt]).toEqual([undefined, undefined])
+    expect([b?.isPaused, b?.pausedAt]).toEqual(isPaused ? [true, 541 * M] : [undefined, undefined])
+  })
+}
+
+test('a reviewer the user paused brings no notice while it stays quiet, and another does', { timeoutMs: 30000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on)
+  const notices = noticesOf(on)
+  // A mark that is false is none
+  const reviewers = [{ name: 'rw-a', agent: 'a1', paused: false }, { name: 'rw-b', agent: 'b1', paused: true }]
+  put(SETTINGS, JSON.stringify({ devSession: 's', reviewers }))
+  put(REVIEW, '# Review\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  on('turn.start', () => ({ turnId: 't' }))
+  started(on, { agents: [running('rw-a'), running('rw-b')] })
+  await $.session.start(START)
+  await clock.advance(M)
+  for (const name of ['rw-a', 'rw-b']) {
+    await send($, name, report(A))
+    await $.turn.start({ text: 'go', turnId: name, agentId: `${name.slice(-1)}1` } as never)
+  }
+  await clock.advance(11 * M)
+  expect(notices.map(text => text.slice(0, 4))).toEqual(['rw-a'])
+})
+
+test('no quiet reviewer brings a notice while the user has the review paused', async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put, boards } = filesOf(on)
+  const notices = noticesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { paused: 'user' }))
+  put(REVIEW, '# Review\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  on('turn.start', () => ({ turnId: 't' }))
+  started(on, { agents: [running('rw-a')] })
+  await $.session.start(START)
+  await clock.advance(M)
+  await send($, 'rw-a', report(A))
+  await $.turn.start({ text: 'go', turnId: 'a', agentId: 'a1' } as never)
+  await clock.advance(11 * M)
+  expect(boards.at(-1)?.reviewers[0]).toMatchObject({ status: 'busy', task: 'verifying' })
+  expect(notices).toEqual([])
+})
+
 test('a report that a launch carries starts no round while another reviewer holds it only paused', async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { files, put } = filesOf(on)
@@ -523,6 +603,7 @@ for (const [settings, pausedWindow] of [
   [{ paused: 'user', pausedBy: 'weekly' }, 'seven_day'],
   [{ paused: 'user', pausedBy: 'five-hour' }, 'five_hour'],
   [{ paused: 'user' }, undefined],
+  [{ paused: 'user', pausedBy: 'monthly' }, undefined],
   [{ pausedBy: 'weekly' }, undefined],
 ] as const) {
   test(`the board names the window whose limit paused the review for ${JSON.stringify(settings)}`, async ($, on) => {

@@ -73,8 +73,10 @@ export type Reviewer = {
   subagents?: number
   // How full its context window is, as its last response reported it
   context?: Context
-  // When a pause of the review took its last task out, in milliseconds since the epoch,
-  // while the review stays paused and it is idle, holding only paused tasks
+  // Whether the user paused it while the others go on, as its entry in the settings file says
+  isPaused?: boolean
+  // When a pause of the review or of it took its last task out, in milliseconds since the epoch,
+  // while the review or it stays paused and it is idle, holding only paused tasks
   pausedAt?: number
 }
 
