@@ -1,11 +1,14 @@
 // A reviewer of this session, a background subagent of its,
+// or one that OpenAI's Codex runs, through the codex-reviewer script,
 // as the autoreview skill names it: `rw-<letter>`
 export type Reviewer = {
   // Its letter, such as `A`, as its findings carry it, or its whole name when it is named otherwise
   label: string
   // Its name, as `rw-<letter>`
   name: string
-  // Its state, by its agent's in the agent list:
+  // Its state. A Codex reviewer's goes by its script's log: busy while a run is under way,
+  // failed once the last one failed, and idle otherwise, as once a pause stopped it.
+  // Any other's goes by its agent's in the agent list:
   // busy while it runs a turn, is about to, or is held, as on an Agent call of its own,
   // failed once it failed or was stopped,
   // or once the list dropped it with its task out

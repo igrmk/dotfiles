@@ -1479,3 +1479,150 @@ test("a pause that moves a quiet reviewer's clock starts its quiet notices over,
   expect(notices).toHaveLength(2)
   expect(notices[1]).toMatch(/^rw-a has been verifying, with nothing done by it or its subagents for 10m/)
 })
+
+// A Codex reviewer rw-g of the settings file, by its log and the time of its last event in ms,
+// with the files' and the boards' stand-ins of a session whose polls it starts
+const CODEX = '/repo/.claude/reviews/x.rw-g'
+async function codexOf($: Engine, on: On, now: number, more: object[] = []) {
+  const clock = mock.clock(on, { now })
+  const { files, put, failing, boards } = filesOf(on)
+  const codex = { name: 'rw-g', codex: true, model: 'gpt-6.3-astra', effort: 'max' }
+  put(SETTINGS, JSON.stringify({ devSession: 's', reviewers: [codex, ...more] }))
+  put(REVIEW, '# Review\n')
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  started(on, { usage: () => ({ startedAt: 0, context: { window: 200000 }, rateLimits: [], cost: { usd: 1 } }) })
+  const lines: string[] = []
+  const log = async (...entries: object[]) => {
+    lines.push(...entries.map(one => JSON.stringify(one)))
+    put(`${CODEX}.codex.jsonl`, `${lines.join('\n')}\n`)
+    await clock.advance(M)
+  }
+  const activeAt = (at: number) => files.set(`${CODEX}.codex-events.jsonl`, { text: '{}\n', mtimeMs: at })
+  const statsNow = () => JSON.parse(files.get(STATS)?.text ?? '{}') as Stats
+  await $.session.start(START)
+  const row = () => boards.at(-1)?.reviewers.find(one => one.name === 'rw-g')
+  return { clock, failing, put, log, activeAt, statsNow, row }
+}
+
+test("a Codex reviewer's row follows its log", async ($, on) => {
+  const { clock, log, statsNow, row } = await codexOf($, on, 540 * M)
+  await clock.advance(M)
+  expect([row()?.status, row()?.task, row()?.model, row()?.effort]).toEqual(['idle', undefined, 'Astra 6.3', 'max'])
+  await log({ at: 541 * M, type: 'sent', text: review(C) }, { at: 541 * M, type: 'started' })
+  expect([row()?.status, row()?.task, row()?.since]).toEqual(['busy', 'reviewing', 541 * M])
+  // Its first task starts no round of this session's, as a launch's
+  expect(statsNow().roundAt).toBeUndefined()
+  const text = `Result for snapshot ${C}.\n\n## G1. One (correctness, major)\n\n## G2. Two (docs, minor)`
+  await log(
+    { at: 542 * M, type: 'thread', id: 'T1' },
+    { at: 545 * M, type: 'usage', input: 5000, output: 700 },
+    { at: 545 * M, type: 'result', text },
+  )
+  expect([row()?.status, row()?.task, row()?.rounds, row()?.roundMs]).toEqual(['idle', undefined, 1, 4 * M])
+  expect(row()?.lastSeverities).toEqual({ major: 1, minor: 1 })
+  // Its tokens with no cost, which nothing tells
+  expect(row()?.tokens).toEqual({ input: 5000, output: 700 })
+  // Each line counts once, over later polls and lines
+  await log({ at: 546 * M, type: 'sent', text: report(D) }, { at: 546 * M, type: 'started' })
+  await clock.advance(M)
+  expect([row()?.status, row()?.task, row()?.rounds]).toEqual(['busy', 'verifying', 2])
+  const stats = statsNow()
+  expect([stats.reviewers['rw-g']?.logged, stats.reports, stats.roundAt]).toEqual([7, 1, 546 * M])
+})
+
+test('a pause, a stop and a failure in the log of a Codex reviewer show in its row', async ($, on) => {
+  const { log, row, statsNow } = await codexOf($, on, 540 * M)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 540 * M, type: 'started' })
+  await log({ at: 541 * M, type: 'failed', text: 'Codex ended with status 1' })
+  expect(row()?.status).toBe('failed')
+  // Sent again, it is on the same round
+  await log({ at: 542 * M, type: 'sent', text: review(C) }, { at: 542 * M, type: 'started' })
+  expect([row()?.status, row()?.task, row()?.rounds]).toEqual(['busy', 'reviewing', 1])
+  await log({ at: 543 * M, type: 'sent', text: pause(C) }, { at: 543 * M, type: 'stopped' })
+  expect([row()?.status, row()?.task, row()?.rounds]).toEqual(['idle', undefined, 1])
+  // A question's report ends no round
+  await log({ at: 544 * M, type: 'sent', text: 'This is a question.' }, { at: 544 * M, type: 'started' })
+  expect([row()?.status, row()?.isTalking]).toEqual(['busy', true])
+  await log({ at: 545 * M, type: 'result', text: 'An answer.' })
+  expect([row()?.status, statsNow().reviewers['rw-g']?.lastResultAt]).toEqual(['idle', undefined])
+})
+
+test("a line of a Codex reviewer's log still being written waits for the next poll", async ($, on) => {
+  const { clock, put, row } = await codexOf($, on, 540 * M)
+  const lines = [{ at: 540 * M, type: 'sent', text: review(C) }, { at: 540 * M, type: 'started' }]
+  const text = lines.map(one => JSON.stringify(one)).join('\n')
+  put(`${CODEX}.codex.jsonl`, text)
+  await clock.advance(M)
+  expect([row()?.status, row()?.rounds]).toEqual(['idle', 1])
+  put(`${CODEX}.codex.jsonl`, `${text}\n`)
+  await clock.advance(M)
+  expect([row()?.status, row()?.rounds]).toEqual(['busy', 1])
+})
+
+test('a message to a Codex reviewer noted late starts no round before the newest', async ($, on) => {
+  const { log, statsNow } = await codexOf($, on, 540 * M, [{ name: 'rw-a', agent: 'a1' }])
+  await log({ at: 530 * M, type: 'sent', text: review(B) }, { at: 531 * M, type: 'result', text: result(B) })
+  await send($, 'rw-a', report(D))
+  await log({ at: 535 * M, type: 'sent', text: report(C) })
+  const stats = statsNow()
+  expect([stats.reports, stats.roundSnapshots, stats.lastTask?.snapshots]).toEqual([1, [D], [D]])
+  expect(stats.reviewers['rw-g']?.rounds).toBe(2)
+})
+
+test('a Codex reviewer whose last event is ten minutes old brings a notice', { timeoutMs: 30000 }, async ($, on) => {
+  const notices = noticesOf(on)
+  const { clock, log, activeAt } = await codexOf($, on, 540 * M)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 540 * M, type: 'started' })
+  activeAt(545 * M)
+  await clock.advance(13 * M)
+  expect(notices).toEqual([])
+  await clock.advance(3 * M)
+  expect(notices.map(text => text.split(',')[0])).toEqual(['rw-g has been on its full review'])
+})
+
+test("a Codex reviewer's log is replayed once a stats file that did not parse is restored empty", async ($, on) => {
+  const { clock, put, log, row } = await codexOf($, on, 540 * M)
+  put(STATS, '{')
+  const shown = () => [row()?.rounds, row()?.tokens?.input]
+  await log(
+    { at: 540 * M, type: 'sent', text: review(C) },
+    { at: 541 * M, type: 'usage', input: 42, output: 7 },
+    { at: 541 * M, type: 'result', text: result(C) },
+  )
+  expect(shown()).toEqual([1, 42])
+  put(STATS, JSON.stringify({ reviewers: {} }))
+  await clock.advance(2 * M)
+  expect(shown()).toEqual([1, 42])
+})
+
+test("a Codex reviewer's log is read while the looks at it fail", async ($, on) => {
+  const { failing, log, row } = await codexOf($, on, 540 * M)
+  failing.add(`${CODEX}.codex.jsonl`)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 540 * M, type: 'started' })
+  expect(row()?.status).toBe('busy')
+  await log({ at: 541 * M, type: 'result', text: result(C) })
+  expect([row()?.status, row()?.task]).toEqual(['idle', undefined])
+})
+
+test("a check that launched the sole reviewer, a Codex one, starts a round though its result is noted with it", async ($, on) => {
+  const { log, statsNow } = await codexOf($, on, 540 * M)
+  await log({ at: 530 * M, type: 'sent', text: report(C) }, { at: 535 * M, type: 'result', text: result(C) })
+  expect([statsNow().reports, statsNow().roundAt]).toEqual([1, 530 * M])
+})
+
+test("a launch of a Codex reviewer noted late starts no round before the newest", async ($, on) => {
+  const { log, statsNow } = await codexOf($, on, 540 * M, [{ name: 'rw-a', agent: 'a1', paused: true }])
+  await send($, 'rw-a', report(D))
+  await log({ at: 530 * M, type: 'sent', text: report(C) }, { at: 535 * M, type: 'result', text: result(C) })
+  expect([statsNow().reports, statsNow().roundSnapshots]).toEqual([1, [D]])
+})
+
+test('a Codex reviewer stuck before its first event brings a notice ten minutes after its run started', { timeoutMs: 30000 }, async ($, on) => {
+  const notices = noticesOf(on)
+  const { clock, log } = await codexOf($, on, 540 * M)
+  await log({ at: 540 * M, type: 'sent', text: review(C) }, { at: 540 * M, type: 'started' })
+  await clock.advance(7 * M)
+  expect(notices).toEqual([])
+  await clock.advance(5 * M)
+  expect(notices.map(text => text.split(',')[0])).toEqual(['rw-g has been on its full review'])
+})

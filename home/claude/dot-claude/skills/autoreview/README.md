@@ -7,7 +7,7 @@ and shows them in the Autoreview Cockpit.
 
 ## Reviewers are subagents
 
-Each reviewer is a subagent of the fixing session, started with the Agent tool,
+Each reviewer but a Codex one is a subagent of the fixing session, started with the Agent tool,
 not a background session of its own, started with `claude --bg`, because:
 
 - The fixing session sends a reviewer a task with `SendMessage` and gets the result as its report,
@@ -28,7 +28,8 @@ not a background session of its own, started with `claude --bg`, because:
 What it costs:
 
 - The user cannot attach to a reviewer, and reaches it only through the fixing session.
-- Every reviewer runs in the fixing session's permission mode and with its allow and deny rules.
+- Every reviewer but a Codex one runs in the fixing session's permission mode
+  and with its allow and deny rules.
 - A reviewer's run under way stops as the fixing session's process ends,
   unless that session runs in the background, and goes on only once the fixing session runs again.
 - A subagent's prompt cache lasts five minutes, less than a reviewer waits between tasks,
@@ -40,6 +41,31 @@ What it costs:
   or until the user answers a question of the AskUserQuestion tool in that turn,
   for the user to switch first, as later the user can switch only while no reviewer runs,
   as after a round that leaves nothing or once every reviewer has paused its task.
+
+## Codex reviewers go by a script
+
+The fixing session talks to a Codex reviewer through the `codex-reviewer` script,
+which runs `codex exec` once per message on one thread,
+not through a Claude subagent that relays the messages,
+as a relay costs Claude's tokens for each message and report, and may reword them.
+
+- No hook of the plugin sees what Codex does,
+  so the script logs each message, report and end of a run beside the review file,
+  and the plugin notes the log's new lines as it notes the other reviewers' messages and reports.
+- No permission prompt can reach the user from `codex exec`,
+  so Codex's Auto-review answers them, by `--approve-for-me`,
+  which holds Codex about as much as auto mode holds the other reviewers:
+  its commands read any file, SSH keys included,
+  and those that need more than its sandbox are checked.
+  A permission profile that denies a path would protect the keys,
+  but Codex then runs the allowed commands in the sandbox too, which stops SSH.
+  The rules above each message name the deny rules of Claude Code's settings instead.
+- Of the fixing session's environment, Codex gets `HOME`, `USER`, `PATH` and `SSH_AUTH_SOCK` alone,
+  as the other variables may hold secrets.
+- Codex searches the web in OpenAI's stored copy of it, `--web-search cached`,
+  so that a search or a page it reads reaches no site.
+- The script moves the reviewer's worktrees to the snapshots,
+  as Codex's sandbox keeps git's data read-only.
 
 ## Every task names the review file
 

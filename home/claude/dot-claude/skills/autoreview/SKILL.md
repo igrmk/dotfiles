@@ -6,7 +6,7 @@ description: >-
   pause, resume or end the review, and limit its usage.
   Use when the user runs /autoreview or asks for a reviewer,
   and when findings arrive from a reviewer.
-argument-hint: "add [level] [model] [warm] [pause [5h|week] <N>] [autoresume [5h|week]] [target] | pause [<letter>... | [5h|week] <N|off>] | autoresume [5h|week] [off] | resume [<letter>...] | end"
+argument-hint: "add [codex] [level] [model] [warm] [pause [5h|week] <N>] [autoresume [5h|week]] [target] | pause [<letter>... | [5h|week] <N|off>] | autoresume [5h|week] [off] | resume [<letter>...] | end"
 ---
 
 # autoreview
@@ -16,6 +16,8 @@ It starts reviewers, background subagents of its own, each described as `rw-<let
 and gives them every task they do:
 it starts each with the Agent tool, sends it each later task with `SendMessage` to its agent ID,
 and gets each result as the report the reviewer hands back as its turn ends.
+A Codex reviewer, which OpenAI's Codex runs, gets its messages and gives its reports by a script,
+per the "Codex reviewers" section.
 In replies to the user, call a reviewer by its letter in uppercase, as its findings carry it,
 such as A for `rw-a`.
 
@@ -136,9 +138,12 @@ as they serve only the plugin while the review runs:
 a later `add` makes them anew, with a target of its own, and the plugin leaves the review alone.
 Delete the round files, as `<review>.<commit>.round.md`, too,
 as they hold only the findings of the reports, which the review file keeps,
-and the texts of paused tasks, as `<review>.<name>.task.md`.
+the texts of paused tasks, as `<review>.<name>.task.md`,
+and the two files of each Codex reviewer, `<review>.<name>.codex.jsonl`
+and `<review>.<name>.codex-events.jsonl`.
 
-Never stop a reviewer.
+Never stop a reviewer, but for the run of a Codex reviewer that is stuck,
+per the "Codex reviewers" section.
 Its run stops by itself as its turn ends.
 A run under way stops as this session's process ends,
 unless this session runs in the background, where it carries over to the next process.
@@ -284,6 +289,8 @@ Once it goes on:
 
 Tell the arguments apart by their values:
 
+- `codex`, or a Codex model alone, as below,
+  each of which starts a Codex reviewer, per the "Codex reviewers" section;
 - a level, one of `low`, `medium`, `high`, `xhigh` and `max`, else `max`;
   for `ultra`, ask the user what to run instead,
   as it is no effort a reviewer can run with
@@ -293,7 +300,11 @@ Tell the arguments apart by their values:
   as it takes no model ID:
   turn a model ID or a spoken name of one of those, such as `claude-opus-5-5` or `opus5.5`,
   into its alias, here `opus`,
-  and tell the user so;
+  and tell the user so,
+  or a Codex model, by its `slug` in `~/.codex/models_cache.json`, such as `gpt-6.3-astra`,
+  or by a spoken name, such as `astra` or `astra 6.2`,
+  which means the slug it fits with the lowest `priority`,
+  while `codex` with no model means the slug with the lowest `priority` of all;
 - `warm`, which starts the reviewer warm, on the last report sent to the others,
   instead of a `/code-review` of the whole target, as the "Start a reviewer" section says;
 - `pause <N>`, `pause week <N>` or `pause 5h <N>`, as `pause week 85`,
@@ -357,6 +368,9 @@ so after the snapshot, leave yours with `ExitWorktree`, keeping it,
 and enter it again with `EnterWorktree` and its path once the settings file has the reviewer.
 Take a snapshot and pick the reviewer's letter:
 the next one that no reviewer of the settings file carries,
+nor one in the stats file's `reviewers`, as `rw-<letter>`,
+nor the log of a Codex one beside the review file, `<review>.rw-<letter>.codex.jsonl`,
+since a new one would take over a dropped one's figures, and in Codex its context,
 nor a finding heading of the review file,
 nor a worktree named `<review>-rw-<letter>` in any repository of the work,
 of this review or of another, with or without a `-<folder>`;
@@ -669,6 +683,69 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   and its branch after, with `git -C '<repository>' branch -D 'worktree-agent-<agent ID>'`,
   as the end of the review does.
 
+## Codex reviewers
+
+`add codex`, or `add` with a Codex model, as `add astra`,
+starts a reviewer that OpenAI's Codex runs, on the user's ChatGPT plan.
+What it reads, which may be any file, goes to OpenAI, so start one only when the user asks for it.
+It is a reviewer as any other, with a letter, worktrees, rounds, pauses and questions,
+but for these differences:
+
+- The `codex-reviewer` script beside this skill takes the place of the Agent tool and `SendMessage`.
+  Write each message to a file in this session's scratchpad, and send it with
+
+  ```bash
+  ~/.claude/skills/autoreview/codex-reviewer '<settings file>' rw-<letter> < '<message file>'
+  ```
+
+  as a Bash command with `run_in_background`, whose output is the report once it ends.
+  Send a pause or a drop, which stops the run under way, in the foreground.
+  The script tells the plugin of each message and report,
+  and Codex keeps its context from message to message.
+- Write its settings file entry before its first message, as the script reads it,
+  with `"codex": true` and no `agent`:
+
+  ```json
+  {"name": "rw-<letter>", "codex": true,
+   "worktrees": {"<repository>": "<its worktree>"},
+   "started": "2026-12-02 01:10", "effort": "max", "model": "gpt-6.3-astra"}
+  ```
+
+- Make its worktrees as any reviewer's.
+  The script moves them to each task's snapshots.
+- Leave the rules, and the line "Your rules, as in every task:", out of its messages,
+  as the script puts rules made for Codex above each.
+  The rest of a message is the one any other reviewer gets.
+- Its commands run in a sandbox that reads any file,
+  writes only its worktrees and temporary folders, and reaches no network.
+  When one needs more, as SSH does, Codex asks to run it outside the sandbox,
+  and Codex's Auto-review allows or refuses that, as auto mode does for the other reviewers:
+  treat what it refused as refused by auto mode, per the "When findings arrive" section.
+  It can search the web, in OpenAI's stored copy of it, as to look up docs.
+- It takes no message while it works, as the script refuses one other than a pause or a drop:
+  send it once the report is back.
+- Its run stops with this session's process, and after 240 minutes, or as many as `--minutes` gives.
+  When a run failed, or was stopped other than by a pause, send it its message again, whole,
+  as the run may have ended before Codex got it, with this at its end:
+
+  ```
+  Your last run on this message ended before its report.
+  Go on from where you stopped, or start on it if you had not.
+  ```
+
+- When the plugin says it has done nothing for a while,
+  read the end of `<review>.<name>.codex-events.jsonl`, which holds what Codex did.
+  When it is stuck, stop its background command with TaskStop, then send it this message:
+
+  ```
+  Go on.
+  <what was stuck>. Go on with your task, and say in your report that you have.
+  ```
+
+- It has no live context to render, so neither adopt nor replace one: add another.
+- Its row in the Cockpit counts its tokens as each run ends, and leaves its cost and context empty.
+  The usage limits count Claude's plan alone, but their pauses pause it as well.
+
 ## When findings arrive
 
 - Add them to the review file, one for all reviewers, per the `review-file` skill,
@@ -924,6 +1001,9 @@ merges them into the first:
 move the others' findings and checkout items into it,
 and their settings files' reviewers and `target` entries into its settings file,
 taking them out of the others, so that the plugin finds the first alone.
+For a Codex reviewer moved so, rename its two files to the first review's name,
+and move its worktrees to it with `git worktree move`, in its settings file entry too,
+as the `codex-reviewer` script finds its thread and its worktrees by that name.
 
 ## Questions once nothing is left
 

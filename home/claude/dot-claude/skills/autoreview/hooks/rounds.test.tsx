@@ -1902,3 +1902,15 @@ test('a late result counts the first of the tasks at its snapshot that a task we
   expect(play(steps, M, all)).toEqual([[60, 400]])
   expect(all.reviewers['rw-a']?.lastSeverities).toEqual({ major: 1 })
 })
+
+test("a result that came before the newest round, noted late, starts none of that round's fixing", () => {
+  const all = empty()
+  sent(all, task(A), 1000)
+  noteSentIn(all, 'rw-b', undefined, task(B), 5000, false, undefined)
+  answered(all, result(A, finding('A1', 'major')), 4000)
+  expect([all.roundAt, all.firstResultAt, all.reviewers['rw-a']?.lastResultAt]).toEqual([5000, undefined, 4000])
+  // One of an earlier task that comes during the round does
+  sent(all, task(A), 5500)
+  answered(all, result(A, finding('A2', 'major')), 6000)
+  expect(all.firstResultAt).toBe(6000)
+})

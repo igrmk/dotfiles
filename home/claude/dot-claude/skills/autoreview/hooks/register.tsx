@@ -537,6 +537,29 @@ function startRound(all: Stats, snapshots: string[], at: number, isReport: boole
   all.roundAt = at
 }
 
+// Start a round of this session's at a report that launches carried,
+// as those of adopted reviewers, and return whether it did:
+// once every reviewer given that the user has not paused holds it,
+// from the earliest of those tasks, as a report by message does,
+// but none before the newest round, as one noted late from a Codex reviewer's log.
+// A warm launch's, which the new reviewer alone holds, starts none,
+// unless it is the only such reviewer.
+function startLaunchedRound(all: Stats, reviewers: { name: string; paused?: boolean }[]): boolean {
+  const newest = reviewers.filter(one => one.paused !== true).map(one => tasksOutOf(all.reviewers[one.name]).at(-1))
+  const report = newest[0]
+  const at = Math.min(...newest.map(task => task?.at ?? Infinity))
+  if (
+    report?.kind !== 'verifying' ||
+    at < (all.roundAt ?? 0) ||
+    isSameSnapshots(all.roundSnapshots ?? [], report.snapshots) ||
+    !newest.every(task => task?.kind === 'verifying' && isSameSnapshots(task.snapshots, report.snapshots))
+  ) {
+    return false
+  }
+  startRound(all, report.snapshots, at, true)
+  return true
+}
+
 // End the round's fixing, keeping its time as the last fixing's
 // when the round found something other than a question for the user.
 function endFixing(all: Stats, at: number): void {
@@ -649,8 +672,13 @@ function isSameCommit(commits: string[], commit: string): boolean {
 // Return a model ID of `claude-`, a family and a version the way Anthropic writes it,
 // such as `Opus 5.5` for `claude-opus-5-5`, and `Opus 4` for `claude-opus-4-20250514`,
 // whose last part is a date,
+// OpenAI's the same way, as `Astra 6.3` for `gpt-6.3-astra`, and `GPT-6.3` for `gpt-6.3`,
 // and any other ID less a leading `claude-`, with a capital first letter.
 function modelName(id: string): string {
+  const [, version, variant] = id.match(/^gpt-([\d.]+)(?:-(\w+))?$/) ?? []
+  if (version !== undefined) {
+    return variant === undefined ? `GPT-${version}` : `${variant.charAt(0).toUpperCase()}${variant.slice(1)} ${version}`
+  }
   const parts = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?/)
   const name = !parts
     ? id.replace(/^claude-/, '')
@@ -1207,7 +1235,7 @@ function fixFrom(spanEndAt: number | undefined): number | undefined {
 
 // What a review's settings file, `<review>.settings.json`, tells, as the fixing session writes it,
 // per the autoreview skill: the fixing session's ID, the reviewers,
-// each with whether the user paused it while the others go on,
+// each with whether the user paused it while the others go on and whether it is a Codex reviewer,
 // whether the review is paused and how, the window whose limit paused it
 // while that pause waits for the user, the shares of the plan's usage
 // at which it pauses, for which windows a pause at the limit lifts by itself,
@@ -1221,6 +1249,7 @@ type Settings = {
     effort?: string
     model?: string
     paused?: boolean
+    isCodex?: boolean
   }[]
   paused?: 'user' | 'five-hour' | 'weekly'
   pausedBy?: 'five-hour' | 'weekly'
@@ -1268,16 +1297,17 @@ function settingsIn(text: string): Settings | undefined {
     reviewers: Array.isArray(reviewers)
       ? reviewers.flatMap(one => {
           if (typeof one !== 'object' || one === null) return []
-          const { name, agent, started, effort, model, paused: isPaused } = one as Record<string, unknown>
+          const { name, agent, started, effort, model, paused: isPaused, codex } = one as Record<string, unknown>
           if (typeof name !== 'string') return []
           return [
             {
               name,
-              agent: stringOf(agent),
+              agent: codex === true ? codexAgent(name) : stringOf(agent),
               started: stringOf(started),
               effort: stringOf(effort),
               model: stringOf(model),
               ...(isPaused === true && { paused: true }),
+              ...(codex === true && { isCodex: true }),
             },
           ]
         })
@@ -1377,6 +1407,8 @@ export type Stats = {
       lastFinding?: number
       talkedAt?: number
       lastRoundTotal?: Total
+      // How many lines of a Codex reviewer's log are noted, per noteCodex
+      logged?: number
     }
   >
   lastTask?: Sent
@@ -1532,6 +1564,7 @@ const aStats = objectOf({
       lastFinding: aNumber,
       talkedAt: aNumber,
       lastRoundTotal: aTotal,
+      logged: aNumber,
     }),
   ),
   lastTask: objectOf({
@@ -2594,13 +2627,15 @@ export function noteSentIn(
     skill === 'check-fixes' &&
     (one.lastResultAt ?? -1) >= (all.roundAt ?? 0) &&
     (one.lastSnapshots === undefined || isSameSnapshots(one.lastSnapshots, snapshots))
+  // A send noted late, as a Codex reviewer's after a reload, starts no round before the newest.
+  const isLate = at < (all.roundAt ?? 0)
   // Nor does a paused task sent again at its own snapshot, as a /code-review that goes on there
   // while the others may be rounds ahead, and it leaves the newest snapshot sent as it is,
   // but for a report that a pause of the review took back, which starts its round anew.
   const isGoingOn =
     (kind === 'reviewing' || all.roundSnapshots !== undefined) &&
     one.tasks.some(task => task.pausedAt !== undefined && isSame(task))
-  if ((isNewSnapshot || isReportAgain) && !isLaunch && !isHeld && !isGoingOn) {
+  if ((isNewSnapshot || isReportAgain) && !isLaunch && !isHeld && !isLate && !isGoingOn) {
     startRound(all, snapshots, at, skill === 'check-fixes')
   }
   // A launch on a full review with no task out, as an added reviewer's,
@@ -2608,7 +2643,7 @@ export function noteSentIn(
   // and a launch on a check, as an adopted or a warm reviewer's, ends nothing,
   // as it comes while this session fixes.
   if (isLaunch && kind === 'reviewing' && !isTaskOutIn(all, settings)) endFixing(all, at)
-  if (!isGoingOn) all.lastTask = { snapshots, at, pathOf }
+  if (at >= (all.lastTask?.at ?? 0) && !isGoingOn) all.lastTask = { snapshots, at, pathOf }
   if (!isHeld) {
     one.startedAt ??= at
     // A task sent while the reviewer holds paused tasks, a launch's too, goes on with all of them,
@@ -2676,6 +2711,102 @@ async function noteTo(
   if (SENT.test(text) || PAUSE.test(text)) {
     await unnudge($, to.name)
     await unquiet($, to.name, before)
+  }
+}
+
+// Return a report from its result line on, or undefined when it gives no result.
+// The line opens the report, or follows a warning the engine put before it,
+// there only as the rules give it, maybe in marks,
+// as a report may name a result further on that it is not.
+function resultIn(report: string): string | undefined {
+  const lines = report.trim().split('\n')
+  const later = lines.slice(1, 5).findIndex(line => EXACT_RESULT_LINE.test(line.trim()))
+  const at = RESULT_LINE.test(lines[0]?.trim() ?? '') ? 0 : later >= 0 ? later + 1 : -1
+  return at < 0 ? undefined : lines.slice(at).join('\n').trim()
+}
+
+// What stands for the agent ID of a Codex reviewer, which is no agent of this session
+function codexAgent(name: string): string {
+  return `codex:${name}`
+}
+
+// The logs of the Codex reviewers, by path: each one's stamp as last read, the state it told,
+// and how many of its lines the stats then held as noted
+const codexLogs = new Map<string, { stamp: string; status: Reviewer['status']; logged: number }>()
+
+// Note what the log of a Codex reviewer, which the codex-reviewer script writes, tells
+// past the lines noted before, as the hooks note the messages and the turns of the others,
+// and when Codex last did anything, by its events file or the start of its run,
+// as a run stuck before its first event writes none, and return the reviewer's state:
+// busy while a run is under way, failed once the last one failed, and idle otherwise.
+// The log is read again once it changes, while a look at it fails, as nothing then tells,
+// and once the stats hold other lines as noted, as stats read anew from their file do.
+// A task it notes may start a round of this session's, with the review's reviewers given,
+// before a later line ends that task.
+async function noteCodex(
+  $: EngineInterface,
+  path: string,
+  name: string,
+  reviewers: { name: string; paused?: boolean }[],
+): Promise<Reviewer['status']> {
+  const agent = codexAgent(name)
+  const base = `${path.replace(/\.review$/, '')}.${name}`
+  const events = await statOf($, `${base}.codex-events.jsonl`)
+  const noteActiveAt = (all: Stats, at: number) => {
+    const one = agentIn(all, agent)
+    one.activeAt = Math.max(one.activeAt ?? 0, at)
+  }
+  if (events) noteActiveAt(await statsOf($, path), Math.floor(events.mtimeMs))
+  const file = `${base}.codex.jsonl`
+  const stamp = await stampOf($, file)
+  const known = codexLogs.get(file)
+  const from = reviewerIn(await statsOf($, path), name).logged ?? 0
+  if (stamp !== 'failed' && known?.stamp === stamp && known.logged === from) return known.status
+  const text = await textOf($, file)
+  if (typeof text !== 'string') return known?.status ?? 'idle'
+  // The last piece is empty, or a line still being written
+  const lines = text.split('\n').slice(0, -1).map(codexLineOf)
+  const launch = lines.findIndex(line => line.type === 'sent')
+  for (const [i, { type, at, text: said, input, output }] of lines.entries()) {
+    if (i < from) continue
+    const all = await statsOf($, path)
+    // Before what follows writes the stats, so that no line is noted twice
+    reviewerIn(all, name).logged = i + 1
+    if (type === 'sent') {
+      await noteTo($, { name, agent }, said, at, i === launch)
+      startLaunchedRound(all, reviewers)
+    }
+    if (type === 'started') noteActiveAt(all, at)
+    if (type === 'usage') Object.assign(agentIn(all, agent), { parent: '', input, output })
+    // Any end of its run ends its nudging, as a turn's does
+    if (type === 'result' || type === 'failed' || type === 'stopped') await unnudge($, name)
+    const result = type === 'result' ? resultIn(said) : undefined
+    if (result !== undefined) await noteResult($, name, agent, result, at)
+    keepStats($)
+  }
+  const last = lines.filter(line => /^(?:started|result|failed|stopped)$/.test(line.type)).at(-1)?.type
+  const status = last === 'started' ? 'busy' : last === 'failed' ? 'failed' : 'idle'
+  codexLogs.set(file, { stamp, status, logged: Math.max(from, lines.length) })
+  return status
+}
+
+// Return a line of a Codex reviewer's log, with nothing in place of what it lacks.
+function codexLineOf(text: string): { type: string; at: number; text: string; input: number; output: number } {
+  let line: unknown
+  try {
+    line = JSON.parse(text)
+  } catch {
+    line = undefined
+  }
+  const { type, at, text: said, input, output } = isRecord(line) ? line : {}
+  const numberOf = (value: unknown) => (typeof value === 'number' ? value : 0)
+  const stringOf = (value: unknown) => (typeof value === 'string' ? value : '')
+  return {
+    type: stringOf(type),
+    at: numberOf(at),
+    text: stringOf(said),
+    input: numberOf(input),
+    output: numberOf(output),
   }
 }
 
@@ -3078,8 +3209,9 @@ export function noteResultIn(
   one.lastLeft = given
   // The round's first result that gives a finding that is no question,
   // even one that answers an earlier round's task,
-  // starts its fixing, unless the review is paused, which ended the round's fixing
-  if (!isPaused && one.lastLeft > 0 && all.firstResultAt === undefined) {
+  // starts its fixing, unless the review is paused, which ended the round's fixing,
+  // or the result came before the round, as one noted late from a Codex reviewer's log
+  if (!isPaused && at >= (all.roundAt ?? 0) && one.lastLeft > 0 && all.firstResultAt === undefined) {
     all.firstResultAt = at
   }
   if (answered === undefined) {
@@ -3290,20 +3422,14 @@ export const register: Register = on => {
     const one = agent === undefined ? undefined : await reviewerOf($, agent)
     if (one !== undefined) {
       await unnudge($, one.name)
-      // Its result line opens the report, or follows a warning the engine put before it,
-      // there only as the rules give it, maybe in marks,
-      // as a report may name a result further on that it is not
-      const report = handedBack ?? e.answer
-      const lines = report.trim().split('\n')
-      const later = lines.slice(1, 5).findIndex(line => EXACT_RESULT_LINE.test(line.trim()))
-      const at = RESULT_LINE.test(lines[0]?.trim() ?? '') ? 0 : later >= 0 ? later + 1 : -1
+      const result = resultIn(handedBack ?? e.answer)
       // A run that an error or an interrupt ended gave no result,
       // but for a report it handed back first
       const isEnded = e.reason === 'error' || e.reason === 'aborted'
       if (agent !== undefined && isEnded && handedBack === undefined) failedRuns.add(agent)
       else if (agent !== undefined) failedRuns.delete(agent)
-      if (at >= 0 && (handedBack !== undefined || !isEnded)) {
-        await noteResult($, one.name, agent, lines.slice(at).join('\n').trim(), await $.clock.now())
+      if (result !== undefined && (handedBack !== undefined || !isEnded)) {
+        await noteResult($, one.name, agent, result, await $.clock.now())
       }
       void pollNow()
     }
@@ -3675,6 +3801,8 @@ export const register: Register = on => {
         model?: string
         // Whether the user paused it while the others go on
         paused?: boolean
+        // Whether it is a Codex reviewer, which noteCodex follows by its log
+        isCodex?: boolean
       }[]
       // The counts of the review file's findings, none while it has not read
       statuses?: Record<string, Record<string, number>>
@@ -4087,6 +4215,12 @@ export const register: Register = on => {
         hasKnownReview = true
         void fetchUsage($, now, file.pausedWindow)
 
+        // The states of the Codex reviewers, by name, whose logs give what no hook sees
+        const codexStatuses = new Map<string, Reviewer['status']>()
+        for (const { name, isCodex } of file.settingsReviewers) {
+          if (isCodex === true) codexStatuses.set(name, await noteCodex($, file.path, name, file.settingsReviewers))
+        }
+
         const all = await statsOf($, file.path)
         // The windows the limits go by
         const windows = (await read($, usage)).windows
@@ -4149,7 +4283,9 @@ export const register: Register = on => {
           .map(one => {
             const label = NAME.test(one.name) ? one.name.slice(-1).toUpperCase() : one.name
             const isOut = tasksOutOf(all.reviewers[one.name]).length > 0
-            const status = reviewerStatusOf(one.agent, listed.find(agent => agent.id === one.agent), isOut)
+            const status =
+              codexStatuses.get(one.name) ??
+              reviewerStatusOf(one.agent, listed.find(agent => agent.id === one.agent), isOut)
             const tree = one.agent === undefined ? undefined : spent[one.agent]
             const facts = describe(all.reviewers[one.name], tree ?? NONE, now)
             // Busy, or idle with its task out, as when its turn ended with no result
@@ -4271,24 +4407,7 @@ export const register: Register = on => {
           await writeStats($)
         }
         const reviewerStats = file.settingsReviewers.map(one => all.reviewers[one.name])
-        // A report that launches carried, as those of adopted reviewers,
-        // starts a round of this session's
-        // once every reviewer that the user has not paused holds it,
-        // from the earliest of those tasks, as a report by message does;
-        // a warm launch's, which the new reviewer alone holds, starts none,
-        // unless it is the only such reviewer the settings file names
-        const newest = file.settingsReviewers
-          .filter(one => one.paused !== true)
-          .map(one => tasksOutOf(all.reviewers[one.name]).at(-1))
-        const report = newest[0]
-        if (
-          report?.kind === 'verifying' &&
-          !isSameSnapshots(all.roundSnapshots ?? [], report.snapshots) &&
-          newest.every(task => task?.kind === 'verifying' && isSameSnapshots(task.snapshots, report.snapshots))
-        ) {
-          startRound(all, report.snapshots, Math.min(...newest.map(task => task?.at ?? Infinity)), true)
-          await writeStats($)
-        }
+        if (startLaunchedRound(all, file.settingsReviewers)) await writeStats($)
         const isTaskOut = reviewerStats.some(one => tasksOutOf(one).length > 0)
         // When the oldest task out went, as a launch's, which starts no round
         const oldestOutAt = Math.min(Infinity, ...reviewerStats.map(one => tasksOutOf(one)[0]?.at ?? Infinity))
@@ -4379,7 +4498,8 @@ export const register: Register = on => {
         // The session's usage gives no cost where the host keeps no cost ledger.
         const isPriced = ownCost !== undefined
         const rowsNow = {
-          reviewers: isPriced ? reviewers : reviewers.map(unpriced),
+          // Nothing tells what a Codex reviewer costs
+          reviewers: reviewers.map(one => (isPriced && !codexStatuses.has(one.name) ? one : unpriced(one))),
           developer: isPriced ? developer : unpriced(developer),
           snapshots,
           reviewFile: openingOf(file.path, wheres),
@@ -4667,6 +4787,11 @@ export const register: Register = on => {
         fastUntil = at + FAST_MS
         void pollNow()
       }
+    }
+    // The same for a Codex reviewer, which this session sends its messages by a script
+    if (e.tool === 'Bash' && /autoreview\/codex-reviewer/.test(e.command)) {
+      fastUntil = (await $.clock.now()) + FAST_MS
+      void pollNow()
     }
     if (e.tool === 'Bash' && /(?:autoreview|add-review)\/snapshot/.test(e.command)) {
       forgetTrees()
