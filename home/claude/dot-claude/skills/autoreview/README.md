@@ -64,6 +64,10 @@ as a relay costs Claude's tokens for each message and report, and may reword the
   as the other variables may hold secrets.
 - Codex searches the web in OpenAI's stored copy of it, `--web-search cached`,
   so that a search or a page it reads reaches no site.
+- `codex exec` does not tell how much of the plan's usage is spent,
+  so the plugin asks Codex's app server, `codex app-server`,
+  for the Cockpit's row of the plan `Codex` and for the limit on that plan's week.
+  Asking spends none of it.
 - The script moves the reviewer's worktrees to the snapshots,
   as Codex's sandbox keeps git's data read-only.
 

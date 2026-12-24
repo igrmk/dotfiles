@@ -37,7 +37,7 @@ const BOARD = {
     consistency: { C: 20 }, style: { B: 10 }, 'test-coverage': { A: 1 }, docs: { A: 90, XIG: 3 },
   },
   isPaused: true, pausedWindow: 'five_hour', weekLimit: 99, fiveHourLimit: 95,
-  autoresume: { week: true, fiveHour: true },
+  autoresume: { week: true, fiveHour: true, codex: true },
 }
 const USAGE = {
   at: now,
@@ -82,6 +82,7 @@ async function drawnTexts(
   unit: 'tokens' | 'dollars' = 'tokens',
   usageNow: object = USAGE,
   nudges: Record<string, number> = {},
+  codexWeek: object | null = null,
 ): Promise<{ text: string; color: unknown; isBold: boolean; isDim: boolean }[]> {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   const panes = [
@@ -95,8 +96,9 @@ async function drawnTexts(
   on('command.register', (_, e) => ({ value: { command: (e as { name: string }).name } }))
   on('state.get', (_, e) => {
     const key = JSON.stringify(e)
-    if (key.includes('"board"')) return { value: { value: { shape: 'board-62', value: board }, version: 1 } }
-    if (key.includes('"usage"')) return { value: { value: { shape: 'usage-4', value: usageNow }, version: 1 } }
+    if (key.includes('"board"')) return { value: { value: { shape: 'board-64', value: board }, version: 1 } }
+    if (key.includes('"usage"')) return { value: { value: { shape: 'usage-5', value: usageNow }, version: 1 } }
+    if (key.includes('"codexUsage"')) return { value: { value: { shape: 'codex-usage-2', value: codexWeek }, version: 1 } }
     if (key.includes('"nudged"')) return { value: { value: { shape: 'nudged-1', value: nudges }, version: 1 } }
     if (key.includes('"unit"')) return { value: { value: { shape: 'unit-1', value: unit }, version: 1 } }
     return { value: { value: undefined, version: 0 } }
@@ -182,9 +184,9 @@ for (const [name, board, fiveHour, week, reading] of [
   ['paused at a window\'s limit', { fiveHourLimit: 94 }, 'paused', 'active'],
   ['paused at a window\'s limit raised since', { fiveHourLimit: 99 }, 'paused', 'active'],
   ['paused by the user', { pausedWindow: undefined, fiveHourLimit: 94, weekLimit: undefined }, 'user pause', 'user pause'],
-  ['resumed at a window\'s limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: 94 }, 'reached', 'active'],
+  ['resumed at a window\'s limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: 94 }, 'exceeded', 'active'],
   ['with no limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: undefined, weekLimit: undefined }, '', ''],
-  ['right at a limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: 94 }, 'reached', 'active', atLimit],
+  ['right at a limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: 94 }, 'exceeded', 'active', atLimit],
   [
     'at a limit of a window that started anew since',
     { isPaused: false, pausedWindow: undefined, fiveHourLimit: 94 }, 'active', 'active', { ...atLimit, resetsAt: now - 1 },
@@ -194,7 +196,7 @@ for (const [name, board, fiveHour, week, reading] of [
     const usageNow = reading === undefined ? USAGE : { at: now, windows: [reading, USAGE.windows[1]] }
     const lines = await drawnTexts(args, { ...BOARD, ...board }, COCKPIT, 82, undefined, 'tokens', usageNow)
     expect(lines[1]?.text).toBe('WINDOW  state       used  resets       pause at  autoresume')
-    // The label padded to 6, a gap of 2 and the state padded to 10
+    // The window padded to 6 and the state padded to 10, with gaps of 2
     const rows = lines.slice(3, 5).map(({ text, color, isBold, isDim }) => [
       text.slice(0, 8).trim(), text.slice(8, 18).trim(), color, isBold, isDim,
     ])
@@ -204,6 +206,139 @@ for (const [name, board, fiveHour, week, reading] of [
     expect(lines.map(line => line.text)).not.toContain('review paused')
   })
 }
+
+// The row of the plan that Codex runs on, under Claude's windows, each row with its plan,
+// or alone before their first reading, with no limit, and at 0% once its week has started anew,
+// and with a limit, its state, which is `paused` while the limit holds a Codex reviewer paused
+const RUNNING = { isPaused: false, pausedWindow: undefined }
+const USER_PAUSE = { isPaused: true, pausedWindow: undefined }
+const LIMITED = { ...RUNNING, codexLimit: 12 }
+const UNDER = { ...RUNNING, codexLimit: 66 }
+const PAUSED = { ...reviewer('G', 'idle'), isCodex: true, isPaused: true }
+const BY_USER = { reviewers: [reviewer('A', 'busy'), PAUSED] }
+const HELD = { reviewers: [reviewer('A', 'busy'), { ...PAUSED, isAtLimit: true }] }
+const NO_RESUME = { autoresume: { week: true, fiveHour: true, codex: false } }
+const UNLIMITED = { ...RUNNING, weekLimit: undefined, fiveHourLimit: undefined }
+const UNREAD = { at: 0, windows: [] }
+for (const [name, board, resetsAt, usageNow, claudes, row] of [
+  ['while the review runs',                      RUNNING,                      now + 4e8, USAGE,  2, /^week +Codex +12% +\d\d-\d\d \d\d:\d\d *$/],
+  ['while the user has the review paused',       USER_PAUSE,                   now + 4e8, USAGE,  2, /^week +Codex +user pause +12% +\d\d-/],
+  ['once its week started anew',                 RUNNING,                      now - 1,   USAGE,  2, /^week +Codex +0% *$/],
+  ['before any other reading',                   RUNNING,                      now + 4e8, UNREAD, 2, /^week +Codex +12% /],
+  ['alone, with no limit',                       UNLIMITED,                    now + 4e8, UNREAD, 0, /^week +Codex +12% /],
+  ['under its limit',                            UNDER,                        now + 4e8, USAGE,  2, /^week +Codex +active +12% +\S+ \S+ +66% +on *$/],
+  ['at its limit',                               { ...LIMITED, ...NO_RESUME }, now + 4e8, USAGE,  2, /^week +Codex +exceeded +12% +\S+ \S+ +12% +off *$/],
+  ['at its limit, once its week started anew',   LIMITED,                      now - 1,   USAGE,  2, /^week +Codex +active +0% +12% +on *$/],
+  ['paused at its limit',                        { ...LIMITED, ...HELD },      now + 4e8, USAGE,  2, /^week +Codex +paused +12% /],
+  ['paused at its limit, raised since',          { ...UNDER, ...HELD },        now + 4e8, USAGE,  2, /^week +Codex +paused /],
+  ['paused at its limit in a pause of the user', { ...USER_PAUSE, ...HELD },   now + 4e8, USAGE,  2, /^week +Codex +paused /],
+  ['with its reviewer paused by the user',       { ...UNDER, ...BY_USER },     now + 4e8, USAGE,  2, /^week +Codex +active /],
+] as [string, object, number, object, number, RegExp][]) {
+  test(`the Cockpit shows the weekly usage of Codex's plan ${name}`, async (...args) => {
+    const reviewers = [reviewer('A', 'busy'), { ...reviewer('G', 'idle'), isCodex: true }]
+    const drawnWith = (week: object | null) =>
+      drawnTexts(args, { ...BOARD, reviewers, ...board }, COCKPIT, 82, undefined, 'tokens', usageNow, {}, week)
+    const lines = (await drawnWith({ percentUsed: 12, resetsAt })).map(line => line.text)
+    expect(lines[1]).toBe('WINDOW  plan    state       used  resets       pause at  autoresume')
+    const rows = lines.slice(3, lines.indexOf(' ', 3))
+    const plans = ['5h Claude', 'week Claude'].slice(0, claudes)
+    expect(rows.map(line => line.split(/ +/).slice(0, 2).join(' '))).toEqual([...plans, 'week Codex'])
+    expect(rows.at(-1)).toMatch(row)
+  })
+}
+
+// The row of a pause at Codex's limit is bold and yellow, as a paused window's,
+// and does not stand for a pause of the review, which has a line of its own where no row tells it
+for (const [name, isPaused, says] of [['while the review runs', false, 0], ['while the user has the review paused', true, 1]] as const) {
+  test(`the Cockpit tells a pause at Codex's limit alone ${name}`, async (...args) => {
+    const board = { ...BOARD, ...UNLIMITED, ...HELD, codexLimit: 12, isPaused }
+    const week = { percentUsed: 12, resetsAt: now + 4e8 }
+    const lines = await drawnTexts(args, board, COCKPIT, 82, undefined, 'tokens', UNREAD, {}, week)
+    expect(lines.find(line => /^week +Codex/.test(line.text))).toMatchObject({ color: 'warning', isBold: true, isDim: false })
+    expect(lines.filter(line => line.text === 'review paused')).toHaveLength(says)
+  })
+}
+
+// No row of that plan, though it has a limit, also before any reading of Claude's,
+// and the plans of the other rows only beside a Codex reviewer
+for (const [name, isCodex, week, usageNow] of [
+  ['until it is read', true, null, USAGE],
+  ['until any is read', true, null, UNREAD],
+  ['while the review has no Codex reviewer', false, { percentUsed: 12, resetsAt: now + 4e8 }, USAGE],
+  ['before any reading, with no Codex reviewer', false, null, UNREAD],
+] as const) {
+  test(`the Cockpit shows no usage of Codex's plan ${name}`, async (...args) => {
+    const board = { ...BOARD, codexLimit: 66, reviewers: [{ ...reviewer('G', 'idle'), isCodex }] }
+    const lines = await drawnTexts(args, board, COCKPIT, 82, undefined, 'tokens', usageNow, {}, week)
+    expect(lines.filter(line => line.text.startsWith('week'))).toHaveLength(1)
+    expect(lines[1]?.text.split(/ +/).includes('plan')).toBe(isCodex)
+    expect(lines.some(line => /^week +Claude/.test(line.text))).toBe(isCodex)
+  })
+}
+
+// A Codex reviewer on its first run, one on a later round,
+// and one of Claude's before its first step
+for (const [unit, agents, rounds] of [
+  ['tokens',  [['—', '—', '—', '—'], ['5.0k', '700', '—', '—'], ['0', '0']], [['—', '—'], ['—', '—'], ['0', '0']]],
+  ['dollars', [['—', '—'],           ['—', '—'],                []],         [['—'],      ['—'],      []]],
+] as const) {
+  test(`a Codex reviewer's rows hold a dash for what Codex has not told, in ${unit}`, async (...args) => {
+    const none = { input: 0, output: 0 }
+    const bare = { tokens: none, roundTokens: none, context: undefined, lastSeverities: undefined }
+    const reviewers = [
+      { ...reviewer('G', 'busy'), ...bare, isCodex: true },
+      { ...reviewer('H', 'busy'), ...bare, isCodex: true, tokens: { input: 5000, output: 700 } },
+      { ...reviewer('I', 'busy'), ...bare },
+    ]
+    const lines = await drawn(args, { ...BOARD, developer: undefined, reviewers }, COCKPIT, 82, undefined, unit)
+    // What each row holds after its last time, as `2h 30m`
+    const cellsOf = (from: string) => {
+      const at = lines.findIndex(line => line.startsWith(from)) + 2
+      const rests = lines.slice(at, at + 3).map(line => line.split(/\d[dhms](?: |$)/).at(-1) ?? '')
+      return rests.map(rest => rest.split(/ +/).filter(Boolean))
+    }
+    expect(cellsOf('AGENT')).toEqual(agents)
+    expect(cellsOf('ROUND')).toEqual(rounds)
+  })
+}
+
+// Two Codex reviewers' rounds, the second with none told yet,
+// alone or beside a new Claude reviewer.
+// The total shows the same as the first one's row.
+// So does that one's row in the agents table, before the dash of its context.
+for (const [name, unit, roundTokens, cells] of [
+  ['the zero of a run that read all its input from the cache', 'tokens',  { input: 0, output: 70 },   '0 +70'],
+  ['the zero of a run that gave no output',                    'tokens',  { input: 1200, output: 0 }, '1.2k +0'],
+  ['dashes while no run has told any',                         'tokens',  { input: 0, output: 0 },    '— +—'],
+  ['a dash for the cost, which Codex never tells',             'dollars', { input: 0, output: 70 },   '—'],
+] as const) {
+  for (const claudes of [0, 1]) {
+    test(`the rounds of Codex reviewers and ${claudes} of Claude and their total show ${name}`, async (...args) => {
+      const bare = { context: undefined, lastSeverities: undefined }
+      const { label, name: agent, startedAt, model, effort } = reviewer('I', 'idle')
+      const fresh = { label, name: agent, startedAt, model, effort, status: 'idle', rounds: 0, subagents: 0 }
+      const reviewers = [
+        { ...reviewer('G', 'idle'), ...bare, isCodex: true, tokens: roundTokens, roundTokens },
+        { ...reviewer('H', 'idle'), ...bare, isCodex: true, roundTokens: { input: 0, output: 0 } },
+        ...[{ ...fresh, tokens: { input: 0, output: 0 } }].slice(0, claudes),
+      ]
+      const lines = await drawn(args, { ...BOARD, developer: undefined, reviewers }, COCKPIT, 82, undefined, unit)
+      const [agents = 0, rounds = 0] = ['AGENT', 'ROUND'].map(name => lines.findIndex(line => line.startsWith(name)))
+      expect(lines[agents + 2]).toMatch(new RegExp(` ${cells} .*—$`))
+      expect(lines[rounds + 2]).toMatch(new RegExp(` ${cells}$`))
+      expect(lines[rounds + 4 + claudes]).toMatch(new RegExp(`^total.* ${cells}$`))
+    })
+  }
+}
+
+test("a Codex reviewer's zero of an earlier round shows as a whole, while its new round shows dashes", async (...args) => {
+  const tokens = { tokens: { input: 0, output: 70 }, roundTokens: { input: 0, output: 0 } }
+  const reviewers = [{ ...reviewer('G', 'idle'), context: undefined, lastSeverities: undefined, isCodex: true, ...tokens }]
+  const lines = await drawn(args, { ...BOARD, developer: undefined, reviewers }, COCKPIT, 82, undefined, 'tokens')
+  const [agents = 0, rounds = 0] = ['AGENT', 'ROUND'].map(name => lines.findIndex(line => line.startsWith(name)))
+  expect(lines[agents + 2]).toMatch(/ 0 +70 .*—$/)
+  expect(lines[rounds + 2]).toMatch(/ — +—$/)
+})
 
 // A pause that no usage row says, as with no reading and no limit, or at a window that has no row
 for (const [name, board, usageNow] of [

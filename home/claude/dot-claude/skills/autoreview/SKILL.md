@@ -6,7 +6,7 @@ description: >-
   pause, resume or end the review, and limit its usage.
   Use when the user runs /autoreview or asks for a reviewer,
   and when findings arrive from a reviewer.
-argument-hint: "add [codex] [level] [model] [warm] [pause [5h|week] <N>] [autoresume [5h|week]] [target] | pause [<letter>... | [5h|week] <N|off>] | autoresume [5h|week] [off] | resume [<letter>...] | end"
+argument-hint: "add [codex] [level] [model] [warm] [pause [5h|week|codex] <N>] [autoresume [5h|week|codex]] [target] | pause [<letter>... | [5h|week|codex] <N|off>] | autoresume [5h|week|codex] [off] | resume [<letter>...] | end"
 ---
 
 # autoreview
@@ -163,13 +163,16 @@ The first argument names what to do, else it is `add`:
 - `pause` pauses the review, as above;
   `pause week <N>`, as `pause week 80`, pauses it once the plan's weekly usage reaches N percent,
   `pause 5h <N>` once the plan's 5-hour usage does, and `pause <N>` once either does,
+  `pause codex <N>` pauses the Codex reviewers alone
+  once the weekly usage of Codex's plan reaches N percent, as `pause <N>` does too,
   and the same with `off` in place of `<N>` drops those,
   per the "Usage limits" section.
   `pause <letter>...`, as `pause c d f`, pauses those reviewers alone,
   per the "Paused reviewers" section.
 - `autoresume` has a pause at a usage limit lift by itself once its window starts anew,
   or a `pause` raises its share above the usage or takes it out,
-  `autoresume 5h` and `autoresume week` for that window alone,
+  and that of the Codex reviewers once Codex's usage is under their limit, or there is none,
+  `autoresume 5h`, `autoresume week` and `autoresume codex` for that limit alone,
   and `off` after any of them drops that, per the "Usage limits" section.
 - `resume` resumes it, as above, or while the review runs, every paused reviewer;
   `resume <letter>...`, as `resume a b`, has those reviewers alone go on,
@@ -180,16 +183,21 @@ The first argument names what to do, else it is `add`:
 
 `pause week <N>` sets the share of the plan's weekly usage at which the review pauses,
 the review's weekly limit, and `pause 5h <N>` that of the plan's 5-hour usage,
-the review's 5-hour limit, and `pause <N>` both,
+the review's 5-hour limit, `pause codex <N>` that of the weekly usage of Codex's plan,
+the review's Codex limit, per the end of this section, and `pause <N>` all three,
 each in place of any set before, and none pauses the review at once:
 keep them as the settings file's `limits`, which the `autoreview` plugin reads
 and the Cockpit shows in its usage rows,
-and take a window's share out on `pause week off` or `pause 5h off`, and both on `pause off`.
+and take a share out on `pause week off`, `pause 5h off` or `pause codex off`,
+and all three on `pause off`.
 The plugin counts a limit only for a window that the plan reports usage of,
 as a plan reports none for a window it lacks, and the Cockpit shows it so once a reading has come,
 so that `pause <N>` limits only the windows the plan has.
-Once a window's usage reaches its share, the plugin sends this session a message,
-once per window and share:
+Once the usage of a window of Claude's plan reaches its share,
+the plugin sends this session a message, once per window and share.
+That message may have waited, so act on it only while the window's share in the settings file
+is still at or under the usage that the message gives,
+and the time in UTC that it gives as the window's end, if it gives one, is still to come:
 then pause each task as `pause` alone does, set `paused` as below,
 have each helper at work, a subagent of this session's own that is no reviewer,
 stop and report what is left, as the limit holds this session's spending too,
@@ -197,10 +205,10 @@ and tell the user in the reply.
 Such a pause waits for the user's `resume`, unless the user has autoresume on for its window,
 as the user may not want the review to go on unattended:
 `autoresume 5h` turns it on for the 5-hour window, `autoresume week` for the weekly one,
-and `autoresume` for both,
-and each of them with `off` after it turns autoresume off for its windows.
+`autoresume codex` for the Codex limit, and `autoresume` for all three,
+and each of them with `off` after it turns autoresume off for its limits.
 Keep it as the settings file's `autoresume`, such as `{"week": true, "fiveHour": true}`,
-leaving out a window with it off.
+leaving out one with it off.
 The Cockpit shows it in its usage rows.
 A limit's pause sets `paused` to `"user"` and `pausedBy` to its window, `"five-hour"` or `"weekly"`,
 or with autoresume on for its window, sets `paused` to that window's,
@@ -222,6 +230,41 @@ A `pause` that raises a share or takes it out while `pausedBy` names a window
 leaves the pause as it is, as it waits for the user's `resume`: say so in the reply.
 A resume the user asks for holds until the window starts anew or the share changes.
 
+The Codex limit pauses the Codex reviewers alone,
+as they spend a plan of their own, while the others and this session spend Claude's.
+Keep it as `codex` in `limits`, also while the review has no Codex reviewer,
+as it counts once one is added.
+Once Codex's usage has reached it, by a reading that gives the end of the week,
+the plugin tells this session which Codex reviewers to pause,
+and until when that limit holds, which is that end, in UTC, as `2026-12-31T16:15:00Z`.
+That message may have waited, so act on it only while the limit in the settings file
+is still at or under the usage that the message gives, and that time is still to come.
+Then pause each one it names that still has no mark, per the "Paused reviewers" section,
+with `"paused": "limit"` as its mark and that time as its `limitEnd`,
+also when no other reviewer is left to go on, and tell the user in the reply.
+Leave out one whose `limitEnd` is within a minute of that time,
+as the user resumed it past the limit in that week.
+Send no round while every reviewer is marked.
+Those reviewers wait for the user's `resume`,
+unless the user has autoresume on for the Codex limit, kept as `codex` in `autoresume`:
+once Codex's usage is under the limit, as in a new week or once the user raises the limit,
+or the limit is off,
+the plugin tells this session which of them to have go on, but only while the review runs.
+That message may have waited too, so act on it only while that autoresume is still on,
+and the limit in the settings file is still off or above the usage that the message gives.
+Then take out the mark and the `limitEnd` of each one it names that still has that mark,
+all in one write, and unless the review has been paused since,
+have them go on, per the "Paused reviewers" section.
+A `pause` that raises this limit or takes it out with autoresume off for it
+leaves those reviewers paused: say so in the reply.
+A Codex reviewer that the user resumes after such a pause keeps its `limitEnd`,
+by which the plugin lets it run past the limit for the rest of that week.
+A `pause` that changes this limit takes out the `limitEnd` of every reviewer,
+as each may run past the limit only until its share changes.
+Any other that starts or goes on at the limit, as one that the user adds or had paused before,
+is paused as well, once the plugin names it:
+tell the user that `resume <letter>` then has it run past the limit.
+
 ## Paused reviewers
 
 The user may pause some reviewers while the others go on, as to spend less.
@@ -233,12 +276,11 @@ Until the user has a marked reviewer go on, give it no task and ask it nothing:
 wherever this skill has this session send every reviewer something, ask them or wait for them,
 it means those with no mark.
 
-- `pause <letter>...` marks those reviewers.
-  When it names every reviewer with no mark, pause the review instead, as `pause` alone does,
-  so that the review never runs with nobody in it.
+- `pause <letter>...` marks those reviewers, a mark of `"limit"` becoming `true`.
+  When it names every reviewer with no mark, pause the review instead, as `pause` alone does.
 - `resume <letter>...` takes those reviewers' marks out.
-  While the review is paused, it also marks every other reviewer and resumes the review,
-  so that `resume a b` has A and B alone go on.
+  While the review is paused, it also marks every other reviewer, as `pause <letter>...` does,
+  and resumes the review, so that `resume a b` has A and B alone go on.
 - `resume` alone takes every mark out while the review runs.
   While the review is paused, it resumes the review and leaves the marks,
   as does a usage limit's pause that lifts by itself:
@@ -289,13 +331,17 @@ Once it goes on:
   Then send it a report of every change since that snapshot,
   with the lines above, and a round file of its own when there is any finding to put in it,
   as these items say.
-- Send it nothing when it has no paused task and missed no report.
+- When nobody went on without it, as at a Codex limit that held every reviewer,
+  have it go on as after a pause of the review instead, without those lines:
+  with its paused task, at a new snapshot, but for a paused `/code-review`, at its own,
+  or when it has none, with a report of what changed meanwhile.
+- Send it nothing when it has no paused task, missed no report and nothing changed meanwhile.
 
 ## Arguments of `add`
 
 Tell the arguments apart by their values:
 
-- `codex`, or a Codex model alone, as below,
+- `codex`, but for one after `pause` or `autoresume`, or a Codex model alone, as below,
   each of which starts a Codex reviewer, per the "Codex reviewers" section;
 - a level, one of `low`, `medium`, `high`, `xhigh` and `max`, else `max`;
   for `ultra`, ask the user what to run instead,
@@ -313,9 +359,9 @@ Tell the arguments apart by their values:
   while `codex` with no model means the slug with the lowest `priority` of all;
 - `warm`, which starts the reviewer warm, on the last report sent to the others,
   instead of a `/code-review` of the whole target, as the "Start a reviewer" section says;
-- `pause <N>`, `pause week <N>` or `pause 5h <N>`, as `pause week 85`,
+- `pause <N>`, `pause week <N>`, `pause 5h <N>` or `pause codex <N>`, as `pause week 85`,
   which sets its limits as the `pause` verb does;
-- `autoresume`, `autoresume 5h` or `autoresume week`,
+- `autoresume`, `autoresume 5h`, `autoresume week` or `autoresume codex`,
   which turns it on as the `autoresume` verb does;
 - anything else is the target, as commits, ranges or a branch,
   else the range from `git merge-base <remote>/HEAD <commit>` to the snapshot,
@@ -540,7 +586,7 @@ as the `autoreview` plugin reads it there, in place of the review file's header:
   ],
   "paused": "user",
   "pausedBy": "five-hour",
-  "limits": {"week": 80, "fiveHour": 90},
+  "limits": {"week": 80, "fiveHour": 90, "codex": 80},
   "autoresume": {"week": true},
   "nothingNewAt": [{"checkout": "<checkout path>", "commit": "<commit>"}],
   "target": {"<repository path>": ["<commit>..<commit>", "<commit>.."]},
@@ -557,12 +603,14 @@ Once this conversation goes on under a new session ID, write that ID in `devSess
 before doing anything else, as the plugin knows the review under that ID only once it is there.
 `reviewers` holds each reviewer, as the "Start a reviewer" section gives it,
 with `paused` only while it is paused by itself, per the "Paused reviewers" section,
+`true`, or `"limit"` when the Codex limit paused it, per the "Usage limits" section,
+which also says when it has a `limitEnd`,
 `paused` is `"user"`, `"five-hour"` or `"weekly"` while the review is paused,
 per the "Usage limits" section, and is left out otherwise,
 `pausedBy` names the window whose limit paused the review while that pause waits for the user,
 per the "Usage limits" section, and is left out otherwise,
-`limits` holds the shares of the usage limits, leaving out a window with none,
-`autoresume` holds `true` for each window the user has it on for, leaving out the rest,
+`limits` holds the shares of the usage limits, leaving out each that is not set,
+`autoresume` holds `true` for each limit the user has it on for, leaving out the rest,
 `nothingNewAt` the commits of the header item "Nothing new to review at", while there is one,
 written in the same step as that item,
 one for each of the task's snapshots, in their order, each with the checkout the work is in now,
@@ -744,8 +792,11 @@ but for these differences:
   When it is stuck, stop its background command with TaskStop,
   then send it its message again, as after a failed run, with what was stuck added at its end.
 - It has no live context to render, so neither adopt nor replace one: add another.
-- Its row in the Cockpit counts its tokens as each run ends, and leaves its cost and context empty.
-  The usage limits count Claude's plan alone, but their pauses pause it as well.
+- It has no subagents, as the script turns them off, so its row in the Cockpit always counts 0.
+  Its rows count its tokens as each run ends, with a dash until then,
+  and hold a dash for its cost and context, which Codex does not tell.
+- The Codex limit pauses it, per the "Usage limits" section, as does each pause of the review,
+  one at a limit of Claude's plan included.
 
 ## When findings arrive
 
@@ -930,7 +981,7 @@ naming in it the commits that went to no reviewer as no part of the work,
 per the "Commits that are no part of the work" section.
 Once a commit, such as another session's, has moved the work past the last snapshot sent,
 or past the one that item names, and five minutes have passed with no task out,
-the `autoreview` plugin tells this session so, unless the review is paused.
+the `autoreview` plugin tells this session so, unless the review or every reviewer is paused.
 Then send a round or write that item,
 or, for a change of this session's own not done yet, as while it waits on the user,
 wait until it is done.
@@ -1008,10 +1059,17 @@ The `autoreview` plugin in this skill's folder, the folder of a Claude Code plug
 shows the plan's usage, the reviewers and this session in a pane, the Autoreview Cockpit:
 the usage as this session's responses report it,
 and as the plugin fetches it for the whole account about once a minute, whichever is newer,
-so that it follows what other sessions spend while this one is idle;
+so that it follows what other sessions spend while this one is idle,
+and while the review has a Codex reviewer, the plan that each row is of,
+with a row for the week of the plan `Codex`, as Codex tells it every five minutes,
+from the first reading that gives the end of the week, which the Codex limit needs,
+the last such reading standing, as 0% once its week has ended,
+when a later one fails or gives the week without its end,
+and the row going when one tells of no week;
 the state of each usage window, `paused` while its limit holds the review paused,
+or for the plan `Codex`, a Codex reviewer,
 `user pause`, for every window, while the user has it paused otherwise,
-else `reached` once its usage has reached its limit, as after a resume there,
+else `exceeded` once its usage has reached its limit, as after a resume there,
 `active` until then, and none for a window with no limit;
 the reviewers' and this session's states and since when, rounds, tokens and context windows,
 this session's context window estimated, with a `~`,
@@ -1058,15 +1116,17 @@ the fixing under way so far, else the last, and the one before it,
 each the time of its turns but for its waits on the user within them,
 from the round's first result that found something other than a question for the user,
 so that the fixing under way stands still between its turns and during those waits.
-It counts each reviewer's tokens, model, context and activity
+It counts the tokens, model, context and activity of each reviewer that Claude runs
 from the steps of its subagent and of the subagents it started, which this session sees,
 and this session's own from its other steps,
-each reviewer's cost as the sum of those the agent list gives its subagent
+the cost of each such reviewer as the sum of those the agent list gives its subagent
 and the subagents it started,
 and this session's as the rest of the session's,
 or, where the list gives none, the session's cost as it rose up to each of their responses,
 all from when it knows the review on,
 and keeps them in the review's stats file.
+A Codex reviewer's tokens and activity come from the two files that its script writes,
+and its model from the settings file, with no cost or context, per the "Codex reviewers" section.
 `/autoreview-dollars` shows costs in the pane in place of tokens:
 each round's, each reviewer's, and this session's since the review began.
 `/autoreview-tokens` shows tokens as input and output again,

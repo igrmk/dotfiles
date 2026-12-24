@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { AgentInfo, EngineInterface, Register, SessionRateLimit, Timer } from 'claude-code'
+import type { AgentInfo, Child, EngineInterface, Register, SessionRateLimit, Timer } from 'claude-code'
 
-import type { Board, Context, Developer, Reviewer, Snapshot, Tokens, Usage } from '../types'
+import type { Board, CodexUsage, Context, Developer, Reviewer, Snapshot, Tokens, Usage } from '../types'
 
 const PANE = 'autoreview'
 const TITLE = 'A-rev Cockpit'
@@ -28,14 +28,17 @@ const FINDINGS_TITLE = 'A-rev Findings'
 // Change a tag when its value's fields change:
 // it declines what an earlier version stored, which outlives a reload.
 const board = atom({ plugin: 'autoreview', key: 'board' } as const, { reviewers: [], snapshots: [] } as Board, {
-  shape: 'board-62',
+  shape: 'board-64',
 })
 const closed = atom({ plugin: 'autoreview', key: 'closed' } as const, false, { shape: 'closed-1' })
 const findingsClosed = atom({ plugin: 'autoreview', key: 'findingsClosed' } as const, false, {
   shape: 'findings-closed-1',
 })
 const usage = atom({ plugin: 'autoreview', key: 'usage' } as const, { at: 0, windows: [] } as Usage, {
-  shape: 'usage-4',
+  shape: 'usage-5',
+})
+const codexUsage = atom({ plugin: 'autoreview', key: 'codexUsage' } as const, null as CodexUsage | null, {
+  shape: 'codex-usage-2',
 })
 const review = atom({ plugin: 'autoreview', key: 'review' } as const, '', { shape: 'review-1' })
 const unit = atom({ plugin: 'autoreview', key: 'unit' } as const, 'tokens' as 'tokens' | 'dollars', {
@@ -59,8 +62,13 @@ const rendererRefusedIn = atom({ plugin: 'autoreview', key: 'rendererRefusedIn' 
   shape: 'renderer-refused-in-1',
 })
 
-// The name the pane gives each usage window, in the pane's order
-const WINDOWS: Record<string, string> = { five_hour: '5h', seven_day: 'week', spend_limit: 'spend' }
+// The names the pane gives each usage window and the plan it is of, in the pane's order
+const WINDOWS: Record<string, [window: string, plan: string]> = {
+  five_hour:   ['5h',    'Claude'],
+  seven_day:   ['week',  'Claude'],
+  spend_limit: ['spend', 'Claude'],
+  codex:       ['week',  'Codex'],
+}
 
 // A commit as git prints it, from an abbreviation to a full SHA-256 ID
 const COMMIT = '[0-9a-f]{7,64}'
@@ -97,10 +105,20 @@ const CATCH_UP = new RegExp(
 // A task's line that names the review file, per the autoreview skill
 const REVIEW_LINE = /^The review file is (`?)(\/.+?)\1\.\s*$/m
 // A usage limit's pause notice, which the limit loop sends,
-// by its window's name, its usage and its limit
-const pauseNotice = (name: string, percent: number, limit: number) =>
-  `The plan's ${name} usage is at ${percent}%, ` +
-  `at the review's ${name} limit of ${limit}%: pause the review, per the autoreview skill.`
+// by its window's name, its usage and its limit, and the window's end, if a reading gives it
+const pauseNotice = (name: string, percent: number, limit: number, end?: string) =>
+  `The plan's ${name} usage is at ${percent}%, at the review's ${name} limit of ${limit}%` +
+  `${end === undefined ? '' : ` until ${end}`}: pause the review, per the autoreview skill.`
+// The same for the plan that Codex runs on, whose limit pauses the Codex reviewers alone
+const codexPauseNotice = (percent: number, limit: number, names: string, end: string) =>
+  `The weekly usage of Codex's plan is at ${percent}%, ` +
+  `at the review's Codex limit of ${limit}% until ${end}: pause ${names}, per the autoreview skill.`
+// The notice that lifts that pause, once the usage is under the limit, or with no limit
+const codexResumeNotice = (percent: number, limit: number | undefined, names: string) =>
+  (limit === undefined
+    ? "The review's Codex limit is off"
+    : `The weekly usage of Codex's plan is at ${percent}%, under the review's Codex limit of ${limit}%`) +
+  `: have ${names} go on, per the autoreview skill.`
 // The first line a reviewer opens its result with, per the autoreview skill,
 // "Result for snapshot <commit>.", as a reviewer may word it a little otherwise:
 // in either letter case, after marks such as `**`, the skill's name and a word,
@@ -627,7 +645,7 @@ function startRound(all: Stats, snapshots: string[], at: number, isReport: boole
 
 // Start a round of this session's at a report that launches carried,
 // as those of adopted reviewers, and return whether it did:
-// once every reviewer given that the user has not paused holds it,
+// once every reviewer given that is not paused by itself holds it,
 // from the earliest of those tasks, as a report by message does,
 // but none before the newest round, as one noted late from a Codex reviewer's log.
 // A warm launch's, which the new reviewer alone holds, starts none,
@@ -1122,7 +1140,7 @@ async function fetchUsage(
         const percentUsed = typeof precise === 'number' ? precise : one.utilization
         if (typeof percentUsed !== 'number') return []
         const resetsAt = typeof one.resets_at === 'string' ? Date.parse(one.resets_at) : NaN
-        return [{ kind, percentUsed, ...(!Number.isNaN(resetsAt) && { resetsAt }) }]
+        return [{ kind, percentUsed, ...resetOf(resetsAt) }]
       })
       const isFetched = (kind: string) =>
         windows.some(one => one.kind === kind) || body[kind] === null
@@ -1139,6 +1157,76 @@ async function fetchUsage(
   }
 }
 
+// How often the usage of the plan that Codex runs on is read,
+// and how long Codex has to tell it, before the read counts as failed
+const CODEX_USAGE_MS = 300000
+const CODEX_READ_MS = 20000
+// The length of a weekly window, as Codex gives it, in minutes
+const WEEK_MINUTES = 10080
+const HOUR_MS = 3600000
+// What asks Codex's app server for that usage, which spends none of it
+const CODEX_CALLS = [
+  { id: 1, method: 'initialize', params: { clientInfo: { name: 'autoreview', version: '1' } } },
+  { method: 'initialized' },
+  { id: 2, method: 'account/rateLimits/read' },
+]
+let codexUsageDueAt = 0
+
+// Read the weekly usage of the plan that Codex runs on, that of Codex's default limit,
+// as OpenAI may give a model a limit of its own beside it.
+// A failed read leaves the last reading be, as does one whose week has no reset a date can hold,
+// by which the limit tells a week from the next, while one with no week clears it.
+async function readCodexUsage($: EngineInterface, now: number): Promise<void> {
+  if (now < codexUsageDueAt) return
+  codexUsageDueAt = now + CODEX_USAGE_MS
+  const server = $.process.open({ argv: ['codex', 'app-server'] })
+  try {
+    const asked = server.then(({ token }) => codexAnswer($, token))
+    const answer = await within($, asked.catch(String), CODEX_READ_MS)
+    if (answer === undefined) throw new Error('its app server did not answer')
+    // Why it gave no usage, for the debug log
+    if (typeof answer === 'string') throw answer
+    const windows = [answer.primary, answer.secondary].filter(isRecord)
+    const week = windows.find(one => one.windowDurationMins === WEEK_MINUTES)
+    const { usedPercent: percentUsed, resetsAt: end } = week ?? {}
+    const resetsAt = typeof end === 'number' ? new Date(end * 1000).getTime() : NaN
+    const isRead = typeof percentUsed === 'number' && !Number.isNaN(resetsAt)
+    if (week !== undefined && !isRead) throw new Error(JSON.stringify(week))
+    await update($, codexUsage, () => (isRead ? { percentUsed, resetsAt } : null))
+  } catch (error) {
+    $.ui.log(`autoreview: reading Codex's usage failed: ${String(error)}`, { to: 'debug' })
+  } finally {
+    // Close the server, also one that starts only after its time was up.
+    // The close rejects once the server has ended by itself.
+    void server.then(({ token }) => $.process.close({ token })).catch(() => {})
+  }
+}
+
+// Ask Codex's app server for the rate limits, and return those it answers with.
+async function codexAnswer($: EngineInterface, token: Child): Promise<Record<string, unknown>> {
+  // The input stays open until the answer, as the server ends with it
+  await $.process.send({ token, text: CODEX_CALLS.map(call => `${JSON.stringify(call)}\n`).join('') })
+  let rest = ''
+  for (;;) {
+    const piece = await $.process.read({ token })
+    if ('exit' in piece) throw new Error('the app server ended')
+    if (piece.stream !== 'stdout' || !('text' in piece)) continue
+    const lines = (rest + piece.text).split('\n')
+    // The last one is empty, or a line still being written
+    rest = lines.pop() ?? ''
+    for (const line of lines) {
+      const said: unknown = JSON.parse(line)
+      // An error may answer the first call too
+      if (!isRecord(said) || (said.id !== 2 && said.error === undefined)) continue
+      if (!isRecord(said.result) || !isRecord(said.result.rateLimits)) throw new Error(line)
+      return said.result.rateLimits
+    }
+  }
+}
+
+// A window's reset as a reading keeps it, which leaves out one that is no time a date can hold
+const resetOf = (time: number) => (Number.isNaN(new Date(time).getTime()) ? {} : { resetsAt: time })
+
 // Turn the rate limits a response reported into a reading taken at `at`.
 function readingOf(rateLimits: readonly SessionRateLimit[], at: number): Usage {
   return {
@@ -1146,7 +1234,7 @@ function readingOf(rateLimits: readonly SessionRateLimit[], at: number): Usage {
     windows: rateLimits.map(({ kind, percentUsed, resetsAt }) => ({
       kind,
       percentUsed,
-      resetsAt: resetsAt === undefined ? undefined : Date.parse(resetsAt),
+      ...resetOf(Date.parse(resetsAt ?? '')),
     })),
   }
 }
@@ -1323,10 +1411,11 @@ function fixFrom(spanEndAt: number | undefined): number | undefined {
 
 // What a review's settings file, `<review>.settings.json`, tells, as the fixing session writes it,
 // per the autoreview skill: the fixing session's ID, the reviewers,
-// each with whether the user paused it while the others go on and whether it is a Codex reviewer,
+// each with whether it is paused while the others go on and whether it is a Codex reviewer,
 // whether the review is paused and how, the window whose limit paused it
-// while that pause waits for the user, the shares of the plan's usage
-// at which it pauses, for which windows a pause at the limit lifts by itself,
+// while that pause waits for the user, the shares of the plan's usage at which it pauses,
+// and that of Codex's plan at which the Codex reviewers do,
+// for which of these a pause at the limit lifts by itself,
 // and the snapshots of a change with nothing new to review
 type Settings = {
   devSession?: string
@@ -1337,12 +1426,16 @@ type Settings = {
     effort?: string
     model?: string
     paused?: boolean
+    // Whether the limit of Codex's plan paused it, by `"limit"` as its `paused`,
+    // and until when that limit held, as the notice of its last such pause gave it
+    isAtLimit?: boolean
+    limitEnd?: string
     isCodex?: boolean
   }[]
   paused?: 'user' | 'five-hour' | 'weekly'
   pausedBy?: 'five-hour' | 'weekly'
-  limits?: { week?: number; fiveHour?: number }
-  autoresume?: { week?: boolean; fiveHour?: boolean }
+  limits?: { week?: number; fiveHour?: number; codex?: number }
+  autoresume?: { week?: boolean; fiveHour?: boolean; codex?: boolean }
   nothingNewAt?: NothingNew[]
 }
 
@@ -1385,7 +1478,8 @@ function settingsIn(text: string): Settings | undefined {
     reviewers: Array.isArray(reviewers)
       ? reviewers.flatMap(one => {
           if (typeof one !== 'object' || one === null) return []
-          const { name, agent, started, effort, model, paused: isPaused, codex } = one as Record<string, unknown>
+          const { name, agent, started, effort, model, paused: isPaused, limitEnd, codex } =
+            one as Record<string, unknown>
           if (typeof name !== 'string') return []
           return [
             {
@@ -1394,7 +1488,9 @@ function settingsIn(text: string): Settings | undefined {
               started: stringOf(started),
               effort: stringOf(effort),
               model: stringOf(model),
-              ...(isPaused === true && { paused: true }),
+              ...((isPaused === true || isPaused === 'limit') && { paused: true }),
+              ...(isPaused === 'limit' && codex === true && { isAtLimit: true }),
+              ...(typeof limitEnd === 'string' && { limitEnd }),
               ...(codex === true && { isCodex: true }),
             },
           ]
@@ -1402,8 +1498,12 @@ function settingsIn(text: string): Settings | undefined {
       : undefined,
     paused: paused === 'user' || paused === 'five-hour' || paused === 'weekly' ? paused : undefined,
     pausedBy: pausedBy === 'five-hour' || pausedBy === 'weekly' ? pausedBy : undefined,
-    limits: { week: share(shares.week), fiveHour: share(shares.fiveHour) },
-    autoresume: { week: resumes.week === true, fiveHour: resumes.fiveHour === true },
+    limits: { week: share(shares.week), fiveHour: share(shares.fiveHour), codex: share(shares.codex) },
+    autoresume: {
+      week: resumes.week === true,
+      fiveHour: resumes.fiveHour === true,
+      codex: resumes.codex === true,
+    },
     nothingNewAt: nothingNewOf(nothingNewAt),
   }
 }
@@ -2918,7 +3018,9 @@ function codexLineOf(text: string): { type: string; at: number; text: string; in
 // What the usage limits' notices read and write:
 // the store's keys, a notice to this session, which resolves to whether it entered,
 // a line for the debug log, the time, the windows whose notice is on its way,
-// and when a window's notice that did not enter may go again
+// when a window's notice that did not enter may go again,
+// and what the last notice of Codex's limit told, the end of the week it was sent in,
+// and when a check first found that it had entered
 export type LimitIo = {
   get: (key: string) => Promise<unknown>
   set: (key: string, value: string) => Promise<void>
@@ -2927,6 +3029,7 @@ export type LimitIo = {
   now: () => Promise<number>
   telling: Set<string>
   retryAt: Map<string, number>
+  codexTold?: { what: string; end: number; at?: number }
 }
 
 // What the usage limits go by of the review:
@@ -2938,6 +3041,46 @@ export type LimitFile = {
   pausedWindow?: string
   weekLimit?: number
   fiveHourLimit?: number
+}
+
+// The hour a window of Claude's plan resets on,
+// as the plan resets it on the hour, and readings may give that up to a second apart
+const hourOf = (window: { resetsAt?: number }) =>
+  window.resetsAt === undefined ? '' : String(Math.round(window.resetsAt / HOUR_MS))
+
+// A time down to its second, in UTC, as `2026-12-31T16:15:00Z`
+const secondOf = (time: number) => new Date(time).toISOString().replace(/\.\d+Z$/, 'Z')
+
+// Send a usage limit's notice of a kind to this session,
+// which may go again RETRY_MS later when it does not enter,
+// and store each key's value once it enters, unless the review ended meanwhile,
+// as its end forgot its keys, so that a later review of the file starts with none of them.
+// Return whether it entered.
+async function sendLimit(
+  io: LimitIo,
+  path: string,
+  kind: string,
+  text: string,
+  sets: [string, string][],
+): Promise<boolean> {
+  io.telling.add(kind)
+  const ending = endings.get(path) ?? 0
+  try {
+    if (!(await io.submit(text))) {
+      io.retryAt.set(kind, (await io.now()) + RETRY_MS)
+      return false
+    }
+    if ((endings.get(path) ?? 0) === ending) {
+      for (const [storeKey, key] of sets) await io.set(storeKey, key)
+    }
+    return true
+  } catch (error) {
+    io.log(String(error))
+    io.retryAt.set(kind, (await io.now()) + RETRY_MS)
+    return false
+  } finally {
+    io.telling.delete(kind)
+  }
 }
 
 // Tell this session once a window of the plan's usage reaches its share in the settings file,
@@ -2979,41 +3122,17 @@ export type LimitFile = {
 // or the other window's limit told in its place,
 // the pause's notice is forgotten,
 // so that the share set back tells it again.
-// A notice that does not enter goes again RETRY_MS later.
-// A window's reset is kept by the hour, as readings may give it to the millisecond apart.
 // Return the notices on their way, which settle once each entered or did not.
 export async function checkLimits(
   io: LimitIo,
   file: LimitFile,
   windows: Usage['windows'],
   now: number,
-): Promise<Promise<void>[]> {
-  const hourOf = (window: Usage['windows'][number]) =>
-    window.resetsAt === undefined ? '' : String(Math.round(window.resetsAt / 3600000))
+): Promise<Promise<boolean>[]> {
   // The notices on their way
-  const onTheirWay: Promise<void>[] = []
-  // Store each key's value once the notice enters, unless the review ended meanwhile,
-  // as its end forgot its keys, so that a later review of the file starts with none of them
-  const tell = (kind: string, text: string, sets: [string, string][]) => {
-    io.telling.add(kind)
-    const ending = endings.get(file.path) ?? 0
-    const telling = io
-      .submit(text)
-      .then(async hasEntered => {
-        if (!hasEntered) {
-          io.retryAt.set(kind, (await io.now()) + RETRY_MS)
-          return
-        }
-        if ((endings.get(file.path) ?? 0) !== ending) return
-        for (const [storeKey, key] of sets) await io.set(storeKey, key)
-      })
-      .catch(async error => {
-        io.log(String(error))
-        io.retryAt.set(kind, (await io.now()) + RETRY_MS)
-      })
-      .finally(() => io.telling.delete(kind))
-    onTheirWay.push(telling)
-  }
+  const onTheirWay: Promise<boolean>[] = []
+  const tell = (kind: string, text: string, sets: [string, string][]) =>
+    void onTheirWay.push(sendLimit(io, file.path, kind, text, sets))
   // A notice that entered counts as on its way to the settings file
   // until a poll finds the review paused, if no write of this session's found it so first
   if (file.isPaused) {
@@ -3058,7 +3177,12 @@ export async function checkLimits(
     return [{ ...one, window, hasReset, isReached }]
   })
   const pauseText = ({ name, limit, window }: (typeof limited)[number]) =>
-    pauseNotice(name, window.percentUsed, limit ?? 0)
+    pauseNotice(
+      name,
+      window.percentUsed,
+      limit ?? 0,
+      window.resetsAt === undefined ? undefined : secondOf(window.resetsAt),
+    )
   for (const one of limited) {
     const { kind, limit, name, window, hasReset, isReached, toldKey } = one
     if (io.telling.has(kind) || now < (io.retryAt.get(kind) ?? 0)) continue
@@ -3143,6 +3267,77 @@ export async function checkLimits(
     ])
   }
   return onTheirWay
+}
+
+// What the limit of the plan that Codex runs on goes by of the review:
+// some of what LimitFile gives, the share of that plan's weekly usage that pauses its reviewers,
+// whether that pause lifts by itself, and every reviewer
+export type CodexLimitFile = Pick<LimitFile, 'path' | 'isPaused'> & {
+  codexLimit?: number
+  autoresume: { codex: boolean }
+  settingsReviewers: {
+    name: string
+    isCodex?: boolean
+    paused?: boolean
+    isAtLimit?: boolean
+    limitEnd?: string
+  }[]
+}
+
+// Tell this session, by the settings file and the weekly usage of the plan that Codex runs on,
+// which Codex reviewers to pause at the limit of that usage, or to have go on,
+// per the autoreview skill:
+// while the usage is at the limit, each one that runs, unless the user resumed it past the limit,
+// and with autoresume on for it, while the usage is under the limit, or there is none,
+// each one paused at it.
+// A pause's notice gives until when the limit holds, which is the end of the week.
+// This session keeps it as the reviewer's `limitEnd` until the share changes
+// or that pause lifts by itself,
+// so one that runs with the end of this week was resumed past the limit in it.
+// Readings may give one week's end a few seconds apart.
+// A week that has ended counts as unused until a reading of the next one, as in the Cockpit.
+// While the review is paused, or a notice is on its way or waits to go again, tell nothing.
+// Tell the same again only an hour after a check first found that it had entered,
+// should it still be due, but at once when it was not due meanwhile,
+// and a pause also in a new week.
+// Return the notice on its way, if any, as checkLimits does.
+export async function checkCodexLimit(
+  io: LimitIo,
+  file: CodexLimitFile,
+  week: CodexUsage | null,
+  now: number,
+): Promise<Promise<void>[]> {
+  const kind = 'codex'
+  const { path, codexLimit: limit } = file
+  const hasReset = week !== null && week.resetsAt <= now
+  const used = hasReset ? 0 : (week?.percentUsed ?? 0)
+  const isReached = limit !== undefined && week !== null && !hasReset && used >= limit
+  const isUnder = limit === undefined || (week !== null && used < limit)
+  const weekEnd = week?.resetsAt ?? NaN
+  const isThisWeek = (end: number) => Math.abs(weekEnd - end) < 60000
+  const due = file.settingsReviewers.filter(
+    one =>
+      one.isCodex === true &&
+      (isReached
+        ? one.paused !== true && !isThisWeek(Date.parse(one.limitEnd ?? ''))
+        : isUnder && file.autoresume.codex && one.isAtLimit === true),
+  )
+  const names = due.map(one => one.name).sort().join(', ')
+  const what = `${path} ${endings.get(path) ?? 0} ${isReached ? 'pause' : 'go on'} ${limit} ${names}`
+  const isOnItsWay = io.telling.has(kind)
+  const told = io.codexTold
+  if (told?.what !== what || (isReached && !isThisWeek(told.end))) delete io.codexTold
+  else if (!isOnItsWay) told.at ??= now
+  const isHeld = file.isPaused || isOnItsWay || now < (io.retryAt.get(kind) ?? 0)
+  if (due.length === 0 || isHeld || now < (io.codexTold?.at ?? -Infinity) + HOUR_MS) return []
+  const text = isReached
+    ? codexPauseNotice(used, limit, names, secondOf(weekEnd))
+    : codexResumeNotice(used, limit, names)
+  io.codexTold = { what, end: weekEnd }
+  const tell = async () => {
+    if (!(await sendLimit(io, path, kind, text, []))) delete io.codexTold
+  }
+  return [tell()]
 }
 
 // Return since when the time in a reviewer's row runs, if it does:
@@ -3924,7 +4119,8 @@ export const register: Register = on => {
     // the count of the review file's findings by status and letter or label,
     // whether the review is paused, and at which window's limit,
     // the shares of the weekly and 5-hour usage at which it pauses,
-    // for which windows such a pause lifts by itself,
+    // and that of Codex's weekly usage at which the Codex reviewers do,
+    // for which of these such a pause lifts by itself,
     // and the snapshots of a change with nothing new to review
     type Parsed = {
       path: string
@@ -3934,8 +4130,11 @@ export const register: Register = on => {
         startedAt?: number
         effort?: string
         model?: string
-        // Whether the user paused it while the others go on
+        // Whether it is paused while the others go on, and whether by the limit of Codex's plan,
+        // and until when that limit held at the last such pause
         paused?: boolean
+        isAtLimit?: boolean
+        limitEnd?: string
         // Whether it is a Codex reviewer, which noteCodex follows by its log
         isCodex?: boolean
       }[]
@@ -3957,7 +4156,8 @@ export const register: Register = on => {
       pausedBy?: string
       weekLimit?: number
       fiveHourLimit?: number
-      autoresume: { week: boolean; fiveHour: boolean }
+      codexLimit?: number
+      autoresume: { week: boolean; fiveHour: boolean; codex: boolean }
       nothingNewAt: NothingNew[]
     }
     let parsed: { stamp: string; file: Parsed } | undefined
@@ -4071,7 +4271,12 @@ export const register: Register = on => {
           }),
         ...(typeof settings.limits?.week === 'number' && { weekLimit: settings.limits.week }),
         ...(typeof settings.limits?.fiveHour === 'number' && { fiveHourLimit: settings.limits.fiveHour }),
-        autoresume: { week: settings.autoresume?.week === true, fiveHour: settings.autoresume?.fiveHour === true },
+        ...(typeof settings.limits?.codex === 'number' && { codexLimit: settings.limits.codex }),
+        autoresume: {
+          week: settings.autoresume?.week === true,
+          fiveHour: settings.autoresume?.fiveHour === true,
+          codex: settings.autoresume?.codex === true,
+        },
         nothingNewAt: settings.nothingNewAt ?? [],
       }
       parsed = { stamp: text === undefined ? '' : stamp, file }
@@ -4241,7 +4446,7 @@ export const register: Register = on => {
     // What the usage limits' notices read and write:
     // the store, this session's prompt and the debug log,
     // the usage windows whose limit's notice is on its way,
-    // and when one that did not enter goes again, by window
+    // when one that did not enter goes again, by window, and what Codex's last one told
     const limitIo: LimitIo = {
       get: key => $.store.get(key).catch(() => undefined),
       set: (key, value) => $.store.set(key, value).then(
@@ -4313,7 +4518,8 @@ export const register: Register = on => {
       let now = 0
       try {
         now = await $.clock.now()
-        const isReset = (await read($, usage)).windows.some(
+        const [claudes, codexWeek] = await Promise.all([read($, usage), read($, codexUsage)])
+        const isReset = [...claudes.windows, ...(codexWeek === null ? [] : [codexWeek])].some(
           one => one.resetsAt !== undefined && one.resetsAt > polledAt && one.resetsAt <= now,
         )
         if (isReset) {
@@ -4350,6 +4556,7 @@ export const register: Register = on => {
         }
         hasKnownReview = true
         void fetchUsage($, now, file.pausedWindow)
+        if (file.settingsReviewers.some(one => one.isCodex === true)) void readCodexUsage($, now)
 
         // The states of the Codex reviewers, by name, whose logs give what no hook sees
         const codexStatuses = new Map<string, Reviewer['status']>()
@@ -4365,6 +4572,7 @@ export const register: Register = on => {
         // so that a row that fails to build stops none,
         // waiting for the store's reads and writes but not for the notices it sends
         await checkLimits(limitIo, file, windows, now)
+        await checkCodexLimit(limitIo, file, await read($, codexUsage), now)
 
         // The reviewers' agents, at the tops of their trees,
         // a tree counting under the highest of its agents that the settings file names,
@@ -4474,7 +4682,7 @@ export const register: Register = on => {
             ownContext.window > 0 && { percent: Math.round((100 * tokens) / ownContext.window) }),
         })
         const reviewers = described.map(
-          ({ label, name, agent, status, facts, startedAt, effort, model, paused }): Reviewer => {
+          ({ label, name, agent, status, facts, startedAt, effort, model, paused, isAtLimit, isCodex }): Reviewer => {
             const { task, totals, round, pausedAt, freeSince, talkingSince, activeAt, lastUnrated, ...about } = facts
             // Its own loop's facts, whose last response gives its model and context
             const own = agent === undefined ? undefined : agents[agent]
@@ -4482,6 +4690,7 @@ export const register: Register = on => {
             return {
               label,
               name,
+              ...(isCodex === true && { isCodex: true }),
               status,
               // On its task while busy, or idle with it out, as when its turn ended with no result,
               // and on its status alone otherwise, even with a task out
@@ -4494,9 +4703,10 @@ export const register: Register = on => {
                 (talkingSince !== undefined
                   ? { isTalking: true, since: talkingSince }
                   : freeSince !== undefined && { since: freeSince })),
-              // Whether the user paused it while the others go on,
+              // Whether it alone is paused while the others go on, and by its plan's limit,
               // and paused while it or the review is, and the pause took its task
               ...(paused === true && { isPaused: true }),
+              ...(isAtLimit === true && { isAtLimit: true }),
               ...((file.isPaused || paused === true) &&
                 status === 'idle' &&
                 !task &&
@@ -4631,7 +4841,7 @@ export const register: Register = on => {
         const snapshots = shown.filter((one): one is Snapshot => one !== undefined)
         // Writing the rows drops an error that an earlier poll noted,
         // but a settings file's or a review file's that stays.
-        const { isPaused, weekLimit, fiveHourLimit, autoresume } = file
+        const { isPaused, weekLimit, fiveHourLimit, codexLimit, autoresume } = file
         const pausedWindow = file.pausedWindow ?? file.pausedBy
         const { statuses, severities, categories, uncounted, unnamed, isHumanReview } = file
         // The session's usage gives no cost where the host keeps no cost ledger.
@@ -4651,6 +4861,7 @@ export const register: Register = on => {
           ...(pausedWindow !== undefined && { pausedWindow }),
           weekLimit,
           fiveHourLimit,
+          codexLimit,
           autoresume,
           ...((settingsError ?? readError ?? statsError) !== undefined && {
             error: settingsError ?? readError ?? statsError,
@@ -4661,7 +4872,7 @@ export const register: Register = on => {
         // Tell this session once a commit has moved the work past the last snapshot sent,
         // or past the snapshot of a change with nothing new to review, when there is one,
         // as another session's commit does, and it has stayed so for BEHIND_MS
-        // with no task out, unless the review is paused,
+        // with no task out, unless the review or every reviewer is paused,
         // as the autoreview skill then sends a round or marks the change as nothing new to review,
         // or waits for a change of this session's own to be done.
         // Once per set of HEADs, one per repository, kept in the store for a reload,
@@ -4683,7 +4894,8 @@ export const register: Register = on => {
         // which leaves the clock as it is,
         // as the session commits its own changes before it sends them.
         if (!isInTurn && !isWaitingInTurn) {
-          const heads = isAnyOut || file.isPaused ? [] : await Promise.all(rows.map(headPast))
+          const isPaused = file.isPaused || file.settingsReviewers.every(one => one.paused === true)
+          const heads = isAnyOut || isPaused ? [] : await Promise.all(rows.map(headPast))
           const behindKey = heads.some(head => head !== undefined) ? heads.join(',') : undefined
           // The clock runs from when the work first moved past, through later commits,
           // and starts anew once the work is back at the snapshot, a task goes out,
@@ -4986,16 +5198,17 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const {
       reviewers, developer, snapshots, reviewFile, error, hasUnknownPrice, hasNoCost,
-      isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume,
+      isPaused, pausedWindow, weekLimit, fiveHourLimit, codexLimit, autoresume,
     } = await read($, board)
     const nudges = await read($, nudged)
     const nudgedAt = (one: Reviewer | undefined) => nudgedAtOf(one, nudges, isPaused)
-    // The plan's usage, a row per window that has a reading,
+    // The usage of Claude's plan, a row per window that has a reading,
     // or before any reading, a limit, as a plan reports only the windows it has,
     // so that a limit on a window it lacks, as a bare `/autoreview pause <N>` sets, shows nothing:
-    // its state, `paused` while its limit holds the review paused,
+    // the plan, while the review has a Codex reviewer, as every row is of Claude's plan otherwise;
+    // the window's state, `paused` while its limit holds the review paused,
     // `user pause` in every row while the user does,
-    // else `reached` once its usage has reached its limit, as after a resume there,
+    // else `exceeded` once its usage has reached its limit, as after a resume there,
     // `active` while the limit has yet to be reached, and empty with no limit;
     // the share used, rounded down,
     // so that it reads as the pause share only once the plugin finds it so,
@@ -5004,33 +5217,48 @@ export const register: Register = on => {
     // and whether that pause lifts by itself as the window starts anew, which autoresume says.
     // A window with a limit but no reading shows only its state, that share
     // and whether its pause lifts by itself.
-    // A row is bold and yellow while its state says that the review is paused, and gray otherwise.
+    // The last row is the week of the plan that Codex runs on, once Codex has told of it,
+    // while the review has a Codex reviewer.
+    // It is `paused` while its limit holds a Codex reviewer paused.
+    // A row is bold and yellow while its state says that a pause is on, and gray otherwise.
     const readings = (await read($, usage)).windows
-    const limitOf: Record<string, number | undefined> = { five_hour: fiveHourLimit, seven_day: weekLimit }
+    const hasCodex = reviewers.some(one => one.isCodex === true)
+    const codexWeek = hasCodex ? await read($, codexUsage) : null
+    const limitOf: Record<string, number | undefined> = {
+      five_hour: fiveHourLimit,
+      seven_day: weekLimit,
+      codex: codexLimit,
+    }
     const resumesOf: Record<string, boolean | undefined> = {
       five_hour: autoresume?.fiveHour,
       seven_day: autoresume?.week,
+      codex: autoresume?.codex,
     }
     const pausedRows: boolean[] = []
-    const usageRows = Object.keys(WINDOWS).flatMap(kind => {
-      const one = readings.find(reading => reading.kind === kind)
+    // Whether a row says that the review is paused
+    let isPauseShown = false
+    const usageRows = Object.entries(WINDOWS).flatMap(([kind, [window, plan]]) => {
+      const one = kind === 'codex' ? (codexWeek ?? undefined) : readings.find(reading => reading.kind === kind)
       const limit = limitOf[kind]
-      if (one === undefined && (limit === undefined || readings.length > 0)) return []
+      if (one === undefined && (kind === 'codex' || limit === undefined || readings.length > 0)) return []
       const hasReset = one?.resetsAt !== undefined && one.resetsAt <= now
       const isReached = limit !== undefined && one !== undefined && !hasReset && one.percentUsed >= limit
-      const isPausedHere = isPaused === true && (pausedWindow ?? kind) === kind
-      pausedRows.push(isPausedHere)
+      const isAtLimit = kind === 'codex' && reviewers.some(one => one.isAtLimit === true)
+      const isPausedHere = !isAtLimit && isPaused === true && (pausedWindow ?? kind) === kind
+      isPauseShown ||= isPausedHere
+      pausedRows.push(isAtLimit || isPausedHere)
       return [
         [
-          WINDOWS[kind] ?? kind,
-          isPausedHere
-            ? pausedWindow === undefined
+          window,
+          ...(hasCodex ? [plan] : []),
+          isAtLimit || isPausedHere
+            ? !isAtLimit && pausedWindow === undefined
               ? 'user pause'
               : 'paused'
             : limit === undefined
               ? ''
               : isReached
-                ? 'reached'
+                ? 'exceeded'
                 : 'active',
           one === undefined ? '' : `${hasReset ? 0 : Math.floor(one.percentUsed)}%`,
           one?.resetsAt === undefined || hasReset ? '' : shortDateTime(one.resetsAt, now),
@@ -5039,12 +5267,13 @@ export const register: Register = on => {
         ],
       ]
     })
-    // The window, a state such as user pause, a share such as 100%, a time such as 11-19 03:03,
-    // a share such as 98%, and on or off
+    // The window, a plan such as Claude, a state such as user pause, a share such as 100%,
+    // a time such as 11-19 03:03, a share such as 98%, and on or off
     const usageLines = linesOf(
-      [['WINDOW', 'state', 'used', 'resets', 'pause at', 'autoresume'], ...usageRows],
+      [['WINDOW', ...(hasCodex ? ['plan'] : []), 'state', 'used', 'resets', 'pause at', 'autoresume'], ...usageRows],
       [
         { width: 5 },
+        ...(hasCodex ? [{ width: 6 }] : []),
         { width: 10 },
         { isNumber: true, width: 4 },
         { width: 11 },
@@ -5084,6 +5313,13 @@ export const register: Register = on => {
     const agentCells = (tokens: Tokens | undefined) =>
       inDollars ? tokenCells(tokens) : [...tokenCells(tokens), costCell(tokens)]
     const agentColumns = inDollars ? tokenColumns : [...tokenColumns, costColumn]
+    // A Codex reviewer's cells hold a dash for what Codex does not tell, as its cost and context,
+    // or has not told yet, as its tokens until a run ends, since every run takes some
+    const toldCells = (one: Reviewer, tokens: Tokens | undefined, cells: string[]) => {
+      if (one.isCodex !== true) return cells
+      const isTold = tokens !== undefined && tokens.input + tokens.output > 0
+      return cells.map(cell => (cell === '' || (cell === '0' && !isTold) ? '—' : cell))
+    }
     // The agents as two tables.
     // The first gives each agent as a whole, the developer, the fixing session, first,
     // with its reviewers drawn under it as a tree:
@@ -5125,8 +5361,7 @@ export const register: Register = on => {
           one.startedAt !== undefined ? shortDateTime(one.startedAt, now) : '',
           one.subagents !== undefined ? String(one.subagents) : '',
           one.totalMs !== undefined ? elapsed(one.totalMs) : '',
-          ...agentCells(one.tokens),
-          contextText(one.context),
+          ...toldCells(one, one.tokens, [...agentCells(one.tokens), contextText(one.context)]),
         ]),
         // The totals of the whole review, under the agents' rows, with no line between,
         // as the totals are at full brightness and the rows gray:
@@ -5178,12 +5413,17 @@ export const register: Register = on => {
     // to the next round's start, a launch on a full review with no task out, or a pause.
     const timeCell = (ms: number | undefined) => (ms === undefined ? '' : elapsedInTwoUnits(ms))
     const atCell = (ms: number | undefined) => (ms === undefined ? '' : shortDateTime(ms, now))
-    // The rounds' totals: their tokens,
+    // The rounds' totals: their tokens, a dash where the rows hold dashes and no figure,
     // and the new findings of each severity of the reviewers' last results that show their counts,
     // as a row with a finding that the review file gives no severity yet shows none,
     // so that the totals sum the rows above them,
     // none while no row shows counts
     const roundTotal = reviewers.reduce<Tokens>((sum, one) => plus(sum, one.roundTokens), { input: 0, output: 0 })
+    const roundCells = reviewers.map(one => toldCells(one, one.roundTokens, tokenCells(one.roundTokens)))
+    const roundTotals = tokenCells(roundTotal).map((cell, i) => {
+      const shown = roundCells.map(cells => cells[i]).filter(Boolean)
+      return shown.length > 0 && shown.every(one => one === '—') ? '—' : cell
+    })
     const rated = reviewers.filter(one => one.lastSeverities !== undefined && (one.lastSeverities.unrated ?? 0) === 0)
     const severityTotals = Object.keys(SEVERITIES).map(name =>
       rated.length > 0 ? String(rated.reduce((sum, one) => sum + (one.lastSeverities?.[name] ?? 0), 0)) : '',
@@ -5225,7 +5465,7 @@ export const register: Register = on => {
           // busy with no task out, talking since a message went to it,
           // else finishing its last task since it ended;
           // paused since a pause took its task,
-          // or with no time for one the user paused while it had none out;
+          // or with no time for one paused by itself while it had none out;
           // failed once its run failed;
           // finished since its last round ended,
           // or with no time for one with rounds and no time of its last result;
@@ -5254,7 +5494,7 @@ export const register: Register = on => {
             // While it runs, worked out as it is drawn, as DEV's is, so that it moves each second
             timeCell(since !== undefined ? Math.max(0, now - since) : one.roundMs),
             timeCell(hasOwnTime ? one.lastRoundMs : one.prevRoundMs),
-            ...tokenCells(one.roundTokens),
+            ...(roundCells[i] ?? []),
             // None while its last result gave a new finding with no severity
             // that the review file gives none yet, as its counts are not known then
             ...Object.keys(SEVERITIES).map(name =>
@@ -5266,7 +5506,7 @@ export const register: Register = on => {
         }),
         // The totals, under the rows with no line between, as the agents table's are,
         // under `total` written across the empty cells before them
-        ['', '', '', '', '', '', ...tokenCells(roundTotal), ...severityTotals],
+        ['', '', '', '', '', '', ...roundTotals, ...severityTotals],
       ],
       // The label, the round's number to 999, a state such as full review,
       // a time such as 12-05 22:51, two durations such as 99d 23h,
@@ -5384,7 +5624,7 @@ export const register: Register = on => {
             ))}
           </Box>
         )}
-        {isPaused === true && !pausedRows.includes(true) && (
+        {isPaused === true && !isPauseShown && (
           <Text bold color="warning">
             review paused
           </Text>
@@ -5396,7 +5636,7 @@ export const register: Register = on => {
             <Text>{agentLines[0]}</Text>
             <Text dimColor>{ruleOf(agentLines)}</Text>
             {agentLines.slice(1, -1).map((line, i) => {
-              // The row of a reviewer the user paused while the others go on is bold and yellow,
+              // The row of a reviewer paused while the others go on is bold and yellow,
               // which tells it from the others while the whole review is paused too.
               const isMarked = reviewers[i - (developer === undefined ? 0 : 1)]?.isPaused === true
               return (

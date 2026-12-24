@@ -37,6 +37,7 @@ function rangeOf(path: string, text: string, range: { offset?: number; length?: 
 // and those whose look works and whose read fails, in `unreadable`,
 // and every review the plugin named, the last one last, in `named`,
 // and every board it wrote, the last one last, in `boards`,
+// and every usage of Codex's plan it kept, the last one last, in `codexWeeks`,
 // and the reviewers nudged at each change of them, the last one last, in `nudges`,
 // and what a whole read does once it refused a file too large for one read, in `after`
 function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => string | undefined = () => undefined) {
@@ -45,6 +46,7 @@ function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => stri
   const files = new Map<string, { text: string; mtimeMs: number }>()
   const named = [review]
   const boards: Board[] = []
+  const codexWeeks: unknown[] = []
   const nudges: string[][] = []
   const after = { refusal: (_: string) => {} }
   let version = 1
@@ -58,6 +60,7 @@ function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => stri
   on('state.set', ($, e, next) => {
     const set = e as unknown as { key?: string; value?: { value?: unknown } }
     if (set.key === 'board') boards.push(set.value?.value as Board)
+    if (set.key === 'codexUsage') codexWeeks.push(set.value?.value)
     if (set.key === 'nudged') nudges.push(Object.keys(set.value?.value ?? {}))
     if (set.key !== 'review') return next(e)
     named.push(String(set.value?.value ?? ''))
@@ -123,7 +126,7 @@ function filesOf(on: On, review = REVIEW, git: (argv: readonly string[]) => stri
   // Each call's permission check allows it
   on('tool.check', () => ({ decision: 'allow' as const }))
   on('tool.run', () => ({ result: 'done' }))
-  return { files, put, failing, unreadable, named, boards, nudges, after }
+  return { files, put, failing, unreadable, named, boards, codexWeeks, nudges, after }
 }
 
 // git's answers in the work's checkout, /work, whose HEAD is a commit past the snapshot:
@@ -143,16 +146,21 @@ function workAt(snapshot: string, head: string) {
 // The rest of an engine that a session.start, and so the polls, run against, with no panes,
 // the agents given, the session's usage that `usage` gives for the arguments of its read,
 // the repository's root given, if any,
-// and the reads that never answer while `stuck` names them, `agent.list` or `session.usage`
+// the reads that never answer while `stuck` names them, `agent.list` or `session.usage`,
+// and the lines of the debug log, which go to `logged`
 type Rest = {
   agents?: AgentInfo[]
   usage?: (args: { breakdown?: string } | undefined) => object
   root?: string
   stuck?: Set<string>
+  logged?: string[]
 }
 const never = new Promise<never>(() => {})
-function started(on: On, { agents = [], usage, root, stuck = new Set() }: Rest = {}) {
-  on('ui.log', () => ({ value: undefined }))
+function started(on: On, { agents = [], usage, root, stuck = new Set(), logged = [] }: Rest = {}) {
+  on('ui.log', (_, e) => {
+    logged.push(e.text)
+    return { value: undefined }
+  })
   on('ui.panes', () => ({ value: [] }))
   on('ui.open', () => ({ value: { isPlaced: false as const, reason: 'the test draws no pane' } }))
   on('env.get', () => ({ value: '/home/u' }))
@@ -502,7 +510,30 @@ test('the work moving past the snapshot brings no notice while this session wait
   expect(notices[0]).toMatch(`The work has moved from snapshot ${C.slice(0, 8)} to ${E.slice(0, 8)} with no task out`)
 })
 
-test('the work moving past the snapshot brings a notice while the reviewers hold only paused tasks', async ($, on) => {
+test('the work moving past the snapshot brings no notice while every reviewer is paused by itself', { timeoutMs: 30000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on, REVIEW, workAt(C, E))
+  const notices = noticesOf(on)
+  put('/work', '')
+  const settings = (a: unknown, g: unknown) =>
+    JSON.stringify({ devSession: 's', reviewers: [{ name: 'rw-a', agent: 'a1', paused: a }, { name: 'rw-g', codex: true, paused: g }] })
+  put(SETTINGS, settings(true, 'limit'))
+  put(REVIEW, '# Review\n')
+  const all: Stats = { reviewers: {} }
+  sentIn(all, 'rw-a', review(C, '/work'), 400 * M)
+  resultIn(all, 'rw-a', result(C), 410 * M)
+  put(STATS, JSON.stringify(all))
+  started(on)
+  await $.session.start(START)
+  await clock.advance(10 * M)
+  expect(notices).toEqual([])
+  put(SETTINGS, settings(true, undefined))
+  await clock.advance(10 * M)
+  expect(notices).toHaveLength(1)
+  expect(notices[0]).toMatch('The work has moved from snapshot')
+})
+
+test('the work moving past the snapshot brings a notice while the reviewers hold only paused tasks', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { put } = filesOf(on, REVIEW, workAt(C, E))
   const notices = noticesOf(on)
@@ -1541,16 +1572,17 @@ test("a pause that moves a quiet reviewer's clock starts its quiet notices over,
 })
 
 // A Codex reviewer rw-g of the settings file, by its log and the time of its last event in ms,
-// with the files' and the boards' stand-ins of a session whose polls it starts
+// with the files' and the boards' stand-ins and the debug log of a session whose polls it starts
 const CODEX = '/repo/.claude/reviews/x.rw-g'
 async function codexOf($: Engine, on: On, now: number, more: object[] = []) {
   const clock = mock.clock(on, { now })
-  const { files, put, failing, unreadable, boards, nudges } = filesOf(on)
+  const { files, put, failing, unreadable, boards, codexWeeks, nudges } = filesOf(on)
   const codex = { name: 'rw-g', codex: true, model: 'gpt-6.3-astra', effort: 'max' }
   put(SETTINGS, JSON.stringify({ devSession: 's', reviewers: [codex, ...more] }))
   put(REVIEW, '# Review\n')
   put(STATS, JSON.stringify({ reviewers: {} }))
-  started(on, { usage: () => ({ startedAt: 0, context: { window: 200000 }, rateLimits: [], cost: { usd: 1 } }) })
+  const logged: string[] = []
+  started(on, { usage: () => ({ startedAt: 0, context: { window: 200000 }, rateLimits: [], cost: { usd: 1 } }), logged })
   const lines: string[] = []
   const log = async (...entries: object[]) => {
     lines.push(...entries.map(one => JSON.stringify(one)))
@@ -1561,7 +1593,7 @@ async function codexOf($: Engine, on: On, now: number, more: object[] = []) {
   const statsNow = () => JSON.parse(files.get(STATS)?.text ?? '{}') as Stats
   await $.session.start(START)
   const row = () => boards.at(-1)?.reviewers.find(one => one.name === 'rw-g')
-  return { clock, failing, unreadable, put, log, activeAt, statsNow, row, nudges }
+  return { clock, failing, unreadable, put, log, activeAt, statsNow, row, boards, codexWeeks, nudges, logged }
 }
 
 test("a Codex reviewer's row follows its log", async ($, on) => {
@@ -1588,6 +1620,199 @@ test("a Codex reviewer's row follows its log", async ($, on) => {
   expect([row()?.status, row()?.task, row()?.rounds]).toEqual(['busy', 'verifying', 2])
   const stats = statsNow()
   expect([stats.reviewers['rw-g']?.logged, stats.reports, stats.roundAt]).toEqual([7, 1, 546 * M])
+})
+
+// A piece that Codex's app server logs, on stderr
+const LOGGED = 'a warning\n'
+
+// Codex's app server, which answers what it was sent with the pieces given, one a read,
+// and then waits, or ends when one is null,
+// with how many servers the plugin started, how many it left open and what it asked the last one,
+// or, once stuck, takes nothing it is sent, or once late, starts only when `start` is called
+function serverOf(on: On, pieces: () => (string | null)[]) {
+  const seen = { started: 0, open: 0, asked: '', isStuck: false, isLate: false, start: () => {} }
+  let left: (string | null)[] = []
+  on('process.open', async ($, e) => {
+    expect(e.argv).toEqual(['codex', 'app-server'])
+    seen.started += 1
+    if (seen.isLate) await new Promise<void>(resolve => (seen.start = resolve))
+    seen.open += 1
+    return { value: {} }
+  })
+  on('process.send', ($, e) => {
+    if (seen.isStuck) return never
+    seen.asked = e.text
+    left = [...pieces()]
+    return { value: undefined }
+  })
+  on('process.read', () => {
+    const piece = left.shift()
+    if (piece === undefined) return never
+    if (piece === null) return { value: { exit: { code: 0, signal: null } } }
+    return { value: { stream: piece === LOGGED ? ('stderr' as const) : ('stdout' as const), text: piece } }
+  })
+  on('process.close', () => {
+    seen.open -= 1
+    return { value: undefined }
+  })
+  return seen
+}
+const usageAnswer = (rateLimits: object) => `${JSON.stringify({ id: 2, result: { rateLimits } })}\n`
+const week = (usedPercent: number) => ({ usedPercent, windowDurationMins: 10080, resetsAt: 40000 })
+
+test("the usage of a Codex reviewer's plan is read every five minutes, from its weekly window", async ($, on) => {
+  let percent = 1
+  // The answer in two pieces with a warning before each, after a line of another kind,
+  // its week the second window
+  const seen = serverOf(on, () => {
+    const text = `{"method":"other"}\n${usageAnswer({ primary: { usedPercent: 50, windowDurationMins: 300 }, secondary: week(percent) })}`
+    return [LOGGED, text.slice(0, 40), LOGGED, text.slice(40)]
+  })
+  const { clock, codexWeeks } = await codexOf($, on, 540 * M)
+  await clock.advance(M)
+  expect(codexWeeks).toEqual([{ percentUsed: 1, resetsAt: 40000000 }])
+  expect(seen.asked.trim().split('\n').map(line => JSON.parse(line).method)).toEqual([
+    'initialize', 'initialized', 'account/rateLimits/read',
+  ])
+  percent = 0
+  await clock.advance(3 * M)
+  expect(seen).toMatchObject({ started: 1, open: 0 })
+  await clock.advance(2 * M)
+  expect(codexWeeks.at(-1)).toEqual({ percentUsed: 0, resetsAt: 40000000 })
+  expect(seen).toMatchObject({ started: 2, open: 0 })
+})
+
+test("the usage of a Codex reviewer's plan goes once Codex tells of no weekly window", async ($, on) => {
+  let limits: object = { primary: week(1), secondary: null }
+  serverOf(on, () => [usageAnswer(limits)])
+  const { clock, codexWeeks } = await codexOf($, on, 540 * M)
+  await clock.advance(M)
+  limits = { primary: null, secondary: null }
+  await clock.advance(5 * M)
+  expect(codexWeeks).toEqual([{ percentUsed: 1, resetsAt: 40000000 }, null])
+})
+
+// A read that fails keeps the last reading, tells the debug log why, and ends its server
+const refusal = (id: number, message: string) => `${JSON.stringify({ id, error: { message } })}\n`
+const lacking = (given: object) => usageAnswer({ primary: { ...week(2), ...given } })
+for (const [name, pieces, reason] of [
+  ['ends before its answer',              [null],                             'the app server ended'],
+  ['answers with an error',               [refusal(2, 'not signed in')],      'not signed in'],
+  ['refuses the first call',              [refusal(1, 'too old'), null],      'too old'],
+  ['never answers',                       [],                                 'did not answer'],
+  ['gives no share of its week',          [lacking({ usedPercent: null })],   '"usedPercent":null'],
+  ['gives no reset of its week',          [lacking({ resetsAt: undefined })], '"usedPercent":2'],
+  ['gives null as the reset of its week', [lacking({ resetsAt: null })],      '"resetsAt":null'],
+  ['gives an empty reset of its week',    [lacking({ resetsAt: '' })],        '"resetsAt":""'],
+  ['gives text as the reset of its week', [lacking({ resetsAt: '40000' })],   '"resetsAt":"40000"'],
+  ['gives a reset that no date can hold', [lacking({ resetsAt: 9e12 })],      '"resetsAt":9000000000000'],
+] as [string, (string | null)[], string][]) {
+  test(`the usage of a Codex reviewer's plan stays as last read when the app server ${name}`, async ($, on) => {
+    let isFailing = false
+    const seen = serverOf(on, () => (isFailing ? pieces : [usageAnswer({ primary: week(1), secondary: null })]))
+    const { clock, codexWeeks, logged } = await codexOf($, on, 540 * M)
+    await clock.advance(M)
+    isFailing = true
+    await clock.advance(5 * M)
+    expect(codexWeeks).toEqual([{ percentUsed: 1, resetsAt: 40000000 }])
+    expect(seen).toMatchObject({ started: 2, open: 0 })
+    const reasons = logged.filter(line => line.includes("reading Codex's usage failed"))
+    expect(reasons).toHaveLength(1)
+    expect(reasons[0]).toContain(reason)
+  })
+}
+
+test("the week of Codex's plan that starts anew redraws the panes at the next poll", async ($, on) => {
+  let redraws = 0
+  on('ui.invalidate', () => {
+    redraws += 1
+    return { value: undefined }
+  })
+  serverOf(on, () => [usageAnswer({ primary: { ...week(1), resetsAt: (542 * M) / 1000 }, secondary: null })])
+  const { clock } = await codexOf($, on, 540 * M)
+  await clock.advance(M)
+  expect(redraws).toBe(0)
+  await clock.advance(2 * M)
+  expect(redraws).toBe(1)
+})
+
+test("the usage of Codex's plan is read only while the review has a Codex reviewer, and kept", async ($, on) => {
+  const seen = serverOf(on, () => [usageAnswer({ primary: week(1), secondary: null })])
+  const { clock, put, row, codexWeeks } = await codexOf($, on, 540 * M)
+  await clock.advance(M)
+  expect(row()?.isCodex).toBe(true)
+  put(SETTINGS, settingsOf('s', ['rw-a']))
+  await clock.advance(6 * M)
+  expect(codexWeeks).toEqual([{ percentUsed: 1, resetsAt: 40000000 }])
+  expect(seen.started).toBe(1)
+})
+
+test("Codex's usage at its limit in the settings file has this session pause the Codex reviewers", async ($, on) => {
+  let percent = 70
+  serverOf(on, () => [usageAnswer({ primary: week(percent), secondary: null })])
+  const notices = noticesOf(on)
+  const { clock, put, row, boards } = await codexOf($, on, 540 * M)
+  const settings = (codex: number, paused?: 'limit', isCodex = true, limitEnd?: string) =>
+    JSON.stringify({
+      devSession: 's',
+      reviewers: [{ name: 'rw-g', codex: isCodex, paused, limitEnd }],
+      limits: { codex },
+      autoresume: { codex: true },
+    })
+  put(SETTINGS, settings(66))
+  await clock.advance(2 * M)
+  expect(notices).toHaveLength(1)
+  expect(notices[0]).toMatch('at 70%, at the review\'s Codex limit of 66% until')
+  // The session marks the reviewer, as the skill says, and the user raises the limit
+  put(SETTINGS, settings(66, 'limit'))
+  await clock.advance(M)
+  expect(row()).toMatchObject({ isPaused: true, isAtLimit: true })
+  // Only a Codex reviewer is paused at that limit
+  put(SETTINGS, settings(66, 'limit', false))
+  await clock.advance(M)
+  expect(row()).toMatchObject({ isPaused: true })
+  expect(row()?.isAtLimit).toBeUndefined()
+  put(SETTINGS, settings(66, 'limit'))
+  await clock.advance(M)
+  expect(boards.at(-1)).toMatchObject({ codexLimit: 66, autoresume: { codex: true } })
+  put(SETTINGS, settings(80, 'limit'))
+  await clock.advance(M)
+  expect(notices).toHaveLength(2)
+  expect(notices[1]).toMatch('under the review\'s Codex limit of 80%: have rw-g go on,')
+  // Once they go on, the new limit tells its own pause, also when the usage got there before
+  percent = 81
+  await clock.advance(6 * M)
+  expect(notices).toHaveLength(2)
+  put(SETTINGS, settings(80))
+  await clock.advance(M)
+  expect(row()?.isPaused).toBeUndefined()
+  expect(notices).toHaveLength(3)
+  expect(notices[2]).toMatch('at 81%, at the review\'s Codex limit of 80%')
+  // One that the user resumed past the limit runs on, by the end that the notice gave
+  put(SETTINGS, settings(80, undefined, true, / until (.*?): /.exec(notices[2] ?? '')?.[1]))
+  await clock.advance(90 * M)
+  expect(row()?.isPaused).toBeUndefined()
+  expect(notices).toHaveLength(3)
+})
+
+test("a server that takes no question ends with the time that Codex's usage may take", async ($, on) => {
+  const seen = serverOf(on, () => [])
+  seen.isStuck = true
+  const { clock } = await codexOf($, on, 540 * M)
+  await clock.advance(7 * M)
+  expect(seen).toMatchObject({ started: 2, open: 0 })
+})
+
+test("a server that starts only after the time that Codex's usage may take is ended", async ($, on) => {
+  const seen = serverOf(on, () => [])
+  seen.isLate = true
+  const { clock, logged } = await codexOf($, on, 540 * M)
+  await clock.advance(2 * M)
+  expect(seen).toMatchObject({ started: 1, open: 0 })
+  expect(logged.filter(line => line.includes('its app server did not answer'))).toHaveLength(1)
+  seen.start()
+  await clock.advance(M)
+  expect(seen).toMatchObject({ started: 1, open: 0 })
 })
 
 test('a pause, a stop and a failure in the log of a Codex reviewer show in its row', async ($, on) => {
@@ -1858,4 +2083,25 @@ test('a quiet notice that takes long to be refused goes again a minute after tha
   expect(tries).toBe(1)
   await clock.advance(M)
   expect(tries).toBe(2)
+})
+
+// Each of Claude's two readings, one fetched and one measured
+test("a reset that is no time leaves the limits of Claude's plan at work", async ($, on) => {
+  const clock = mock.clock(on, { now: 540 * M })
+  const { put } = filesOf(on)
+  const notices = noticesOf(on)
+  put(SETTINGS, settingsOf('s', ['rw-a'], { limits: { week: 66, fiveHour: 66 } }))
+  put(REVIEW, '# Review\n')
+  on('session.measure', () => ({ changed: [] }))
+  on('session.authorize', () => ({ value: { kind: 'bearer', handle: 'h' } }) as never)
+  const text = JSON.stringify({ seven_day: { utilization: 70, resets_at: 'Thursday' } })
+  on('http.fetch', () => ({ value: { ok: true, status: 200, headers: {}, text } }) as never)
+  started(on, { agents: [running('rw-a')] })
+  await $.session.start(START)
+  await $.session.measure({ rateLimits: [{ kind: 'five_hour', percentUsed: 70, resetsAt: 'Thursday' }] } as never)
+  await clock.advance(3 * M)
+  const pause = (name: string) =>
+    `The plan's ${name} usage is at 70%, at the review's ${name} limit of 66%: ` +
+    'pause the review, per the autoreview skill.'
+  expect(notices.sort()).toEqual([pause('5-hour'), pause('weekly')])
 })

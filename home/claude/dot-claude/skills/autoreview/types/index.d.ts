@@ -78,8 +78,12 @@ export type Reviewer = {
   subagents?: number
   // How full its context window is, as its last response reported it
   context?: Context
-  // Whether the user paused it while the others go on, as its entry in the settings file says
+  // Whether Codex runs it, as its entry in the settings file says
+  isCodex?: boolean
+  // Whether it alone is paused while the others go on, as its entry in the settings file says,
+  // and whether the limit of Codex's plan paused it, rather than the user
   isPaused?: boolean
+  isAtLimit?: boolean
   // When a pause of the review or of it took its last task out, in milliseconds since the epoch,
   // while the review or it stays paused and it is idle, holding only paused tasks
   pausedAt?: number
@@ -147,6 +151,9 @@ export type Usage = {
   at: number
   windows: { kind: string; percentUsed: number; resetsAt?: number }[]
 }
+
+// The weekly usage of the plan that Codex runs on, as Codex last told it, and when it resets
+export type CodexUsage = { percentUsed: number; resetsAt: number }
 
 // A repository of the review, with its snapshot, as the last task the fixing session sent names it,
 // in its checkout: the one the settings file's nothingNewAt names, as after a merge,
@@ -225,8 +232,10 @@ export type Board = {
   // as the settings file gives them
   weekLimit?: number
   fiveHourLimit?: number
-  // Whether the review's pause at each window's limit lifts by itself, as the settings file says
-  autoresume?: { week: boolean; fiveHour: boolean }
+  // The share of the weekly usage of Codex's plan at which the Codex reviewers pause, in percent
+  codexLimit?: number
+  // Whether the pause at each limit lifts by itself, as the settings file says
+  autoresume?: { week: boolean; fiveHour: boolean; codex: boolean }
   // A failure that keeps the rows from being current,
   // such as a poll that failed or a settings file that does not parse,
   // and when it began, in milliseconds since the epoch
@@ -238,6 +247,11 @@ declare module 'claude-code' {
     autoreview: {
       board: Shaped<Board>
       usage: Shaped<Usage>
+      // The usage of Codex's plan, read and shown while the review has a Codex reviewer.
+      // It is null until a read first gives the week's usage and its end,
+      // and while Codex tells of no weekly window,
+      // and stays as last read once the last Codex reviewer has gone.
+      codexUsage: Shaped<CodexUsage | null>
       // Whether the user closed the Cockpit by hand,
       // so that it stays closed until `/autoreview-cockpit`
       closed: Shaped<boolean>
