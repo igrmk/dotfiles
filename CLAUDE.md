@@ -7,6 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Use relative paths when referencing files (e.g., `home/git/` not `/Users/.../dotfiles/home/git/`)
 - Use conventional commits (e.g., `feat:`, `fix:`, `chore:`, `docs:`)
 - Don't use unnecessary flags (e.g., `git -C` when already in the working directory)
+- Never read a `*.ignore` or `*.ignore.*` file, in any folder
 - Use short one-line commit messages and don't use heredocs when committing
 - Don't use `+` in commit messages (write "and" or use commas)
 - Capitalize acronyms and proper nouns in commit messages (e.g., `LSP`, `Python`)
