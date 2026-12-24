@@ -868,6 +868,10 @@ shows the plan's usage, the reviewers and this session in a pane, the Autoreview
 the usage as this session's responses report it,
 and as the plugin fetches it for the whole account about once a minute, whichever is newer,
 so that it follows what other sessions spend while this one is idle;
+the state of each usage window, `paused` while its limit holds the review paused,
+`user pause`, for every window, while the user has it paused otherwise,
+else `reached` once its usage has reached its limit, as after a resume there,
+and `active` until then;
 the reviewers' and this session's states and since when, rounds, tokens and context windows,
 this session's context window estimated, with a `~`,
 until its first response since a start or a compaction,

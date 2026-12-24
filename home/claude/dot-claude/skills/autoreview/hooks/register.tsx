@@ -809,7 +809,7 @@ function totalRowOf(line: string | undefined): [string, string, string] {
 }
 
 // Return the Cockpit's title, which says whether the review is paused, for its tab,
-// which shows while more than one pane is open, as the pane's top line says it too.
+// which shows while more than one pane is open, as the pane's usage rows say it too.
 async function titleOf($: EngineInterface): Promise<string> {
   return (await read($, board)).isPaused === true ? `${TITLE} (paused)` : TITLE
 }
@@ -1206,13 +1206,15 @@ function fixFrom(spanEndAt: number | undefined): number | undefined {
 
 // What a review's settings file, `<review>.settings.json`, tells, as the fixing session writes it,
 // per the autoreview skill: the fixing session's ID, the reviewers,
-// whether the review is paused and how, the shares of the plan's usage
+// whether the review is paused and how, the window whose limit paused it
+// while that pause waits for the user, the shares of the plan's usage
 // at which it pauses, for which windows a pause at the limit lifts by itself,
 // and the snapshots of a change with nothing new to review
 type Settings = {
   devSession?: string
   reviewers?: { name: string; agent?: string; started?: string; effort?: string; model?: string }[]
   paused?: 'user' | 'five-hour' | 'weekly'
+  pausedBy?: 'five-hour' | 'weekly'
   limits?: { week?: number; fiveHour?: number }
   autoresume?: { week?: boolean; fiveHour?: boolean }
   nothingNewAt?: NothingNew[]
@@ -1233,7 +1235,8 @@ function settingsIn(text: string): Settings | undefined {
     return undefined
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
-  const { devSession, reviewers, paused, limits, autoresume, nothingNewAt } = parsed as Record<string, unknown>
+  const { devSession, reviewers, paused, pausedBy, limits, autoresume, nothingNewAt } =
+    parsed as Record<string, unknown>
   const stringOf = (value: unknown) => (typeof value === 'string' ? value : undefined)
   // Each with the checkout the work is in now,
   // or a bare commit, as the settings file wrote them before
@@ -1264,6 +1267,7 @@ function settingsIn(text: string): Settings | undefined {
         })
       : undefined,
     paused: paused === 'user' || paused === 'five-hour' || paused === 'weekly' ? paused : undefined,
+    pausedBy: pausedBy === 'five-hour' || pausedBy === 'weekly' ? pausedBy : undefined,
     limits: { week: share(shares.week), fiveHour: share(shares.fiveHour) },
     autoresume: { week: resumes.week === true, fiveHour: resumes.fiveHour === true },
     nothingNewAt: nothingNewOf(nothingNewAt),
@@ -3651,8 +3655,11 @@ export const register: Register = on => {
       // Whether the file is a review of a colleague's MR, by HUMAN_REVIEW in it
       isHumanReview?: boolean
       isPaused: boolean
-      // The window at whose limit the review is paused, as `five_hour`, while it is
+      // The window at whose limit the review is paused, as `five_hour`,
+      // while that pause lifts by itself as the window starts anew
       pausedWindow?: string
+      // The same while that pause waits for the user
+      pausedBy?: string
       weekLimit?: number
       fiveHourLimit?: number
       autoresume: { week: boolean; fiveHour: boolean }
@@ -3765,6 +3772,10 @@ export const register: Register = on => {
         isPaused: settings.paused !== undefined,
         ...(settings.paused === 'five-hour' && { pausedWindow: 'five_hour' }),
         ...(settings.paused === 'weekly' && { pausedWindow: 'seven_day' }),
+        ...(settings.paused === 'user' &&
+          settings.pausedBy !== undefined && {
+            pausedBy: settings.pausedBy === 'weekly' ? 'seven_day' : 'five_hour',
+          }),
         ...(typeof settings.limits?.week === 'number' && { weekLimit: settings.limits.week }),
         ...(typeof settings.limits?.fiveHour === 'number' && { fiveHourLimit: settings.limits.fiveHour }),
         autoresume: { week: settings.autoresume?.week === true, fiveHour: settings.autoresume?.fiveHour === true },
@@ -4325,7 +4336,8 @@ export const register: Register = on => {
         const snapshots = shown.filter((one): one is Snapshot => one !== undefined)
         // Writing the rows drops an error that an earlier poll noted,
         // but a settings file's or a review file's that stays.
-        const { isPaused, pausedWindow, weekLimit, fiveHourLimit, autoresume } = file
+        const { isPaused, weekLimit, fiveHourLimit, autoresume } = file
+        const pausedWindow = file.pausedWindow ?? file.pausedBy
         const { statuses, severities, categories, uncounted, unnamed, isHumanReview } = file
         // The session's usage gives no cost where the host keeps no cost ledger.
         const isPriced = ownCost !== undefined
@@ -4674,34 +4686,45 @@ export const register: Register = on => {
     // The plan's usage, a row per window that has a reading,
     // or before any reading, a limit, as a plan reports only the windows it has,
     // so that a limit on a window it lacks, as a bare `/autoreview pause <N>` sets, shows nothing:
+    // its state, `paused` while its limit holds the review paused,
+    // `user pause` in every row while the user does,
+    // else `reached` once its usage has reached its limit, as after a resume there,
+    // `active` while the limit has yet to be reached, and empty with no limit;
     // the share used, rounded down,
     // so that it reads as the pause share only once the plugin finds it so,
     // 0% once the window has reset since the reading, until a new one;
     // when it next resets, empty once it has reset; the share at which the review pauses;
     // and whether that pause lifts by itself as the window starts anew, which autoresume says.
-    // A window with a limit but no reading shows only that share
+    // A window with a limit but no reading shows only its state, that share
     // and whether its pause lifts by itself.
-    // A row is bold and yellow while the review is paused
-    // and its usage has reached that share, as the plugin tells it,
-    // or the settings file names its window as the one whose start lifts the pause,
-    // and gray otherwise.
+    // A row is bold and yellow while its state says that the review is paused, and gray otherwise.
     const readings = (await read($, usage)).windows
     const limitOf: Record<string, number | undefined> = { five_hour: fiveHourLimit, seven_day: weekLimit }
     const resumesOf: Record<string, boolean | undefined> = {
       five_hour: autoresume?.fiveHour,
       seven_day: autoresume?.week,
     }
-    const reachedRows: boolean[] = []
+    const pausedRows: boolean[] = []
     const usageRows = Object.keys(WINDOWS).flatMap(kind => {
       const one = readings.find(reading => reading.kind === kind)
       const limit = limitOf[kind]
       if (one === undefined && (limit === undefined || readings.length > 0)) return []
       const hasReset = one?.resetsAt !== undefined && one.resetsAt <= now
       const isReached = limit !== undefined && one !== undefined && !hasReset && one.percentUsed >= limit
-      reachedRows.push(isPaused === true && (isReached || kind === pausedWindow))
+      const isPausedHere = isPaused === true && (pausedWindow ?? kind) === kind
+      pausedRows.push(isPausedHere)
       return [
         [
           WINDOWS[kind] ?? kind,
+          isPausedHere
+            ? pausedWindow === undefined
+              ? 'user pause'
+              : 'paused'
+            : limit === undefined
+              ? ''
+              : isReached
+                ? 'reached'
+                : 'active',
           one === undefined ? '' : `${hasReset ? 0 : Math.floor(one.percentUsed)}%`,
           one?.resetsAt === undefined || hasReset ? '' : shortDateTime(one.resetsAt, now),
           limit === undefined ? '' : `${limit}%`,
@@ -4709,11 +4732,18 @@ export const register: Register = on => {
         ],
       ]
     })
-    // The window, a share such as 100%, a time such as 11-19 03:03, a share such as 98%,
-    // and on or off
+    // The window, a state such as user pause, a share such as 100%, a time such as 11-19 03:03,
+    // a share such as 98%, and on or off
     const usageLines = linesOf(
-      [['WINDOW', 'used', 'resets', 'pause at', 'autoresume'], ...usageRows],
-      [{ width: 5 }, { isNumber: true, width: 4 }, { width: 11 }, { isNumber: true, width: 4 }, { width: 10 }],
+      [['WINDOW', 'state', 'used', 'resets', 'pause at', 'autoresume'], ...usageRows],
+      [
+        { width: 5 },
+        { width: 10 },
+        { isNumber: true, width: 4 },
+        { width: 11 },
+        { isNumber: true, width: 4 },
+        { width: 10 },
+      ],
     )
     const hasUsage = usageRows.length > 0
     // The tokens of the whole review: the developer's since it began, and the reviewers'
@@ -5018,30 +5048,29 @@ export const register: Register = on => {
     // The pane draws no heading either, as its tab names it while more than one pane is open,
     // and a pane cannot tell whether another plugin's pane beside it has the tabs drawn,
     // so a pane open alone goes unnamed.
-    // While the review is paused, its top line says so,
-    // bold and yellow as a usage row at its limit is,
-    // as a pane open alone draws no tab with its title; otherwise the line is empty.
+    // Its top line is empty, as the findings pane's is.
+    // While the review is paused, the usage rows say so, or when none does, a line under them,
+    // as a pane open alone draws no tab with its title.
     return (
       <Box flexDirection="column">
-        {isPaused === true ? (
-          <Text bold color="warning">
-            review paused
-          </Text>
-        ) : (
-          <Text> </Text>
-        )}
+        <Text> </Text>
         {hasUsage && (
           <Box flexDirection="column" overflowX="scroll">
             <Text>{usageLines[0]}</Text>
             <Text dimColor>{ruleOf(usageLines)}</Text>
             {usageLines.slice(1).map((line, i) => (
-              <Text bold={reachedRows[i]} dimColor={!reachedRows[i]} color={reachedRows[i] ? 'warning' : undefined}>
+              <Text bold={pausedRows[i]} dimColor={!pausedRows[i]} color={pausedRows[i] ? 'warning' : undefined}>
                 {line}
               </Text>
             ))}
           </Box>
         )}
-        {hasUsage && <Text> </Text>}
+        {isPaused === true && !pausedRows.includes(true) && (
+          <Text bold color="warning">
+            review paused
+          </Text>
+        )}
+        {(hasUsage || isPaused === true) && <Text> </Text>}
         {!hasAgents && <Text dimColor>no agents</Text>}
         {hasAgents && (
           <Box flexDirection="column" overflowX="scroll">

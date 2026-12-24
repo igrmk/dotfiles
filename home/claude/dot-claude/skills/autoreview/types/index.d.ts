@@ -210,8 +210,9 @@ export type Board = {
   isHumanReview?: boolean
   // Whether the settings file says the review is paused
   isPaused?: boolean
-  // The window whose start lifts the review's pause at its limit, as `five_hour`,
-  // while the settings file says the review is paused so
+  // The window at whose limit the review is paused, as `five_hour`,
+  // whether that pause lifts by itself or waits for the user,
+  // or none while the user paused the review otherwise
   pausedWindow?: string
   // The shares of the plan's weekly and 5-hour usage at which the review pauses, in percent,
   // as the settings file gives them

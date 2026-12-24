@@ -518,6 +518,27 @@ test('a finding with no letter in its ID is named in the pane, and in a notice o
   ])
 })
 
+for (const [settings, pausedWindow] of [
+  [{ paused: 'weekly' }, 'seven_day'],
+  [{ paused: 'user', pausedBy: 'weekly' }, 'seven_day'],
+  [{ paused: 'user', pausedBy: 'five-hour' }, 'five_hour'],
+  [{ paused: 'user' }, undefined],
+  [{ pausedBy: 'weekly' }, undefined],
+] as const) {
+  test(`the board names the window whose limit paused the review for ${JSON.stringify(settings)}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 540 * M })
+    const { put, boards } = filesOf(on)
+    put(SETTINGS, settingsOf('s', ['rw-a'], settings))
+    put(REVIEW, '# Review\n')
+    put(STATS, JSON.stringify({ reviewers: {} }))
+    started(on)
+    await $.session.start(START)
+    await clock.advance(1000)
+    expect(boards.at(-1)?.isPaused).toBe('paused' in settings)
+    expect(boards.at(-1)?.pausedWindow).toBe(pausedWindow)
+  })
+}
+
 test('a review file that leaves findings out brings no notice while the review is paused', async ($, on) => {
   const clock = mock.clock(on, { now: 540 * M })
   const { put } = filesOf(on, REVIEW)

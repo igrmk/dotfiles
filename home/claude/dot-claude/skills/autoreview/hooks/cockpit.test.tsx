@@ -132,7 +132,6 @@ for (const columns of [82, 60]) {
       : 'the Cockpit cuts the snapshots table to a pane of 60 columns'
   test(name, async (...args) => {
     const lines = await drawn(args, BOARD, COCKPIT, columns)
-    expect(lines[0]).toBe('review paused')
     for (const header of ['WINDOW', 'AGENT', 'ROUND', 'REPO']) {
       expect(lines.some(line => line.startsWith(header))).toBe(true)
     }
@@ -160,23 +159,48 @@ for (const columns of [82, 60]) {
 }
 
 // Each pane draws no heading, alone, beside the other pane drawn, or beside it undrawn,
-// as it cannot tell whether another plugin's pane has the tabs drawn,
-// only a top line, which on the Cockpit says whether the review is paused, and is empty otherwise
+// as it cannot tell whether another plugin's pane has the tabs drawn, only an empty top line
 for (const pane of [COCKPIT, FINDINGS]) {
   for (const other of [undefined, 'drawn', 'undrawn'] as const) {
     test(`the ${pane === COCKPIT ? 'Cockpit' : 'findings pane'} draws no heading ${other === undefined ? 'alone' : `beside the other pane ${other}`}`, async (...args) => {
       const lines = await drawn(args, BOARD, pane, 82, other)
-      expect(lines[0]).toBe(pane === COCKPIT ? 'review paused' : ' ')
+      expect(lines[0]).toBe(' ')
       expect(lines[1]).toStartWith(pane === COCKPIT ? 'WINDOW' : 'FINDINGS')
     })
   }
 }
 
-test('the Cockpit of a review not paused leaves its top line empty', async (...args) => {
-  const lines = await drawn(args, { ...BOARD, isPaused: false, pausedWindow: undefined }, COCKPIT, 82)
-  expect(lines[0]).toBe(' ')
-  expect(lines[1]).toStartWith('WINDOW')
-})
+// The usage rows' states, yellow where they say that the review is paused:
+// BOARD's 5-hour window is at 94.6% and its week at 60%
+for (const [name, board, fiveHour, week] of [
+  ['paused at a window\'s limit', { fiveHourLimit: 94 }, 'paused', 'active'],
+  ['paused at a window\'s limit raised since', { fiveHourLimit: 99 }, 'paused', 'active'],
+  ['paused by the user', { pausedWindow: undefined, fiveHourLimit: 94, weekLimit: undefined }, 'user pause', 'user pause'],
+  ['resumed at a window\'s limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: 94 }, 'reached', 'active'],
+  ['with no limit', { isPaused: false, pausedWindow: undefined, fiveHourLimit: undefined, weekLimit: undefined }, '', ''],
+] as const) {
+  test(`the Cockpit gives the windows' states of a review ${name}`, async (...args) => {
+    const lines = await drawnTexts(args, { ...BOARD, ...board }, COCKPIT, 82)
+    expect(lines[1]?.text).toBe('WINDOW  state       used  resets       pause at  autoresume')
+    // The label padded to 6, a gap of 2 and the state padded to 10
+    const rows = lines.slice(3, 5).map(line => [line.text.slice(0, 8).trim(), line.text.slice(8, 18).trim(), line.color])
+    const colorOf = (state: string) => (state.endsWith('pause') || state === 'paused' ? 'warning' : undefined)
+    expect(rows).toEqual([['5h', fiveHour, colorOf(fiveHour)], ['week', week, colorOf(week)]])
+    expect(lines.map(line => line.text)).not.toContain('review paused')
+  })
+}
+
+// A pause that no usage row says, as with no reading and no limit, or at a window that has no row
+for (const [name, board, usageNow] of [
+  ['with no usage row', { pausedWindow: undefined, weekLimit: undefined, fiveHourLimit: undefined }, { at: 0, windows: [] }],
+  ['at a window with no row', {}, { at: now, windows: [{ kind: 'seven_day', percentUsed: 60, resetsAt: now + 4e8 }] }],
+] as const) {
+  test(`the Cockpit says in a line of its own that a review is paused ${name}`, async (...args) => {
+    const lines = await drawnTexts(args, { ...BOARD, ...board }, COCKPIT, 82, undefined, 'tokens', usageNow)
+    const at = lines.findIndex(line => line.text.startsWith('AGENT')) - 2
+    expect(lines[at]).toEqual({ text: 'review paused', color: 'warning' })
+  })
+}
 
 test('the rounds table shows no counts for a round with an unrated finding', async (...args) => {
   const unrated = { ...BOARD, reviewers: BOARD.reviewers.map(one => ({ ...one, lastSeverities: { minor: 2, unrated: 1 } })) }
