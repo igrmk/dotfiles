@@ -440,13 +440,77 @@ function runsOf(cell: string, style: Omit<Run, 'text'> = {}): Run[] {
   return [...runsOf(cell.slice(0, found.index), style), ...middle, ...runsOf(after, style)]
 }
 
+// The width a table's column takes at least, as the terminal draws it
+const LEAST = 3
+
+// The graphemes the terminal draws two columns wide:
+// those that hold an emoji drawn as an emoji, not as text, by default or by U+FE0F,
+// or a wide or fullwidth character, as of CJK
+const WIDE = new RegExp(
+  [
+    '\\p{Emoji_Presentation}',
+    '\\uFE0F',
+    '[\\u1100-\\u115F\\u2E80-\\u303E\\u3041-\\u33FF\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uA000-\\uA4CF]',
+    '[\\uAC00-\\uD7A3\\uF900-\\uFAFF\\uFE30-\\uFE4F\\uFF00-\\uFF60\\uFFE0-\\uFFE6\\u{20000}-\\u{3FFFD}]',
+  ].join('|'),
+  'u',
+)
+
+// The segmenter that splits a text into its graphemes
+const GRAPHEMES = new Intl.Segmenter()
+
+// Return the columns a text takes on the terminal,
+// two for each wide grapheme and one for each other,
+// and so for printable ASCII its length, without splitting it into graphemes
+function widthOf(text: string): number {
+  if (/^[\x20-\x7e]*$/.test(text)) return text.length
+  let width = 0
+  for (const { segment } of GRAPHEMES.segment(text)) width += WIDE.test(segment) ? 2 : 1
+  return width
+}
+
+// Return the runs of a part of a cell's text, from one place in its text drawn to another
+function sliceOf(runs: Run[], start: number, end: number): Run[] {
+  const sliced: Run[] = []
+  let at = 0
+  for (const run of runs) {
+    const text = run.text.slice(Math.max(start - at, 0), Math.max(end - at, 0))
+    if (text !== '') sliced.push({ ...run, text })
+    at += run.text.length
+  }
+  return sliced
+}
+
+// Return a cell's lines in the columns given, each in its runs,
+// as the terminal wraps a cell: each line taking as many words as fit, one at least
+function linesOf(cell: string, width: number): Run[][] {
+  const runs = runsOf(cell)
+  const drawn = runs.map(run => run.text).join('')
+  const lines: Run[][] = []
+  let start: number | undefined
+  let end = 0
+  for (const word of drawn.matchAll(/\S+/g)) {
+    const after = word.index + word[0].length
+    if (start !== undefined && widthOf(drawn.slice(start, after)) > width) {
+      lines.push(sliceOf(runs, start, end))
+      start = undefined
+    }
+    start ??= word.index
+    end = after
+  }
+  if (start !== undefined) lines.push(sliceOf(runs, start, end))
+  return lines.length === 0 ? [[]] : lines
+}
+
 // Return the pieces that draw Markdown:
-// its text, with each pipe table wider than the columns given as a list of its rows,
-// each by its first cell, with its other cells under it, each by its column's heading,
+// its text, and on the terminal, whose pane gives the columns,
+// each pipe table that a dim text holds, or that is wider than the columns given, as a grid,
+// with its cells wrapped as the terminal wraps a table wider than itself,
 // as the terminal sizes a table to its own width, not to a pane's,
 // and the pane wraps a table wider than itself,
-// and for a dim one on the terminal, whose pane gives the columns, each table that fits as a grid,
-// as the terminal draws a table bright whatever its Markdown's dimness
+// and as the terminal draws a table bright whatever its Markdown's dimness;
+// a table whose longest words leave its columns too little room as a list of its rows,
+// each by its first cell, with its other cells under it, each by its column's heading
 function piecesOf(text: string, columns: number, isDim: boolean): Piece[] {
   const lines = text.split('\n')
   const cellsOf = (line: string) =>
@@ -461,6 +525,7 @@ function piecesOf(text: string, columns: number, isDim: boolean): Piece[] {
     runsOf(cell)
       .map(run => run.text)
       .join('')
+  const sumOf = (widths: number[]) => widths.reduce((sum, each) => sum + each, 0)
   const pieces: Piece[] = []
   let kept: string[] = []
   // Put the lines kept so far in a piece of Markdown, without the blank lines at its ends
@@ -483,41 +548,63 @@ function piecesOf(text: string, columns: number, isDim: boolean): Piece[] {
     let end = at + 2
     while ((lines[end] ?? '').includes('|')) end++
     const rows = lines.slice(at + 2, end).map(cellsOf)
-    // Count each cell as the terminal draws it, padded by a space and a border on each side
-    const widths = head.map((_, column) => Math.max(...[head, ...rows].map(row => drawnOf(row[column] ?? '').length)))
-    const width = widths.reduce((sum, each) => sum + each + 3, 1)
-    if (width > columns) {
+    // Count each cell in the columns the terminal draws it in,
+    // padded by a space and a border on each side:
+    // each column as wide as its widest cell, and where they do not all fit,
+    // as wide as its longest word and a share of the room left,
+    // by how much wider its widest cell is, as the terminal shares it out
+    const cellsAt = (column: number) => [head, ...rows].map(row => drawnOf(row[column] ?? ''))
+    const widest = head.map((_, column) => Math.max(LEAST, ...cellsAt(column).map(widthOf)))
+    const least = head.map((_, column) =>
+      Math.max(LEAST, ...cellsAt(column).flatMap(cell => cell.split(' ').map(widthOf))),
+    )
+    const frame = 3 * head.length + 1
+    const isWrapped = sumOf(widest) + frame > columns
+    const room = columns - sumOf(least) - frame
+    const over = sumOf(widest) - sumOf(least)
+    const widths = isWrapped
+      ? least.map((each, column) => each + Math.floor((((widest[column] ?? 0) - each) * room) / over))
+      : widest
+    if (room < 0) {
       for (const row of rows) {
         kept.push(`- ${row[0] ?? ''}`.trimEnd())
         for (let column = 1; column < head.length; column++)
           if ((row[column] ?? '') !== '') kept.push(`  - ${head[column]}: ${row[column]}`)
       }
-    } else if (isDim && Number.isFinite(columns)) {
+    } else if ((isDim || isWrapped) && Number.isFinite(columns)) {
       // Draw the grid as the terminal draws a table:
       // its headings centered, its cells aligned as its rule says, in their styles,
-      // and a line between each two rows
+      // each cell's lines centered in its row's height, and a line between each two rows
       const aligns = cellsOf(rule).map(cell => (/^:-+:$/.test(cell) ? 'center' : /-:$/.test(cell) ? 'right' : 'left'))
-      const padOf = (cell: string, column: number, align: string): Run[] => {
-        const room = (widths[column] ?? 0) - drawnOf(cell).length
+      const padOf = (runs: Run[], column: number, align: string): Run[] => {
+        const room = (widths[column] ?? 0) - sumOf(runs.map(run => widthOf(run.text)))
         const before = align === 'right' ? room : align === 'center' ? Math.floor(room / 2) : 0
-        return [{ text: ' '.repeat(before) }, ...runsOf(cell), { text: ' '.repeat(room - before) }]
+        return [{ text: ' '.repeat(before) }, ...runs, { text: ' '.repeat(room - before) }]
       }
-      const rowOf = (row: string[], isHead: boolean): Run[] => [
-        { text: '│ ' },
-        ...head.flatMap((_, column) => [
-          ...(column === 0 ? [] : [{ text: ' │ ' }]),
-          ...padOf(row[column] ?? '', column, isHead ? 'center' : (aligns[column] ?? 'left')),
-        ]),
-        { text: ' │' },
-      ]
+      const rowOf = (row: string[], isHead: boolean): Run[][] => {
+        const cells = head.map((_, column) => linesOf(row[column] ?? '', widths[column] ?? 0))
+        const height = Math.max(...cells.map(each => each.length))
+        return Array.from({ length: height }, (_, line) => [
+          { text: '│ ' },
+          ...cells.flatMap((each, column) => [
+            ...(column === 0 ? [] : [{ text: ' │ ' }]),
+            ...padOf(
+              each[line - Math.floor((height - each.length) / 2)] ?? [],
+              column,
+              isHead ? 'center' : (aligns[column] ?? 'left'),
+            ),
+          ]),
+          { text: ' │' },
+        ])
+      }
       const ruleOf = (left: string, middle: string, right: string): Run[] => [
         { text: `${left}${widths.map(each => '─'.repeat(each + 2)).join(middle)}${right}` },
       ]
       const between = ruleOf('├', '┼', '┤')
       const grid = [
         ruleOf('┌', '┬', '┐'),
-        rowOf(head, true),
-        ...rows.flatMap(row => [between, rowOf(row, false)]),
+        ...rowOf(head, true),
+        ...rows.flatMap(row => [between, ...rowOf(row, false)]),
         ruleOf('└', '┴', '┘'),
       ].flatMap((line, at) => [...(at === 0 ? [] : [{ text: '\n' }]), ...line])
       // Join the plain runs next to each other, line breaks included,
@@ -537,22 +624,13 @@ function piecesOf(text: string, columns: number, isDim: boolean): Piece[] {
   return pieces
 }
 
-// Return Markdown with each pipe table wider than the columns given as a list of its rows,
-// as `piecesOf` gives it
-function narrowedOf(text: string, columns: number): string {
-  return piecesOf(text, columns, false)
-    .map(piece => piece.text)
-    .join('\n')
-}
-
 // Return a text's characters serialized, its quotes and escapes included
 function sizeOf(text: string): number {
   return JSON.stringify(text).length
 }
 
 // Return about the characters a question's elements take serialized, with room to spare:
-// the texts it draws, its tables too wide for the pane's columns given drawn as lists,
-// and the other tables of a dim text in Markdown as grids,
+// the texts it draws, its tables drawn as `piecesOf` gives them in the pane's columns given,
 // each styled run of their cells an element of its own, and each link one with its target,
 // an option's label twice, as its button's key holds it too, the marks at its heading's end,
 // and the types, props and keys of the elements around them,
@@ -564,16 +642,13 @@ export function lengthOf(one: Question, columns: number): number {
   const isOpen = one.answer === undefined
   const answered =
     one.answer && !one.isSent ? piecesOf(one.answer, one.isUsers ? columns : columns - 2, !one.isUnread) : []
-  const about = !isOpen && one.about && one.call === undefined ? piecesOf(one.about, columns, !one.isUnread) : []
+  const about = one.about && one.call === undefined ? piecesOf(one.about, columns, !isOpen && !one.isUnread) : []
   const pieces = [...answered, ...about]
   const textOf = (drawn: Piece[], text?: string) =>
     drawn.length === 0 ? text : drawn.map(piece => piece.text).join('')
   const runs = pieces.flatMap(piece => piece.runs ?? [])
-  const texts = [one.header, one.id, one.question, textOf(answered, one.answer)]
-  if (isOpen) {
-    texts.push(one.about && one.call === undefined ? narrowedOf(one.about, columns) : one.about, one.quoted, one.cut)
-  }
-  if (!isOpen) texts.push(textOf(about, one.about))
+  const texts = [one.header, one.id, one.question, textOf(answered, one.answer), textOf(about, one.about)]
+  if (isOpen) texts.push(one.quoted, one.cut)
   if (isOpen) for (const option of one.options) texts.push(option.label, option.label, option.description)
   const isAll = one.multiSelect === true && one.options.length > 1
   const marks =
@@ -702,7 +777,7 @@ function drawHeading(
 
 // Draw Markdown as Claude Code draws a reply,
 // in the pieces `piecesOf` gives it in the columns given,
-// each table that a dim one draws as a grid of text in its runs' styles and with their links
+// and each grid among them as text, in its runs' styles and with their links
 function drawMarkdown(
   { Box, Text, Markdown, Link }: Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdown' | 'Link'>,
   text: string,
@@ -713,7 +788,7 @@ function drawMarkdown(
     <Box flexDirection="column" gap={1}>
       {piecesOf(text, columns, isDim).map(piece =>
         piece.isGrid ? (
-          <Text dimColor>
+          <Text dimColor={isDim}>
             {(piece.runs ?? []).map(run => {
               const styled = isStyled(run) ? (
                 <Text bold={run.isBold} italic={run.isItalic} strikethrough={run.isStruck}>
@@ -1517,7 +1592,8 @@ export const register: Register = on => {
   // each with a box in front that marks it read or unread,
   // or a circle while Claude owes the answer, and each read one dim,
   // what each is about and the answers in Markdown, as a reply,
-  // but for a table too wide for the pane, drawn as a list,
+  // but for a table too wide for the pane, drawn as a grid with its cells wrapped,
+  // or as a list where its longest words leave too little room,
   // and for a read one's other tables, drawn dim as grids of text
   on('ui.render', { component: 'Pane', requestId: USERS.id }, async ($, e) => {
     const { Box, Text, Button, Markdown, Link } = $.ui.resolve(e)
@@ -1583,8 +1659,10 @@ export const register: Register = on => {
 
   // Draw the questions Claude asked the user newest first, those answered dim, with their answers,
   // and what each is about and Claude's answers in Markdown, as a reply,
-  // with a table too wide for the pane as a list, and an answered one's other tables as dim grids,
-  // but for these, which draw as written: the answers the user sent from the pane,
+  // with a table too wide for the pane as a grid with its cells wrapped,
+  // or as a list where its longest words leave too little room,
+  // and an answered one's other tables as dim grids, but for these, which draw as written:
+  // the answers the user sent from the pane,
   // and the plugin's own text of a blocked call, whose command's `*` or `#` would read as Markdown
   on('ui.render', { component: 'Pane', requestId: CLAUDES.id }, async ($, e) => {
     const { Box, Text, Button, Input, Markdown, Link } = $.ui.resolve(e)
@@ -1681,9 +1759,10 @@ export const register: Register = on => {
               {one.call !== undefined && (
                 <Text>{[one.about, one.quoted, one.cut].filter(text => text).join('\n')}</Text>
               )}
-              {one.call === undefined && one.about !== undefined && one.about !== '' && (
-                <Markdown text={narrowedOf(one.about, columns)} />
-              )}
+              {one.call === undefined &&
+                one.about !== undefined &&
+                one.about !== '' &&
+                drawMarkdown({ Box, Text, Markdown, Link }, one.about, columns, false)}
               <Box flexDirection="column">
                 {one.multiSelect && one.options.length > 1 && (
                   <Button

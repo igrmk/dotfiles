@@ -168,7 +168,7 @@ test("the questions passed open the pane, and a question's Send sends its answer
     // What an open question is about is drawn in Markdown, in normal text, not dim
     const about = await ui.find({ type: 'Markdown', text: 'The pane docks beside the transcript.' })
     expect(about?.text).toBe('The pane docks beside the transcript.')
-    expect(about?.props.dimColor).toBeUndefined()
+    expect(about?.props.dimColor).toBeFalsy()
     // All shows only for a question that takes several answers
     expect(await ui.find({ type: 'Button', key: 'Q1:all' })).toBeUndefined()
     expect(await ui.find({ type: 'Button', key: 'Q3:all' })).toBeUndefined()
@@ -376,7 +376,7 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
   await users.unmount()
 })
 
-test("Claude's texts draw as Markdown, with a table too wide for the pane as a list of its rows", async ($, on) => {
+test("Claude's texts draw as Markdown, with a table too wide for the pane wrapped, or else as a list", async ($, on) => {
   engine(on)
   await drawBand($, true)
   const wide = [
@@ -426,18 +426,62 @@ test("Claude's texts draw as Markdown, with a table too wide for the pane as a l
     await ui.unmount()
     return texts
   }
-  // The table that the pane's 60 columns cannot hold draws as a list,
+  // The table that the pane's 60 columns cannot hold draws as a grid with its cells wrapped,
   // the narrow and the fenced ones as written
-  expect(await drawn(users, 'terminal', 60)).toEqual([`Prices:\n\n${listed}\n\nAll per million tokens.\n\n${narrow}`])
-  expect(await drawn(PANE, 'terminal', 60)).toEqual([`Pick **one**:\n\n${listed}\n\n${fenced}`])
-  // The narrow table takes 36 columns
+  expect(await drawn(users, 'terminal', 60)).toEqual(['Prices:', `All per million tokens.\n\n${narrow}`])
+  expect(await drawn(PANE, 'terminal', 60)).toEqual(['Pick **one**:', fenced])
+  // Each column takes its longest word and a share of the room left, by how much more it needs,
+  // each line of a cell as many words as fit, centered in its row, in a grid that is not dim
+  for (const pane of [users, PANE]) {
+    const ui = await $.ui.mount({ ...pane, surface: 'terminal' })
+    const wrapped = await ui.find({ type: 'Text', text: /^┌/ })
+    expect(wrapped?.props.dimColor).toBe(false)
+    expect(wrapped?.text.split('\n')).toEqual([
+      '┌───────┬──────────┬───────────┬──────────────────────────┐',
+      '│ Model │  Input   │  Output   │         Best for         │',
+      '│       │  price   │   price   │                          │',
+      '├───────┼──────────┼───────────┼──────────────────────────┤',
+      '│ Opus  │    $5    │ $25       │ hard reasoning and long  │',
+      '│       │          │           │ agentic work             │',
+      '├───────┼──────────┼───────────┼──────────────────────────┤',
+      '│ Haiku │    $1    │           │ fast cheap tasks         │',
+      '└───────┴──────────┴───────────┴──────────────────────────┘',
+    ])
+    expect((await ui.find({ type: 'Text', text: /^Opus$/ }))?.props.bold).toBe(true)
+    await ui.unmount()
+  }
+  // Once its longest words leave it too little room, in 37 columns, it draws as a list;
+  // the narrow table takes 36 columns, and wraps in fewer, down to the 26 its words take
+  expect(await drawn(users, 'terminal', 38)).toEqual(['Prices:', `All per million tokens.\n\n${narrow}`])
+  expect(await drawn(users, 'terminal', 37)).toEqual([`Prices:\n\n${listed}\n\nAll per million tokens.\n\n${narrow}`])
+  expect(await drawn(PANE, 'terminal', 37)).toEqual([`Pick **one**:\n\n${listed}\n\n${fenced}`])
   expect(await drawn(users, 'terminal', 36)).toEqual([`Prices:\n\n${listed}\n\nAll per million tokens.\n\n${narrow}`])
-  expect(await drawn(users, 'terminal', 35)).toEqual([
+  expect(await drawn(users, 'terminal', 35)).toEqual([`Prices:\n\n${listed}\n\nAll per million tokens.`])
+  expect(await drawn(users, 'terminal', 26)).toEqual([`Prices:\n\n${listed}\n\nAll per million tokens.`])
+  // There a cell's lines center in its row's height, and keep their cell's alignment
+  const tight = await $.ui.mount({ ...users, props: { ...users.props, bodyColumns: 26 }, surface: 'terminal' })
+  expect((await tight.find({ type: 'Text', text: /^┌/ }))?.text.split('\n')).toEqual([
+    '┌────────┬───────┬───────┐',
+    '│ Model  │ Input │ Note  │',
+    '├────────┼───────┼───────┤',
+    '│ Opus   │    $5 │ 2 * 3 │',
+    '│        │       │  * 4  │',
+    '├────────┼───────┼───────┤',
+    '│ Haiku  │ $1 or │ a | b │',
+    '│        │    $2 │       │',
+    '├────────┼───────┼───────┤',
+    '│        │ $3* | │ __x__ │',
+    '│ Sonnet │    $4 │  or   │',
+    '│        │       │  *y*  │',
+    '└────────┴───────┴───────┘',
+  ])
+  await tight.unmount()
+  expect(await drawn(users, 'terminal', 25)).toEqual([
     `Prices:\n\n${listed}\n\nAll per million tokens.\n\n${listedNarrow}`,
   ])
   // A pane of 77 columns holds the wide one, and another surface draws it as it draws a reply
   expect(await drawn(users, 'terminal', 77)).toEqual([answer])
-  expect(await drawn(PANE, 'terminal', 76)).toEqual([`Pick **one**:\n\n${listed}\n\n${fenced}`])
+  expect(await drawn(PANE, 'terminal', 76)).toEqual(['Pick **one**:', fenced])
   expect(await drawn(users, 'desktop', 60)).toEqual([answer])
   expect(await drawn(PANE, 'desktop', 60)).toEqual([about])
 
@@ -448,9 +492,10 @@ test("Claude's texts draw as Markdown, with a table too wide for the pane as a l
   await read.press({ key: 'Q2:read' })
   const markdowns = await read.findAll({ type: 'Markdown' })
   expect(markdowns.map(one => [one.text, one.props.dimColor])).toEqual([
-    [`Prices:\n\n${listed}\n\nAll per million tokens.`, true],
+    ['Prices:', true],
+    ['All per million tokens.', true],
   ])
-  const grid = await read.find({ type: 'Text', text: /^┌/ })
+  const grid = (await read.findAll({ type: 'Text', text: /^┌/ }))[1]
   expect(grid?.props.dimColor).toBe(true)
   expect(grid?.text.split('\n')).toEqual([
     '┌────────┬──────────┬──────────────┐',
@@ -476,6 +521,42 @@ test("Claude's texts draw as Markdown, with a table too wide for the pane as a l
   expect(dim.map(one => [one.text, one.props.dimColor])).toEqual([[answer, true]])
   expect(await elsewhere.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
   await elsewhere.unmount()
+})
+
+test('a grid counts an emoji or a CJK character as the two columns the terminal draws it in', async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  const table = [
+    '| Feature | Supported by the first tool | Supported by the second tool |',
+    '|---|---|---|',
+    '| Pipe tables | ✅ yes | ❌ no, only lists of rows |',
+    '| 中文 cells | 中文 中文 | 中文字 |',
+    '| 東京都庁舎 東京駅 | a | b |',
+    '| ⚠️ 「カタカナ」 | 한국어 | ＡＢＣ 𠮷 |',
+  ].join('\n')
+  const answered = { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: table }
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [answered] } as never)
+  const ui = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  // Each line takes 59 columns, its borders in line with the rules,
+  // and a CJK word and cell set their column's width
+  expect((await ui.find({ type: 'Text', text: /^┌/ }))?.text.split('\n')).toEqual([
+    '┌────────────────┬───────────────────┬────────────────────┐',
+    '│    Feature     │ Supported by the  │  Supported by the  │',
+    '│                │    first tool     │    second tool     │',
+    '├────────────────┼───────────────────┼────────────────────┤',
+    '│ Pipe tables    │ ✅ yes            │ ❌ no, only lists  │',
+    '│                │                   │ of rows            │',
+    '├────────────────┼───────────────────┼────────────────────┤',
+    '│ 中文 cells     │ 中文 中文         │ 中文字             │',
+    '├────────────────┼───────────────────┼────────────────────┤',
+    '│ 東京都庁舎     │ a                 │ b                  │',
+    '│ 東京駅         │                   │                    │',
+    '├────────────────┼───────────────────┼────────────────────┤',
+    '│ ⚠️             │ 한국어            │ ＡＢＣ 𠮷          │',
+    '│ 「カタカナ」   │                   │                    │',
+    '└────────────────┴───────────────────┴────────────────────┘',
+  ])
+  await ui.unmount()
 })
 
 test('an answer to the user stays unread until its box or Read all is checked, and the tab counts the unread', async ($, on) => {
@@ -841,7 +922,7 @@ test("Claude's Qs draws Claude's answers and what each answered question is abou
   const { prompts, setIdle } = engine(on)
   await drawBand($, true)
   const table = '| Key | Value |\n| --- | --- |\n| **a** | 1 |'
-  // A table of 59 columns, which fits in the pane but not beside the check mark
+  // A table of 59 columns, which fits in the pane but wraps beside the check mark
   const wide = '| Heading one, long and wide | Heading two, long and wide |\n|---|---|\n| a | b |'
   await $.tool.run({
     tool: TOOL,
@@ -858,12 +939,12 @@ test("Claude's Qs draws Claude's answers and what each answered question is abou
   expect(rows.map(row => row.props.flexDirection)).toEqual(['row', 'row'])
   const markdowns = await ui.findAll({ type: 'Markdown' })
   expect(markdowns.map(one => [String(one.props.text).split('\n')[0], one.props.dimColor])).toEqual([
-    ['- a', true],
     ['The pane docks:', true],
     ['**Done**, see:', true],
   ])
   const grids = await ui.findAll({ type: 'Text', text: /^┌/ })
   expect(grids.map(one => [one.text.split('\n')[1], one.props.dimColor])).toEqual([
+    ['│   Heading one, long and   │   Heading two, long and   │', true],
     ['│ Key │ Value │', true],
     ['│ Key │ Value │', true],
   ])
@@ -1042,12 +1123,14 @@ test("a read answer's grid counts in its pane's text budget as it serializes, it
   // and a grid of one narrow column is mostly line breaks
   const tableOf = (count: number) => `| A |\n|---|\n${Array.from({ length: count }, () => '| a |').join('\n')}`
   expect(JSON.stringify(tableOf(7400)).length).toBeLessThan(60_000)
-  const answered = { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: tableOf(6000) }
+  const answered = { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: tableOf(4000) }
   await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [answered] } as never)
   const ui = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
   await ui.press({ key: 'Q1:read' })
   expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
-  expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeDefined()
+  // Its column takes 3 columns at least, as the terminal draws it
+  const grid = await ui.find({ type: 'Text', text: /^┌/ })
+  expect(grid?.text.split('\n').slice(0, 4)).toEqual(['┌─────┐', '│  A  │', '├─────┤', '│ a   │'])
   await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: [{ ...answered, answer: tableOf(7400) }] } as never)
   expect(await ui.find({ type: 'Markdown' })).toBeDefined()
   await ui.press({ key: 'Q1:read' })
@@ -1072,18 +1155,20 @@ test("Claude's answers and what each answered question is about count in the bud
     expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
     expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch(`+${at + 1} more`)
   }
-  // A table that fits in the pane but not beside the check mark counts as the list it draws as
+  // A table that fits in the pane but wraps beside the check mark counts as the grid it draws as
   const rows = Array.from({ length: 1000 }, () => '| a | b |').join('\n')
   const wide = `| Heading one, long and wide | Heading two, long and wide |\n|---|---|\n${rows}`
+  expect(wide.length).toBeLessThan(20_000)
   await $.tool.run({
     tool: TOOL,
     tool_use_id: 't2',
     questions: [{ id: 'Q3', question: 'Q?', options: [], answer: wide }],
   } as never)
-  expect((await ui.find({ type: 'Markdown', text: /^- a/ }))?.props.dimColor).toBe(true)
-  expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch('+2 more')
+  expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+  expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch('+3 more')
   // A grid of one narrow column draws while it fits
-  const narrow = `| A |\n|---|\n${Array.from({ length: 6000 }, () => '| a |').join('\n')}`
+  const narrow = `| A |\n|---|\n${Array.from({ length: 4000 }, () => '| a |').join('\n')}`
   await $.tool.run({
     tool: TOOL,
     tool_use_id: 't3',
@@ -1129,23 +1214,28 @@ test("an open blocked call's question counts the call it draws in its pane's tex
   }
 })
 
-test('a table too wide for the pane counts in its text budget as the list it draws as', async ($, on) => {
+test('a table too wide for the pane counts in its text budget as the grid or the list it draws as', async ($, on) => {
   engine(on)
   await drawBand($, true)
-  // A list repeats the table's headings in each row
+  // A grid wraps the table's headings in each column, and pads each cell to its column's width,
+  // and a list repeats the headings in each row, as 8 columns leave too little room for their words
   const heading = (n: number) => `Heading number ${n} of the table, long`
-  const rows = Array.from({ length: 1000 }, () => '| a | b | c | d |').join('\n')
-  const table = `| ${[1, 2, 3, 4].map(heading).join(' | ')} |\n|---|---|---|---|\n${rows}`
-  expect(table.length).toBeLessThan(50_000)
-  const answered = { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: table }
-  const about = { id: 'Q2', question: 'Q2?', options: [], about: table }
-  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [answered, about] } as never)
-  for (const requestId of ['questions-users', 'questions']) {
-    const ui = await $.ui.mount({ ...PANE, requestId, surface: 'terminal' })
-    expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
-    expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch(/^\+1 more/)
-    await ui.unmount()
+  for (const count of [4, 8]) {
+    const columns = Array.from({ length: count }, (_, at) => at + 1)
+    const rows = Array.from({ length: 1000 }, () => `| ${columns.map(() => 'a').join(' | ')} |`).join('\n')
+    const table = `| ${columns.map(heading).join(' | ')} |\n|${columns.map(() => '---|').join('')}\n${rows}`
+    expect(table.length).toBeLessThan(50_000)
+    const answered = { id: 'Q1', question: 'Q1?', options: [], isUsers: true, answer: table }
+    const about = { id: 'Q2', question: 'Q2?', options: [], about: table }
+    await $.tool.run({ tool: TOOL, tool_use_id: `t${count}`, questions: [answered, about] } as never)
+    for (const requestId of ['questions-users', 'questions']) {
+      const ui = await $.ui.mount({ ...PANE, requestId, surface: 'terminal' })
+      expect(JSON.stringify(await ui.drawn()).length).toBeLessThan(100_000)
+      expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
+      expect(await ui.find({ type: 'Text', text: /^┌/ })).toBeUndefined()
+      expect((await ui.find({ type: 'Text', text: /more/ }))?.text).toMatch(/^\+1 more/)
+      await ui.unmount()
+    }
   }
 })
 

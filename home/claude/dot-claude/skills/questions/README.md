@@ -42,14 +42,19 @@ and User's Qs, those the user asked Claude, with Claude's answers.
 - What a question is about and Claude's answers draw as Markdown, in both panes,
   as Claude Code draws a reply: lists, tables, bold, code and links.
   An answered question still draws what it is about, under its heading.
-  A table wider than the room the pane gives it draws as a list of its rows,
-  each by its first cell, with its other cells under it, each by its column's heading,
-  as the terminal sizes a table to its own width, not to a pane's, and the pane would wrap it.
-  On the terminal, a dim table that fits draws as a dim grid of text,
+  On the terminal, a table wider than the room the pane gives it draws as a grid of text,
+  with its cells wrapped as Claude Code wraps a table wider than the terminal:
+  each column as wide as its longest word and a share of the room left,
+  by how much more its widest cell needs.
+  The terminal sizes a table to its own width, not to a pane's, and the pane would wrap it.
+  One whose longest words leave it too little room draws as a list of its rows,
+  each by its first cell, with its other cells under it, each by its column's heading.
+  A dim table that fits draws as a dim grid of text too,
   as in a question answered in Claude's Qs, or read in User's Qs,
-  laid out as Claude Code lays out a table, its cells in their styles and with their links,
-  as Claude Code draws a table bright whatever the plugin asks;
-  another surface draws it as a reply, as its text need not keep to a grid of cells.
+  as Claude Code draws a table bright whatever the plugin asks.
+  A grid is laid out as Claude Code lays out a table,
+  its cells in their styles and with their links;
+  another surface draws a table as a reply, as its text need not keep to a grid of cells.
   The headers, the questions and the options draw as written,
   as do the answers the user sends from the pane, while the model passes them unchanged,
   and the plugin's own text of a blocked call, whose command's `*` or `#` would read as Markdown.
