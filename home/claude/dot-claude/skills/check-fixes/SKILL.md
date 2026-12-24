@@ -67,6 +67,16 @@ leaving out the changes the request names as no part of the work:
   Skip one that restarts or writes a shared service, such as a running container or its volumes,
   and say so in the report.
   Report their results plainly, failures with output.
+- Don't run a costly check again,
+  one that takes over a minute or needs something shared, such as a GPU,
+  when the report gives its log
+  and nothing it depends on has changed between the commit it ran on and the fixed state.
+  Read the log instead, which counts as a measurement:
+  check that it shows what the report says, and compare the figures in the docs with it.
+  Run the check only when the log is missing or looks wrong, or when a finding needs it,
+  and then only the part it needs.
+- Spend the time on what the report's checks leave out:
+  odd inputs, limits, failures and other platforms.
 
 ## Check each decline
 

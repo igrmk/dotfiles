@@ -709,7 +709,8 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   Their `- Fix:`, `- Accepted:` and `- Declined:` fields say how each was fixed,
   or why it was accepted or declined, which the report does not repeat,
   as this session writes the report out once per reviewer:
-  it gives what those fields leave out, such as changes besides fixes and the checks run,
+  it gives what those fields leave out, such as changes besides fixes,
+  and the checks run, per the "Checks in a report" section,
   ends with the status lines per the `review-status` skill and opens with:
 
   ```
@@ -719,6 +720,18 @@ Adopt each by a transplant instead, which keeps nearly all it knows:
   A round that fixed, accepted and declined nothing, as when every finding left is a Question,
   sends no report: the next one goes once the user answers, or the work changes otherwise.
 
+## Checks in a report
+
+Every report gives the checks this session ran on the change, with their results.
+For a costly check, one that takes over a minute or needs something shared, such as a GPU,
+it also gives the command, the commit it ran on, the machine and the absolute path of its log,
+as the reviewers read that log instead of each running the check again, per `/check-fixes`.
+Run a costly check on a commit, as a snapshot, not on a working tree with edits,
+and have its log open with that commit and the command, and end with the exit status,
+so that a reviewer can tell what ran.
+Keep the log outside the reviewers' worktrees, as each task clears those,
+until every reviewer has handed back its result.
+
 ## When the work changes otherwise
 
 Every change to the work goes to every reviewer, not only fixes of findings.
@@ -727,6 +740,7 @@ take a snapshot and send every reviewer the report of what changed
 since the last snapshot sent, with the review file's line
 and, while any finding is open, question, disputed or posted,
 the findings line and its round file of those findings, per the "When findings arrive" section,
+and the checks run, per the "Checks in a report" section,
 opening with:
 
 ```
