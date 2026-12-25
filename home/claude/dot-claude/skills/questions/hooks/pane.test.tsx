@@ -678,26 +678,27 @@ test('a question the user asked draws as the newest once its words or answer cha
   expect(await orderOf(users)).toEqual(['Q2', 'Q1'])
   expect(await orderOf(claudes)).toEqual(['Q4', 'Q3'])
 
-  // A follow-up merged into the first question moves it to the top, with its answer to read
+  // A follow-up that corrects the first question, merged into it, moves it to the top,
+  // with its answer to read
   await users.press({ key: 'read' })
-  await pass([mine('Q1', 'One, and more.', 'Q1, and more?')])
+  await pass([mine('Q1', 'One, corrected.', 'Q1, corrected?')])
   expect(await orderOf(users)).toEqual(['Q1', 'Q2'])
   expect(panes.get('questions-users')).toBe("User's Qs (1)")
   // and the one followed up last goes above it, whatever their numbers
-  await pass([mine('Q2', 'Two, and more.', 'Q2, and more?')])
+  await pass([mine('Q2', 'Two, corrected.', 'Q2, corrected?')])
   expect(await orderOf(users)).toEqual(['Q2', 'Q1'])
-  await pass([mine('Q1', 'One, and more again.', 'Q1, and more?')])
+  await pass([mine('Q1', 'One, corrected again.', 'Q1, corrected?')])
   expect(await orderOf(users)).toEqual(['Q1', 'Q2'])
   // A question asked after it goes above it
   await pass([mine('Q5', 'Five.')])
   expect(await orderOf(users)).toEqual(['Q5', 'Q1', 'Q2'])
   // One passed again unchanged, or with an empty answer, as one no longer to answer,
   // stays where it is
-  await pass([mine('Q1', 'One, and more again.', 'Q1, and more?'), mine('Q2', 'Two, and more.', 'Q2, and more?')])
+  await pass([mine('Q1', 'One, corrected again.', 'Q1, corrected?'), mine('Q2', 'Two, corrected.', 'Q2, corrected?')])
   await pass([mine('Q2', '')])
   expect(await orderOf(users)).toEqual(['Q5', 'Q1', 'Q2'])
   // One whose words alone change moves too
-  await pass([mine('Q1', 'One, and more again.', 'Q1, and more, and more?')])
+  await pass([mine('Q1', 'One, corrected again.', 'Q1, corrected twice?')])
   expect(await orderOf(users)).toEqual(['Q1', 'Q5', 'Q2'])
   // Claude's Qs keeps the order of the numbers
   await pass([asked('Q3', 'Q3, changed?')])
@@ -713,10 +714,10 @@ test('the list past its bound drops the oldest answers by where they stand, not 
   const pass = (questions: object[]) => $.tool.run({ tool: TOOL, tool_use_id: 't1', questions } as never)
   await pass([mine('Q1', 'Because.'), ...Array.from({ length: 60 }, (_, i) => mine(`Q${i + 2}`, 'x'.repeat(600)))])
   // A follow-up puts the first question past the 61st
-  await pass([mine('Q1', 'Because, and more.')])
+  await pass([mine('Q1', 'Because, corrected.')])
   await pass(Array.from({ length: 3 }, (_, i) => mine(`Q${i + 62}`, 'y'.repeat(20_000))))
   const users = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
-  expect(await users.find({ type: 'Markdown', text: 'Because, and more.' })).toBeDefined()
+  expect(await users.find({ type: 'Markdown', text: 'Because, corrected.' })).toBeDefined()
   expect(await users.find({ type: 'Text', text: /^\+\d+ more/ })).toBeDefined()
   await users.unmount()
 })
@@ -799,7 +800,7 @@ test("each question draws the local time the pane first held it, with its day an
   await clock.advance(new Date(2026, 11, 22, 9, 30).getTime() - NOW)
   const changed = [
     { ...QUESTIONS[0], question: 'Which renderer now?' },
-    { ...asked, answer: 'Because, and more.' },
+    { ...asked, answer: 'Because, corrected.' },
   ]
   const next = { id: 'Q3', question: 'And then?', options: [], isUsers: true, answer: 'Then.' }
   await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: [...changed, next] } as never)

@@ -123,9 +123,12 @@ const DESCRIPTION =
   'as for each question the user asked, once Claude answers it, ' +
   'or with an empty `answer` for one no longer to answer. ' +
   'A question left out stays as it is. ' +
-  "Pass a follow-up of the user to a question in User's Qs, such as one asking it again or asking more of it, " +
-  'as that question changed, under its number, reworded to cover both, with its answer grown to answer both, ' +
-  'rather than as a new question, and the pane shows it as the newest. ' +
+  'Pass a follow-up of the user that asks something new as a new question, ' +
+  "even when it builds on one in User's Qs. " +
+  "Change a question of User's Qs by a follow-up only when the follow-up changes the essence of its answer, " +
+  'as one correcting it or asking it again where the answer turns out otherwise: ' +
+  'pass it then under its number, reworded to cover both, with its answer to both, ' +
+  'and the pane shows it as the newest. ' +
   'When you have not called it yet in a conversation that already has questions, ' +
   'as when the plugin was just installed or reloaded, call it first in your next turn ' +
   'with every question still open and the 10 latest answered ones of each pane, each with its `answer`, ' +
