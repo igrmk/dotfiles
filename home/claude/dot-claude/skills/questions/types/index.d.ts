@@ -72,6 +72,8 @@ declare module 'claude-code' {
       // Whether Claude has passed the questions to the tool in this conversation,
       // so that an empty pane means no question rather than none passed yet
       filled: Shaped<boolean>
+      // Whether a turn of the main conversation runs, while which an answer Claude owes spins
+      turning: Shaped<boolean>
     }
   }
 }

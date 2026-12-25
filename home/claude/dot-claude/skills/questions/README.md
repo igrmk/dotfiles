@@ -77,6 +77,9 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   Marking one read moves nothing in a pane that draws all its questions,
   and `Read all` stays, checked, with nothing to read.
   One passed again with another answer is unread again.
+  A question whose answer Claude still owes has `[●]` in front of it, in the warning color,
+  as a box with nothing to mark read,
+  whose dot spins while Claude's turn runs, in the terminal.
 - A call of the main conversation that auto mode's classifier blocks
   becomes a question in Claude's Qs, headed `[Blocked]`,
   whether to allow it, as the block tells Claude not to ask the user about it,

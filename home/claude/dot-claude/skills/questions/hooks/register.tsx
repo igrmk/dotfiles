@@ -46,6 +46,8 @@ const dropped = atom({ plugin: 'questions', key: 'dropped' } as const, {} as Rec
 })
 const filled = atom({ plugin: 'questions', key: 'filled' } as const, false, { shape: 'filled-1' })
 const dialog = atom({ plugin: 'questions', key: 'dialog' } as const, false, { shape: 'dialog-1' })
+// Whether a turn of the main conversation runs, as a reload forgets the turns that run
+const turning = atom({ plugin: 'questions', key: 'turning' } as const, false, { shape: 'turning-1' })
 // The answers the pane is sending, by question ID, unset until the answer is read,
 // so that a second press sends nothing,
 // and a tool call that lands before the prompt enters keeps the question answered
@@ -61,6 +63,15 @@ const fields = new Map<string, { text: string; times: number }>()
 const hotkeysOf = new Map<string, string[]>()
 // Whether the plugin has asked Claude to fill the panes, so that a second `/questions` asks nothing
 let isFilling = false
+// The frames of the spinner that stands for an answer Claude owes while a turn runs,
+// and how often it moves on, as Claude Code's own spinner does
+const SPINS = [...'⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏']
+const SPIN_MS = 100
+// The keys of the spinners User's Qs draws on the terminal, the frame they show,
+// and the timer that moves them on while a turn runs
+let spinners: string[] = []
+let spin = 0
+let spinTimer: { cancel: () => void } | undefined
 // What the plugin asks Claude when the panes are not filled in a conversation that has gone on,
 // as after the plugin was installed or reloaded,
 // since a command of the user's starts no turn that the tool's description could ask it in
@@ -744,6 +755,14 @@ export function timeOf(at: number, now: number): string {
   return date.getFullYear() === today.getFullYear() ? `${day} ${time}` : `${day} ${date.getFullYear()} ${time}`
 }
 
+// Return the cell of the spinner's frame given, in the terminal's own colors, as a Raster takes it
+function spinOf(frame: number): string {
+  const glyph = SPINS[frame % SPINS.length]?.codePointAt(0) ?? 0x25cf
+  // Encode it with the base64 method that the hooks environment has and the ES2023 types lack
+  const bytes = new Uint8Array(Uint32Array.of(glyph, 0x01000000, 0x01000000).buffer)
+  return (bytes as Uint8Array & { toBase64: () => string }).toBase64()
+}
+
 // Draw a question's line after the room given, which a box is laid over,
 // all dim for one that waits for nothing: one answered in Claude's Qs, or read in User's Qs.
 // Its marks draw dim at its right end,
@@ -1312,8 +1331,9 @@ async function serve($: EngineInterface, e: unknown): Promise<{ result: string }
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    // A reload forgets the dialogs open, and a session starts with none
+    // A reload forgets the dialogs open and the turns that run, and a session starts with none
     await update($, dialog, () => false)
+    await update($, turning, () => false)
     await $.tool.register({ name: TOOL, description: DESCRIPTION, inputSchema: INPUT_SCHEMA, isDeferred: false })
     // If the engine refuses the name, the session goes on without the command
     await $.command
@@ -1472,6 +1492,31 @@ export const register: Register = on => {
     return next({ ...e, context: [...(e.context ?? []), note] })
   })
 
+  // Spin the answers Claude owes while a turn of the main conversation runs,
+  // repainting the spinners alone, which redraws nothing else
+  on('turn.start', async ($, e, next) => {
+    const started = await next(e)
+    if (e.agentId !== undefined) return started
+    await update($, turning, () => true)
+    spinTimer ??= $.clock.every(SPIN_MS, () => {
+      spin += 1
+      for (const key of spinners) {
+        void $.ui.blit({ requestId: USERS.id, key, cells: spinOf(spin) }).catch(() => undefined)
+      }
+    })
+    return started
+  })
+
+  // Stop the spinners once a turn of the main conversation ends
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      spinTimer?.cancel()
+      spinTimer = undefined
+      await update($, turning, () => false)
+    }
+    return next(e)
+  })
+
   // Draw the tool's row in the transcript as one line naming what the call passed:
   // whether it asked to open the panes, the questions it answered and those it passed to answer,
   // not the questions whole,
@@ -1593,17 +1638,23 @@ export const register: Register = on => {
 
   // Draw the questions the user asked newest first, with what each is about and Claude's answers,
   // each with a box in front that marks it read or unread,
-  // or a circle while Claude owes the answer, and each read one dim,
+  // or `[●]`, a box with nothing to mark read, while Claude owes the answer,
+  // which spins on the terminal while a turn runs, and each read one dim,
   // what each is about and the answers in Markdown, as a reply,
   // but for a table too wide for the pane, drawn as a grid with its cells wrapped,
   // or as a list where its longest words leave too little room,
   // and for a read one's other tables, drawn dim as grids of text
   on('ui.render', { component: 'Pane', requestId: USERS.id }, async ($, e) => {
     const { Box, Text, Button, Markdown, Link } = $.ui.resolve(e)
+    const Raster = e.surface === 'terminal' ? $.ui.resolve(e).Raster : undefined
     const columns = e.surface === 'terminal' ? e.props.bodyColumns : Infinity
     const list = sideOf(await read($, questions), USERS)
     const now = await $.clock.now()
     const { shown, left } = shownOf(list, columns)
+    // Spin the answers Claude owes on the terminal, the one surface that repaints a Raster alone
+    const isSpun = Raster !== undefined && (await read($, turning))
+    const spinKeyOf = (one: Question) => `${one.id}:spin`
+    if (e.surface === 'terminal') spinners = isSpun ? openOf(shown).map(spinKeyOf) : []
     const unread = unreadOf(list)
     const gone = ((await read($, dropped))[USERS.id] ?? []).length
     const isUnfilledNow = await isUnfilled($)
@@ -1634,13 +1685,21 @@ export const register: Register = on => {
               {one.about !== undefined &&
                 one.about !== '' &&
                 drawMarkdown({ Box, Text, Markdown, Link }, one.about, columns, isRead)}
-              {isOwed && <Text color="warning">Claude owes the answer.</Text>}
               {one.answer === '' && <Text dimColor={isRead}>Answered</Text>}
               {one.answer && drawMarkdown({ Box, Text, Markdown, Link }, one.answer, columns, isRead)}
               {/* Lay the box over the room the question leaves for it, as a Text holds no Button,
                   so that a long question's other lines start at the left edge */}
               <Box position="absolute" top={0} left={0}>
-                {isOwed && <Text color="warning"> ○</Text>}
+                {isOwed &&
+                  (isSpun && Raster !== undefined ? (
+                    <Box>
+                      <Text color="warning">[</Text>
+                      <Raster key={spinKeyOf(one)} columns={1} rows={1} cells={spinOf(spin)} />
+                      <Text color="warning">]</Text>
+                    </Box>
+                  ) : (
+                    <Text color="warning">[●]</Text>
+                  ))}
                 {one.answer === '' && <Text dimColor>{boxOf(true)}</Text>}
                 {one.answer && (
                   <Button

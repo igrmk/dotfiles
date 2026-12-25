@@ -309,7 +309,15 @@ test('two presses of Send at once send the answer once', async ($, on) => {
 })
 
 test("the user's questions show in a pane of their own, with Claude's answers", async ($, on) => {
-  const { panes } = engine(on)
+  const { panes } = engine(on, false)
+  const clock = mock.clock(on, { now: NOW })
+  on('turn.start', () => ({ turnId: 'u1' }))
+  on('turn.complete', () => ({ text: '' }))
+  const blits: string[] = []
+  on('ui.blit', (_, e) => {
+    blits.push(e.key)
+    return { value: {} }
+  })
   await drawBand($, true)
   const mine = { id: 'Q4', question: 'Why fullscreen?', about: 'The panes need it.', options: [], isUsers: true }
   const ran = await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [QUESTIONS[0], mine] } as never)
@@ -335,9 +343,19 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
   // With nothing to read, Read all is checked and dim, and no question has a box
   const boxes = await users.findAll({ type: 'Button' })
   expect(boxes.map(one => [one.text, one.props.dimColor])).toEqual([['[✔] Read all', true]])
-  const owed = await users.find({ type: 'Text', text: /owes/ })
-  expect([owed?.text, owed?.props.color]).toEqual(['Claude owes the answer.', 'warning'])
-  expect((await users.find({ type: 'Text', text: /○/ }))?.props.color).toBe('warning')
+  expect(await users.find({ type: 'Text', text: /owes/ })).toBeUndefined()
+  expect((await users.find({ type: 'Text', text: /^\[●\]$/ }))?.props.color).toBe('warning')
+  // While a turn runs, the mark of an answer Claude owes spins, repainted alone
+  await $.turn.start({ text: 'Go on.', turnId: 'u1' } as never)
+  expect(await users.find({ type: 'Text', text: /^\[●\]$/ })).toBeUndefined()
+  expect(await users.find({ type: 'Raster', key: 'Q4:spin' })).toBeDefined()
+  await clock.advance(100)
+  expect(blits).toEqual(['Q4:spin'])
+  await $.turn.complete({ reason: 'answer', answer: '', durationMs: 1, isAborted: false, turnId: 'u1' } as never)
+  expect(await users.find({ type: 'Raster', key: 'Q4:spin' })).toBeUndefined()
+  expect((await users.find({ type: 'Text', text: /^\[●\]$/ }))?.props.color).toBe('warning')
+  await clock.advance(100)
+  expect(blits).toEqual(['Q4:spin'])
   expect((await users.find({ type: 'Text', text: /^Why fullscreen\?$/ }))?.props.italic).toBe(true)
   expect(await users.find({ type: 'Text', text: /^Q4$/ })).toBeUndefined()
   // The question leaves room for its box on its first line
@@ -576,9 +594,9 @@ test('an answer to the user stays unread until its box or Read all is checked, a
   expect((await users.find({ type: 'Text', text: 'Answered' }))?.props.dimColor).toBe(true)
   expect(await users.find({ type: 'Button', key: 'Q4:read' })).toBeUndefined()
   // Each question has its box laid over the start of its line, newest first:
-  // a circle while Claude owes the answer, and a checked dim one for an empty answer
+  // a filled circle while Claude owes the answer, and a checked dim one for an empty answer
   const laid = (await users.findAll({ type: 'Box' })).filter(one => one.props.position === 'absolute')
-  expect(laid.map(one => one.text)).toEqual([' ○', '[✔]', '[ ]', '[ ]', '[ ]'])
+  expect(laid.map(one => one.text)).toEqual(['[●]', '[✔]', '[ ]', '[ ]', '[ ]'])
   expect(laid.every(one => one.props.top === 0 && one.props.left === 0)).toBe(true)
   expect((await users.find({ type: 'Text', text: /^\[✔\]$/ }))?.props.dimColor).toBe(true)
   await users.press({ key: 'Q2:read' })
