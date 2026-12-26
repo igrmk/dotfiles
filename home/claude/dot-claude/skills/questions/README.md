@@ -43,7 +43,13 @@ and User's Qs, those the user asked Claude, with Claude's answers.
 - Each pane shows the conversation's questions of its side newest first,
   each with its header, a word or two the model gives it,
   drawn as a chip in front, such as `[Merge]`, and its text in italic, as a quote,
-  and those answered with their answers.
+  what each is about after an almost-equal sign, `≈`, which reads as about,
+  and those answered with their answers, each after a double arrow, `⇒`,
+  which set the two apart.
+  Each mark starts the first line of its text,
+  or where the text starts with a list, a table, a heading, a quote or code, the line above it,
+  in the color of the question's chip while the question waits for the user,
+  open in Claude's Qs or unread in User's Qs, and dim with its text after.
   At the right end of its first line, dim, comes the local time the pane first held it,
   such as `14:05`, with its day once that is not today, as `Dec 19 14:05`,
   and its year once not this year, as of the pane's last drawing,

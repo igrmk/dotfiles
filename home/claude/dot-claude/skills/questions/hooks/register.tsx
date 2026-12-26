@@ -513,7 +513,7 @@ function chipOf(one: Question): string {
 // Return the box of a choice that stands on its own, checked or not,
 // as the question dialog draws it
 function boxOf(isOn: boolean): string {
-  return isOn ? '[✔]' : '[ ]'
+  return isOn ? '[✓]' : '[ ]'
 }
 
 // The characters a pane's tree takes serialized at most,
@@ -533,6 +533,7 @@ type Piece = { isGrid: boolean; text: string; runs?: Run[]; rows?: string[]; blo
 // A block of Markdown, with whether an empty line stands before it, whether the user read it,
 // and the Markdown it draws as on its own, where that is not its text
 type Block = { text: string; isApart: boolean; isRead?: boolean; drawn?: string }
+type KindedBlock = Block & { kind: string; content?: number; isEmpty?: boolean }
 
 // Return whether a run draws in a style
 function isStyled(run: Run): boolean {
@@ -900,6 +901,9 @@ function contentOf(rest: string, isBreak = BREAK.test(rest)): number | undefined
   return (marker[1]?.length ?? 1) + (isEmpty || spaces >= 5 ? 1 : spaces)
 }
 
+// A table's delimiter row, which tells its head from its rows
+const DELIMITER_ROW = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/
+
 // Return the pieces that draw Markdown:
 // its text, and on the terminal, whose pane gives the columns,
 // each pipe table that a dim text holds, or that is wider than the columns given, as a grid,
@@ -932,7 +936,7 @@ export function piecesOf(text: string, columns: number, isDim: boolean, isRead?:
   // Return a row's cells as one text, to find the same row in another table
   const keyOf = (row: string[]) => row.join(' | ')
   const isBlock = (line: string) => /^\s{0,3}(#{1,6}(\s|$)|>|`{3,}|~{3,}|[-*+]\s|1[.)]\s)/.test(line) || HTML.test(line)
-  const isRule = (line: string) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(line)
+  const isRule = (line: string) => DELIMITER_ROW.test(line)
   // Return a cell's text as the terminal draws it
   const drawnOf = (cell: string) =>
     runsOf(cell)
@@ -1151,19 +1155,9 @@ export function piecesOf(text: string, columns: number, isDim: boolean, isRead?:
   return pieces
 }
 
-// Return the blocks of a piece of Markdown, each with whether an empty line stands before it:
-// a fenced code block whole, by a fence indented three spaces at most,
-// a code block indented four spaces whole, past its blank lines,
-// and with the marks of a fence in it as code,
-// a heading, a thematic break,
-// a list item with the lines under it, those indented to its content and those that go on its text,
-// and each other run of lines, as a paragraph,
-// which a list item breaks only at a bullet or at one numbered 1, as Markdown starts a list so,
-// each to draw on its own as it draws in the whole:
-// a list item numbered by the place it takes in its list, as its list numbers it,
-// with the lines indented under it moved as far as its number grows or shrinks, to stay in it
-export function blocksOf(text: string): Block[] {
-  const blocks: (Block & { kind: string; content?: number; isEmpty?: boolean })[] = []
+// Return a text's blocks as `blocksOf` finds them, each with its kind, its list items unnumbered
+function kindedBlocksOf(text: string): KindedBlock[] {
+  const blocks: KindedBlock[] = []
   // The marks of the fence of the code block the line is in, if any
   let fence: string | undefined
   let blanks = 0
@@ -1229,9 +1223,24 @@ export function blocksOf(text: string): Block[] {
     if (kind === 'fence') fence = marks?.[1]
     blanks = 0
   }
+  return blocks
+}
+
+// Return the blocks of a piece of Markdown, each with whether an empty line stands before it:
+// a fenced code block whole, by a fence indented three spaces at most,
+// a code block indented four spaces whole, past its blank lines,
+// and with the marks of a fence in it as code,
+// a heading, a thematic break,
+// a list item with the lines under it, those indented to its content and those that go on its text,
+// and each other run of lines, as a paragraph,
+// which a list item breaks only at a bullet or at one numbered 1, as Markdown starts a list so,
+// each to draw on its own as it draws in the whole:
+// a list item numbered by the place it takes in its list, as its list numbers it,
+// with the lines indented under it moved as far as its number grows or shrinks, to stay in it
+export function blocksOf(text: string): Block[] {
   // Number each list item by its place in its list, which goes on while items of its kind follow
   let list: { delimiter: string; next: number } | undefined
-  return blocks.map(block => {
+  return kindedBlocksOf(text).map(block => {
     const item = block.kind === 'item' ? /^( {0,3})(\d{1,9})([.)])/.exec(block.text) : null
     const at =
       item === null ? undefined : list !== undefined && list.delimiter === item[3] ? list.next : Number(item[2])
@@ -1302,7 +1311,31 @@ function changedOf(text: string, read: string, columns: number): Piece[] | undef
 // none where it draws whole
 function changedOfOne(one: Question, columns: number): Piece[] | undefined {
   if (!one.isUsers || !one.isUnread || !one.answer || one.readAnswer === undefined) return undefined
-  return changedOf(one.answer, one.readAnswer, columns)
+  return changedOf(markedOf(one.answer, ANSWER_MARK), markedOf(one.readAnswer, ANSWER_MARK), columns)
+}
+
+// The marks in front of an answer and of what its question is about, which set the two apart
+const ANSWER_MARK = '⇒'
+const ABOUT_MARK = '≈'
+
+// Return a text with its mark starting its first paragraph, with the text's lines at the left edge,
+// or alone where it starts with anything else, such as a list, a table, a heading, a quote or code,
+// which the mark would turn into a paragraph, so that the pane draws the mark above it
+function markedOf(text: string, mark: string): string {
+  return startsWithParagraph(text) ? `${mark} ${text.trimStart()}` : text
+}
+
+// Return whether a text starts with a paragraph, which its mark starts
+function startsWithParagraph(text: string): boolean {
+  const first = kindedBlocksOf(text)[0]
+  const [head = '', ...rest] = first?.text.split('\n') ?? []
+  return (
+    first?.kind === 'lines' &&
+    !/^ {0,3}(>|\[[^\]]*\]:)/.test(head) &&
+    !HTML.test(head) &&
+    !(head.includes('|') && DELIMITER_ROW.test(rest[0] ?? '')) &&
+    !rest.some(line => /^ {0,3}(=+|-+)[ \t]*$/.test(line))
+  )
 }
 
 // Return how many characters the text each open question's field is drawn with takes in its tree,
@@ -1329,14 +1362,17 @@ function sizeOf(text: string): number {
 // more for an open question, which draws its options, `All` where it takes several,
 // its field and its Send, for an answered one of User's Qs, which draws its box,
 // and for one that draws its answer in Markdown,
-// beside its check mark in Claude's Qs, and in User's Qs with its box a button,
+// with its marks, and in User's Qs with its box a button,
 // and its blocks each in a box of its own where it draws what changed since the user read it
 export function lengthOf(one: Question, columns: number): number {
   const isOpen = one.answer === undefined
   const answered =
     changedOfOne(one, columns) ??
-    (one.answer && !one.isSent ? piecesOf(one.answer, one.isUsers ? columns : columns - 2, !one.isUnread) : [])
-  const about = one.about && one.call === undefined ? piecesOf(one.about, columns, !isOpen && !one.isUnread) : []
+    (one.answer && !one.isSent ? piecesOf(markedOf(one.answer, ANSWER_MARK), columns, !one.isUnread) : [])
+  const about =
+    one.about && one.call === undefined
+      ? piecesOf(markedOf(one.about, ABOUT_MARK), columns, !isOpen && !one.isUnread)
+      : []
   const pieces = [...answered, ...about]
   // Count each block a piece draws on its own as it draws, its number changed too
   const textOf = (drawn: Piece[], text?: string) =>
@@ -1349,13 +1385,14 @@ export function lengthOf(one: Question, columns: number): number {
           .join('')
   const runs = pieces.flatMap(piece => piece.runs ?? [])
   const texts = [one.header, one.id, one.question, textOf(answered, one.answer), textOf(about, one.about)]
+  texts.push(ANSWER_MARK, ABOUT_MARK)
   if (isOpen) texts.push(one.quote, one.cut)
   if (isOpen) for (const option of one.options) texts.push(option.label, option.label, option.description)
   const isAll = one.multiSelect === true && one.options.length > 1
   const marks =
     (isOpen ? 850 + 320 * one.options.length + (isAll ? 150 : 0) : one.isUsers ? 800 : 400) +
-    (answered.length > 0 ? 300 : 0) +
-    (about.length > 0 ? 150 : 0) +
+    (answered.length > 0 ? 450 : 0) +
+    (about.length > 0 ? 300 : 0) +
     80 * pieces.length +
     160 * pieces.reduce((sum, piece) => sum + (piece.blocks?.length ?? 0), 0) +
     (one.askedAt === undefined && !one.isRewound ? 0 : 300) +
@@ -1580,6 +1617,37 @@ function drawMarkdown(
       )}
     </Box>
   )
+}
+
+// Draw a text as Markdown after its mark, which starts its first paragraph,
+// or goes on the line above where the text starts with anything else,
+// the mark dim along with the text, or else in the color of a question's chip,
+// laid over the mark the Markdown draws, as Markdown takes no color for a part of it
+function drawMarked(
+  elements: Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdown' | 'Link'>,
+  mark: string,
+  text: string,
+  columns: number,
+  isDim: boolean,
+  changed?: Piece[],
+) {
+  const { Box, Text } = elements
+  const drawn = drawMarkdown(elements, markedOf(text, mark), columns, isDim, changed)
+  if (!startsWithParagraph(text)) return [drawMark({ Text }, mark, isDim), drawn]
+  if (isDim) return drawn
+  return (
+    <Box flexDirection="column">
+      {drawn}
+      <Box position="absolute" top={0} left={0}>
+        {drawMark({ Text }, mark, false)}
+      </Box>
+    </Box>
+  )
+}
+
+// Draw a mark of a text, dim along with it, or else in the color of a question's chip
+function drawMark({ Text }: Pick<Elements['terminal'], 'Text'>, mark: string, isDim: boolean) {
+  return isDim ? <Text dimColor>{mark}</Text> : <Text color="suggestion">{mark}</Text>
 }
 
 // Return whether a check asks about the tool as someone chose:
@@ -2910,6 +2978,10 @@ export const register: Register = on => {
   })
 
   // Draw the questions the user asked newest first, with what each is about and Claude's answers,
+  // each answer after a double arrow, `⇒`,
+  // and what it is about after an almost-equal sign, `≈`, which reads as about,
+  // as Claude's Qs draws them, to set the two apart, each mark starting the first line of its text,
+  // or where the text starts with a block that the mark cannot start, the line above it,
   // each with a box in front that marks it read or unread,
   // or `[●]`, a box with nothing to mark read, while Claude owes the answer,
   // which spins on the terminal while a turn runs, and each read one dim,
@@ -2957,10 +3029,17 @@ export const register: Register = on => {
               {drawHeading({ Box, Text }, one, isRead, now, ' '.repeat(boxOf(isRead).length + 1))}
               {one.about !== undefined &&
                 one.about !== '' &&
-                drawMarkdown({ Box, Text, Markdown, Link }, one.about, columns, isRead)}
-              {one.answer === '' && <Text dimColor={isRead}>Answered</Text>}
+                drawMarked({ Box, Text, Markdown, Link }, ABOUT_MARK, one.about, columns, isRead)}
+              {one.answer === '' && <Text dimColor={isRead}>{drawMark({ Text }, ANSWER_MARK, isRead)} Answered</Text>}
               {one.answer &&
-                drawMarkdown({ Box, Text, Markdown, Link }, one.answer, columns, isRead, changedOfOne(one, columns))}
+                drawMarked(
+                  { Box, Text, Markdown, Link },
+                  ANSWER_MARK,
+                  one.answer,
+                  columns,
+                  isRead,
+                  changedOfOne(one, columns),
+                )}
               {/* Lay the box over the room the question leaves for it, as a Text holds no Button,
                   so that a long question's other lines start at the left edge */}
               <Box position="absolute" top={0} left={0}>
@@ -2995,6 +3074,7 @@ export const register: Register = on => {
 
   // Draw the questions Claude asked the user newest first, those answered dim, with their answers,
   // and what each is about and Claude's answers in Markdown, as a reply,
+  // each after its mark, as the user's questions draw them,
   // with a table too wide for the pane as a grid with its cells wrapped,
   // or as a list where its longest words leave too little room,
   // and an answered one's other tables as dim grids, but for these, which draw as written:
@@ -3119,17 +3199,18 @@ export const register: Register = on => {
                 {one.about !== undefined &&
                   one.about !== '' &&
                   (one.call === undefined ? (
-                    drawMarkdown({ Box, Text, Markdown, Link }, one.about, columns, true)
+                    drawMarked({ Box, Text, Markdown, Link }, ABOUT_MARK, one.about, columns, true)
                   ) : (
-                    <Text dimColor>{one.about}</Text>
+                    <Text dimColor>
+                      {ABOUT_MARK} {one.about}
+                    </Text>
                   ))}
                 {one.answer === '' || one.isSent ? (
-                  <Text dimColor>✔ {one.answer === '' ? 'Answered' : one.answer}</Text>
+                  <Text dimColor>
+                    {ANSWER_MARK} {one.answer === '' ? 'Answered' : one.answer}
+                  </Text>
                 ) : (
-                  <Box flexDirection="row">
-                    <Text dimColor>✔ </Text>
-                    {drawMarkdown({ Box, Text, Markdown, Link }, one.answer, columns - 2, true)}
-                  </Box>
+                  drawMarked({ Box, Text, Markdown, Link }, ANSWER_MARK, one.answer, columns, true)
                 )}
               </Box>
             )
@@ -3147,11 +3228,16 @@ export const register: Register = on => {
           return (
             <Box flexDirection="column" marginBottom={1}>
               {drawHeading({ Box, Text }, one, false, now)}
-              {one.call !== undefined && <Text>{[one.about, one.quote, one.cut].filter(text => text).join('\n')}</Text>}
+              {one.call !== undefined && (
+                <Text>
+                  {one.about ? <Text color="suggestion">{ABOUT_MARK} </Text> : ''}
+                  {[one.about, one.quote, one.cut].filter(text => text).join('\n')}
+                </Text>
+              )}
               {one.call === undefined &&
                 one.about !== undefined &&
                 one.about !== '' &&
-                drawMarkdown({ Box, Text, Markdown, Link }, one.about, columns, false)}
+                drawMarked({ Box, Text, Markdown, Link }, ABOUT_MARK, one.about, columns, false)}
               <Box flexDirection="column">
                 {one.multiSelect && one.options.length > 1 && (
                   <Button
