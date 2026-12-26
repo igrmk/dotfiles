@@ -32,11 +32,13 @@ without opening it with "Result for snapshot".
 
 Don't guess why a reviewer does something: ask it, even when the user asks you why.
 When unsure of anything about the work, such as whether or how to change it,
-ask the reviewers before deciding, unless the review is paused,
+or stuck on it, as on a fault whose cause you can't find,
+ask the reviewers before deciding or searching on, unless the review is paused,
 as they read the work for every task,
-and their answers cost less than a round that checks a wrong change:
-put the question without leaning to an answer, giving what the user said that bears on it,
-as no reviewer sees the user's messages, and ask each once it has no task out,
+and their answers cost less than a round that checks a wrong change, or than a long search alone:
+put the question without leaning to an answer,
+giving what you tried, what that showed, and what the user said that bears on it,
+as no reviewer sees those otherwise, and ask each once it has no task out,
 as a message to a reviewer at work reaches the run under way,
 which ends with its task's result and leaves the question unanswered.
 To pause a task, as when the user pauses the review or a reviewer,
