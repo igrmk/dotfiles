@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! command -v duti >/dev/null; then
+	echo "Install duti with dotfiles-install-brew-packages first" >&2
+	exit 1
+fi
+
+# Carry on past a type that fails, such as one no installed app knows, and list them at the end
+failed=()
+
+# macOS asks to confirm each type whose default app changes
+set_default() {
+	local app=$1 type=$2
+	duti -s "$app" "$type" all || failed+=("$type")
+}
+
+set_default net.sourceforge.skim-app.skim com.adobe.pdf
+
+audio=(aac ac3 aif aiff ape dts flac m4a m4b mka mp2 mp3 mpc oga ogg opus tta wav wma wv)
+# Leave out ts and m2ts, whose types TypeScript's ts and mts files get too
+video=(3gp avi divx flv m4v mk3d mkv mov mp4 mpeg mpg ogm ogv rm rmvb vob webm wmv)
+# Set by extension, as the type of a file depends on which apps are installed
+for ext in "${audio[@]}" "${video[@]}"; do
+	set_default io.mpv "$ext"
+done
+
+if ((${#failed[@]})); then
+	echo "Failed to set the default app for: ${failed[*]}" >&2
+	exit 1
+fi

@@ -11,4 +11,18 @@ xdg-mime default google-chrome.desktop \
 
 xdg-mime default org.gnome.Evince.desktop application/pdf
 
+# Set wav and avi by their older names too, x-wav and x-msvideo
+audio=(
+	aac ac3 flac mp2 mp4 mpeg ogg vnd.dts vnd.wave x-aiff x-ape x-flac+ogg x-m4b x-matroska
+	x-ms-wma x-musepack x-opus+ogg x-speex+ogg x-tta x-vorbis+ogg x-wav x-wavpack
+)
+# Leave out mp2t, which TypeScript's ts and mts files may get too
+video=(
+	3gpp mp4 mpeg ogg quicktime vnd.avi webm x-flv x-matroska x-matroska-3d x-ms-wmv x-msvideo
+	x-ogm+ogg x-theora+ogg
+)
+media=("${audio[@]/#/audio/}" "${video[@]/#/video/}")
+xdg-mime default mpv.desktop "${media[@]}"
+xdg-mime default mpv.desktop application/vnd.rn-realmedia
+
 xdg-mime default org.keepassxc.KeePassXC.desktop application/x-keepass2

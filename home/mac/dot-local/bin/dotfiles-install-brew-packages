@@ -38,6 +38,7 @@ formulae=(
 	docker-buildx
 	doctl
 	dos2unix
+	duti
 	enca
 	exiftool
 	fd

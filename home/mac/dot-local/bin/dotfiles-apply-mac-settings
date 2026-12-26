@@ -46,6 +46,11 @@ shortcut $copy_screen_to_clipboard true "${key_j[@]}" $cmd
 # Apply the shortcuts without logging out
 /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u
 
+# Reload a PDF in Skim when its file changes, not only when reopened;
+# on Linux, Evince does it by default
+defaults write net.sourceforge.skim-app.skim SKAutoCheckFileUpdate -bool true
+defaults write net.sourceforge.skim-app.skim SKAutoReloadFileUpdate -bool true
+
 # Start KeepingYouAwake at login, not only when opened,
 # to show in the menu bar whether the Mac is kept awake
 if [ -d /Applications/KeepingYouAwake.app ]; then
