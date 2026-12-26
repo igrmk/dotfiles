@@ -298,6 +298,8 @@ export function questionsOf(list: unknown[], isStored = false): Question[] {
         isSent: isStored && one.isSent === true ? true : undefined,
         isEntering: isStored && one.isEntering === true ? true : undefined,
         isUnread: isStored && one.isUnread === true ? true : undefined,
+        readAnswer:
+          isStored && one.isUnread === true && typeof one.readAnswer === 'string' ? one.readAnswer : undefined,
         call: isStored && typeof one.call === 'string' ? one.call : undefined,
         quoted: isStored && typeof one.quoted === 'string' ? one.quoted : undefined,
         cut: isStored && typeof one.cut === 'string' ? one.cut : undefined,
@@ -311,11 +313,15 @@ export function questionsOf(list: unknown[], isStored = false): Question[] {
 }
 
 // Return a question the model passed, marked unread when it brings the user an answer to read:
-// one to a question the user asked, unless the pane already held it as read
+// one to a question the user asked, unless the pane already held it as read,
+// with the answer the user last read, once the answer changed since,
+// for User's Qs to draw the change
 function arrivedOf(one: Question, old?: Question): Question {
   if (!one.isUsers || !one.answer) return one
   const isSame = old?.question === one.question && old.answer === one.answer
-  return isSame && !old.isUnread ? one : { ...one, isUnread: true }
+  if (isSame && !old.isUnread) return one
+  const read = old?.isUnread ? old.readAnswer : old?.answer
+  return definedOf({ ...one, isUnread: true, readAnswer: read && read !== one.answer ? read : undefined })
 }
 
 // Return the questions the pane holds, oldest first, with the questions the model passed merged in:
@@ -389,7 +395,8 @@ function withSent(list: Question[]): Question[] {
 // An answer read since stays read, as the user still knows of it, and does not count as a change,
 // and the fields of each compare in one order, as the list put back reads them
 export function rewoundOf(before: Question[], restored: Question[]): Question[] {
-  const wordsOf = (one: Question) => JSON.stringify(questionsOf([{ ...one, isUnread: undefined }], true))
+  const wordsOf = (one: Question) =>
+    JSON.stringify(questionsOf([{ ...one, isUnread: undefined, readAnswer: undefined }], true))
   const stood = before.map(old => {
     const back = restored.find(one => one.id === old.id)
     return back !== undefined && wordsOf(back) === wordsOf(old) ? old : { ...old, isRewound: true }
@@ -465,20 +472,25 @@ const BUDGET = 90_000
 
 // A run of a table cell's text and how the terminal draws it:
 // bold, italic, struck through or as a link
-type Run = { text: string; isBold?: boolean; isItalic?: boolean; isStruck?: boolean; href?: string }
+type Run = { text: string; isBold?: boolean; isItalic?: boolean; isStruck?: boolean; isDim?: boolean; href?: string }
 
 // A part of what Claude wrote and the pane draws:
-// Markdown, or a pipe table's grid drawn as text, with its runs
-type Piece = { isGrid: boolean; text: string; runs?: Run[] }
+// Markdown, or a pipe table's grid drawn as text, with its runs and its rows, its headings first,
+// and for an answer drawn with the parts the user read dim, the blocks of its Markdown
+type Piece = { isGrid: boolean; text: string; runs?: Run[]; rows?: string[]; blocks?: Block[] }
+
+// A block of Markdown, with whether an empty line stands before it, and whether the user read it
+type Block = { text: string; isApart: boolean; isRead?: boolean }
 
 // Return whether a run draws in a style
 function isStyled(run: Run): boolean {
-  return run.isBold === true || run.isItalic === true || run.isStruck === true
+  return run.isBold === true || run.isItalic === true || run.isStruck === true || run.isDim === true
 }
 
-// Return whether a run draws as plain text
-function isPlain(run: Run): boolean {
-  return !isStyled(run) && run.href === undefined
+// Return whether two runs draw as one, in the same style and with no link
+function isOneStyle(one: Run, other: Run): boolean {
+  const styleOf = (run: Run) => [run.isBold === true, run.isItalic === true, run.isStruck === true, run.isDim === true]
+  return one.href === undefined && other.href === undefined && styleOf(one).join() === styleOf(other).join()
 }
 
 // The Markdown of a table cell's text that draws otherwise than as written,
@@ -586,6 +598,7 @@ function linesOf(cell: string, width: number): Run[][] {
 // Return the pieces that draw Markdown:
 // its text, and on the terminal, whose pane gives the columns,
 // each pipe table that a dim text holds, or that is wider than the columns given, as a grid,
+// and each one given the rows the user read, as a grid with its rules and those rows dim,
 // with its cells wrapped as the terminal wraps a table wider than itself,
 // as the terminal sizes a table to its own width, not to a pane's,
 // and the pane wraps a table wider than itself,
@@ -596,7 +609,7 @@ function linesOf(cell: string, width: number): Run[][] {
 // A table ends at a line with no pipe or one that starts another block, as a heading does,
 // and none is read in a code block: one fenced, up to a fence of its marks, as many or more,
 // or one indented four spaces after a blank line
-export function piecesOf(text: string, columns: number, isDim: boolean): Piece[] {
+export function piecesOf(text: string, columns: number, isDim: boolean, read?: Set<string>): Piece[] {
   const lines = text.split('\n')
   const cellsOf = (line: string) =>
     line
@@ -604,6 +617,8 @@ export function piecesOf(text: string, columns: number, isDim: boolean): Piece[]
       .replace(/^\||(?<!\\)\|$/g, '')
       .split(/(?<!\\)\|/)
       .map(cell => cell.trim())
+  // Return a row's cells as one text, to find the same row in another table
+  const keyOf = (row: string[]) => row.join(' | ')
   const isBlock = (line: string) => /^\s{0,3}(#{1,6}(\s|$)|>|`{3,}|~{3,}|[-*+]\s|\d{1,9}[.)]\s)/.test(line)
   const isRule = (line: string) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(line)
   // Return a cell's text as the terminal draws it
@@ -667,7 +682,7 @@ export function piecesOf(text: string, columns: number, isDim: boolean): Piece[]
         for (let column = 1; column < head.length; column++)
           if ((row[column] ?? '') !== '') kept.push(`  - ${head[column]}: ${row[column]}`)
       }
-    } else if ((isDim || isWrapped) && Number.isFinite(columns)) {
+    } else if ((isDim || read !== undefined || isWrapped) && Number.isFinite(columns)) {
       // Draw the grid as the terminal draws a table:
       // its headings centered, its cells aligned as its rule says, in their styles,
       // each cell's lines centered in its row's height, and a line between each two rows
@@ -699,27 +714,111 @@ export function piecesOf(text: string, columns: number, isDim: boolean): Piece[]
         { text: `${left}${widths.map(each => '─'.repeat(each + 2)).join(middle)}${right}` },
       ]
       const between = ruleOf('├', '┼', '┤')
-      const grid = [
-        ruleOf('┌', '┬', '┐'),
-        ...rowOf(head, true),
-        ...rows.flatMap(row => [between, ...rowOf(row, false)]),
-        ruleOf('└', '┴', '┘'),
-      ].flatMap((line, at) => [...(at === 0 ? [] : [{ text: '\n' }]), ...line])
-      // Join the plain runs next to each other, line breaks included,
+      // Each line with whether the user read it, given the rows the user read:
+      // its rules, and each row the user read, which then draw dim
+      const isReadRow = (row: string[]) => read === undefined || read.has(keyOf(row))
+      const lines = [
+        { line: ruleOf('┌', '┬', '┐'), isRead: true },
+        ...rowOf(head, true).map(line => ({ line, isRead: isReadRow(head) })),
+        ...rows.flatMap(row => [
+          { line: between, isRead: true },
+          ...rowOf(row, false).map(line => ({ line, isRead: isReadRow(row) })),
+        ]),
+        { line: ruleOf('└', '┴', '┘'), isRead: true },
+      ]
+      const grid = lines.flatMap(({ line, isRead }, at) =>
+        [...(at === 0 ? [] : [{ text: '\n' }]), ...line].map(run =>
+          read !== undefined && isRead ? { ...run, isDim: true } : run,
+        ),
+      )
+      // Join the runs next to each other that draw in one style, line breaks included,
       // as each run draws as an element of its own
       const runs = grid.reduce<Run[]>((all, run) => {
         const last = all[all.length - 1]
-        if (last !== undefined && isPlain(last) && isPlain(run)) all[all.length - 1] = { text: last.text + run.text }
+        if (last !== undefined && isOneStyle(last, run)) all[all.length - 1] = { ...last, text: last.text + run.text }
         else if (run.text !== '') all.push(run)
         return all
       }, [])
       flush()
-      pieces.push({ isGrid: true, text: runs.map(run => run.text).join(''), runs })
+      const text = runs.map(run => run.text).join('')
+      pieces.push({ isGrid: true, text, runs, rows: [head, ...rows].map(keyOf) })
     } else kept.push(...lines.slice(at, end))
     at = end - 1
   }
   flush()
   return pieces
+}
+
+// Return the blocks of a piece of Markdown, each with whether an empty line stands before it:
+// a fenced code block whole, a heading, a list item with the lines under it,
+// those indented and those that go on its text, and each other run of lines, as a paragraph
+export function blocksOf(text: string): Block[] {
+  const blocks: (Block & { kind: string })[] = []
+  // The marks of the fence of the code block the line is in, if any
+  let fence: string | undefined
+  let blanks = 0
+  for (const line of text.split('\n')) {
+    const last = blocks[blocks.length - 1]
+    const marks = /^\s*(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence !== undefined && last !== undefined) {
+      last.text += `\n${line}`
+      const isClosing = marks?.[1]?.[0] === fence[0] && (marks?.[1]?.length ?? 0) >= fence.length
+      if (isClosing && (marks?.[2] ?? '').trim() === '') fence = undefined
+      continue
+    }
+    if (line.trim() === '') {
+      blanks++
+      continue
+    }
+    const kind =
+      marks !== null
+        ? 'fence'
+        : /^\s{0,3}#{1,6}(\s|$)/.test(line)
+          ? 'heading'
+          : /^ ?([-*+]|\d{1,9}[.)])\s/.test(line)
+            ? 'item'
+            : 'lines'
+    const isUnder =
+      last !== undefined &&
+      ((last.kind === 'item' && /^\s{2}/.test(line)) ||
+        (blanks === 0 && kind === 'lines' && (last.kind === 'item' || last.kind === 'lines')))
+    if (isUnder) last.text += `${'\n'.repeat(blanks + 1)}${line}`
+    else blocks.push({ text: line, isApart: blanks > 0 && last !== undefined, kind })
+    if (marks !== null) fence = marks[1]
+    blanks = 0
+  }
+  return blocks.map(({ text, isApart }) => ({ text, isApart }))
+}
+
+// Return the parts of an answer that User's Qs tells apart, as `piecesOf` draws it:
+// each block of its Markdown, and each row of its tables, its headings included
+function partsOf(text: string, columns: number): Set<string> {
+  const pieces = piecesOf(text, columns, true)
+  return new Set(pieces.flatMap(piece => piece.rows ?? blocksOf(piece.text).map(block => block.text)))
+}
+
+// Return the pieces of an answer with the parts that the user read in another marked read,
+// which User's Qs draws dim, and the rest in full color,
+// or none where no part, or every part, is read, as nothing then tells the change
+export function changedOf(text: string, read: string, columns: number): Piece[] | undefined {
+  const parts = partsOf(read, columns)
+  const pieces = piecesOf(text, columns, false, parts).map(piece =>
+    piece.isGrid
+      ? piece
+      : { ...piece, blocks: blocksOf(piece.text).map(block => ({ ...block, isRead: parts.has(block.text) })) },
+  )
+  const isRead = pieces.flatMap(
+    piece => piece.blocks?.map(block => block.isRead) ?? piece.rows?.map(row => parts.has(row)),
+  )
+  return isRead.includes(true) && isRead.includes(false) ? pieces : undefined
+}
+
+// Return the pieces of an answer to a question the user asked, as User's Qs draws it,
+// with the parts the user read dim, while that answer changed since and is to read;
+// none where it draws whole
+function changedOfOne(one: Question, columns: number): Piece[] | undefined {
+  if (!one.isUsers || !one.isUnread || !one.answer || one.readAnswer === undefined) return undefined
+  return changedOf(one.answer, one.readAnswer, columns)
 }
 
 // Return a text's characters serialized, its quotes and escapes included
@@ -735,11 +834,13 @@ function sizeOf(text: string): number {
 // more for an open question, which draws its options, `All` where it takes several,
 // its field and its Send, for an answered one of User's Qs, which draws its box,
 // and for one that draws its answer in Markdown,
-// beside its check mark in Claude's Qs, and in User's Qs with its box a button
+// beside its check mark in Claude's Qs, and in User's Qs with its box a button,
+// and its blocks each in a box of its own where it draws what changed since the user read it
 export function lengthOf(one: Question, columns: number): number {
   const isOpen = one.answer === undefined
   const answered =
-    one.answer && !one.isSent ? piecesOf(one.answer, one.isUsers ? columns : columns - 2, !one.isUnread) : []
+    changedOfOne(one, columns) ??
+    (one.answer && !one.isSent ? piecesOf(one.answer, one.isUsers ? columns : columns - 2, !one.isUnread) : [])
   const about = one.about && one.call === undefined ? piecesOf(one.about, columns, !isOpen && !one.isUnread) : []
   const pieces = [...answered, ...about]
   const textOf = (drawn: Piece[], text?: string) =>
@@ -754,6 +855,7 @@ export function lengthOf(one: Question, columns: number): number {
     (answered.length > 0 ? 300 : 0) +
     (about.length > 0 ? 150 : 0) +
     80 * pieces.length +
+    160 * pieces.reduce((sum, piece) => sum + (piece.blocks?.length ?? 0), 0) +
     (one.askedAt === undefined && !one.isRewound ? 0 : 300) +
     runs.reduce((sum, run) => sum + (isStyled(run) ? 80 : 0) + (run.href === undefined ? 0 : 80 + sizeOf(run.href)), 0)
   return texts.reduce((sum, text) => sum + (text === undefined ? 0 : sizeOf(text)), 0) + marks
@@ -889,21 +991,23 @@ function drawHeading(
 
 // Draw Markdown as Claude Code draws a reply,
 // in the pieces `piecesOf` gives it in the columns given,
+// or those given, as of an answer drawn with the parts the user read dim, each block on its own,
 // and each grid among them as text, in its runs' styles and with their links
 function drawMarkdown(
   { Box, Text, Markdown, Link }: Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdown' | 'Link'>,
   text: string,
   columns: number,
   isDim: boolean,
+  changed?: Piece[],
 ) {
   return (
     <Box flexDirection="column" gap={1}>
-      {piecesOf(text, columns, isDim).map(piece =>
+      {(changed ?? piecesOf(text, columns, isDim)).map(piece =>
         piece.isGrid ? (
           <Text dimColor={isDim}>
             {(piece.runs ?? []).map(run => {
               const styled = isStyled(run) ? (
-                <Text bold={run.isBold} italic={run.isItalic} strikethrough={run.isStruck}>
+                <Text bold={run.isBold} italic={run.isItalic} strikethrough={run.isStruck} dimColor={run.isDim}>
                   {run.text}
                 </Text>
               ) : (
@@ -914,8 +1018,16 @@ function drawMarkdown(
               return <Link href={run.href}>{styled}</Link>
             })}
           </Text>
-        ) : (
+        ) : piece.blocks === undefined ? (
           <Markdown text={piece.text} dimColor={isDim} />
+        ) : (
+          <Box flexDirection="column">
+            {piece.blocks.map(block => (
+              <Box marginTop={block.isApart ? 1 : 0}>
+                <Markdown text={block.text} dimColor={block.isRead === true} />
+              </Box>
+            ))}
+          </Box>
         ),
       )}
     </Box>
@@ -1373,7 +1485,9 @@ async function markRead($: EngineInterface, drawn: Question[], isRead: boolean):
   const isUnread = isRead ? undefined : true
   const isAsDrawn = (one: Question) =>
     byId.get(one.id)?.answer === one.answer && byId.get(one.id)?.question === one.question
-  await setList($, held => held.map(one => (one.answer && isAsDrawn(one) ? definedOf({ ...one, isUnread }) : one)))
+  await setList($, held =>
+    held.map(one => (one.answer && isAsDrawn(one) ? definedOf({ ...one, isUnread, readAnswer: undefined }) : one)),
+  )
 }
 
 // Send the answer the user gave in the pane to the question of the ID given, as the user's prompt,
@@ -1934,7 +2048,8 @@ export const register: Register = on => {
                 one.about !== '' &&
                 drawMarkdown({ Box, Text, Markdown, Link }, one.about, columns, isRead)}
               {one.answer === '' && <Text dimColor={isRead}>Answered</Text>}
-              {one.answer && drawMarkdown({ Box, Text, Markdown, Link }, one.answer, columns, isRead)}
+              {one.answer &&
+                drawMarkdown({ Box, Text, Markdown, Link }, one.answer, columns, isRead, changedOfOne(one, columns))}
               {/* Lay the box over the room the question leaves for it, as a Text holds no Button,
                   so that a long question's other lines start at the left edge */}
               <Box position="absolute" top={0} left={0}>

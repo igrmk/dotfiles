@@ -2,7 +2,17 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { lengthOf, mergedOf, piecesOf, promptOf, questionsOf, restoredOf, rewoundOf, timeOf } from './register'
+import {
+  blocksOf,
+  lengthOf,
+  mergedOf,
+  piecesOf,
+  promptOf,
+  questionsOf,
+  restoredOf,
+  rewoundOf,
+  timeOf,
+} from './register'
 
 type Engine = Parameters<TestBody>[0]
 
@@ -392,6 +402,85 @@ test("the user's questions show in a pane of their own, with Claude's answers", 
   expect([(await box())?.text, (await box())?.props.dimColor]).toEqual(['[✔]', true])
   expect((await users.find({ type: 'Text', text: /^Why fullscreen\?$/ }))?.props.italic).toBe(true)
   await users.unmount()
+})
+
+test('an answer that changed since the user read it draws what the user read dim, until read', async ($, on) => {
+  engine(on)
+  const mine = { id: 'Q4', question: 'Why fullscreen?', options: [], isUsers: true }
+  const pass = (answer: string, id = 't1') =>
+    $.tool.run({ tool: TOOL, tool_use_id: id, questions: [{ ...mine, answer }] } as never)
+  const first = 'Use the fullscreen renderer.\n\n- It docks the pane.\n- It draws the tabs.'
+  await pass(first)
+  const users = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  const markdowns = async () => (await users.findAll({ type: 'Markdown' })).map(one => [one.text, one.props.dimColor])
+  // An answer the user has yet to read draws whole, in full color
+  expect(await markdowns()).toEqual([[first, false]])
+  await users.press({ key: 'Q4:read' })
+  // Its blocks that the user read draw dim, and the changed ones in full color
+  await pass('Use the fullscreen renderer.\n\n- It docks the pane.\n- It draws the tabs in color.\n\nRestart.', 't2')
+  expect(await markdowns()).toEqual([
+    ['Use the fullscreen renderer.', true],
+    ['- It docks the pane.', true],
+    ['- It draws the tabs in color.', false],
+    ['Restart.', false],
+  ])
+  // Changed again before the user reads it, it draws what changed since the answer the user read
+  const third = 'Use the fullscreen renderer.\n\n- It docks the pane.\n- It draws the tabs in color.\n\nRestart once.'
+  await pass(third, 't3')
+  expect(await markdowns()).toEqual([
+    ['Use the fullscreen renderer.', true],
+    ['- It docks the pane.', true],
+    ['- It draws the tabs in color.', false],
+    ['Restart once.', false],
+  ])
+  // Once read, it draws whole and dim
+  await users.press({ key: 'Q4:read' })
+  expect(await markdowns()).toEqual([[third, true]])
+  // A changed table draws the rows the user read dim, with its rules,
+  // and the changed ones in full color
+  await pass('| Model | Price |\n| --- | --- |\n| Opus | $5 |\n| Haiku | $1 |', 't4')
+  await users.press({ key: 'Q4:read' })
+  await pass('| Model | Price |\n| --- | --- |\n| Opus | $5 |\n| Haiku | $2 |', 't5')
+  const grid = await users.find({ type: 'Text', text: /^┌/ })
+  expect(grid?.props.dimColor).toBe(false)
+  expect(grid?.text).toContain('│ Haiku │ $2    │')
+  const dim = (await users.findAll({ type: 'Text' })).filter(one => one.props.dimColor === true).map(one => one.text)
+  const rows = dim.filter(text => text.includes('│'))
+  expect(rows.join('')).toContain('│ Opus  │ $5    │')
+  expect(rows.join('')).not.toContain('Haiku')
+  await users.unmount()
+})
+
+test('an answer keeps the one the user read while it is to read', async () => {
+  const mine = { id: 'Q4', question: 'Why fullscreen?', options: [], isUsers: true, answer: 'A.' }
+  const changed = mergedOf([mine], [{ ...mine, answer: 'B.' }], 0)
+  expect(changed[0]).toMatchObject({ answer: 'B.', isUnread: true, readAnswer: 'A.' })
+  expect(mergedOf(changed, [{ ...mine, answer: 'C.' }], 0)[0]).toMatchObject({ answer: 'C.', readAnswer: 'A.' })
+  // One back to the answer the user read, or a first answer, has nothing to draw as changed
+  expect(mergedOf(changed, [mine], 0)[0]?.readAnswer).toBeUndefined()
+  expect(mergedOf([], [mine], 0)[0]?.readAnswer).toBeUndefined()
+  // A question reworded with the same answer has nothing changed in its answer
+  expect(mergedOf([mine], [{ ...mine, question: 'Why?' }], 0)[0]?.readAnswer).toBeUndefined()
+  // A read answer kept in the transcript goes with the mark that it is to read
+  expect(questionsOf([{ ...changed[0], isUnread: undefined }], true)[0]?.readAnswer).toBeUndefined()
+  expect(questionsOf([changed[0]], true)[0]?.readAnswer).toBe('A.')
+})
+
+test('Markdown splits into blocks: code whole, headings, list items with the lines under them, paragraphs', async () => {
+  const text = 'Intro:\n- a\n  - nested\n- b\n\n```\ncode\n\nmore\n```\n# H\ntext\nlazy'
+  expect(blocksOf(text)).toEqual([
+    { text: 'Intro:', isApart: false },
+    { text: '- a\n  - nested', isApart: false },
+    { text: '- b', isApart: false },
+    { text: '```\ncode\n\nmore\n```', isApart: true },
+    { text: '# H', isApart: false },
+    { text: 'text\nlazy', isApart: false },
+  ])
+  // A paragraph indented under a list item past an empty line stays with it
+  expect(blocksOf('- a\n\n  more\n\nnext')).toEqual([
+    { text: '- a\n\n  more', isApart: false },
+    { text: 'next', isApart: true },
+  ])
 })
 
 test("Claude's texts draw as Markdown, with a table too wide for the pane wrapped, or else as a list", async ($, on) => {

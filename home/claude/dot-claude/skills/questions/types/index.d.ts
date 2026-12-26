@@ -32,6 +32,9 @@ export type Question = {
   // Whether the user has yet to read its answer, for one the user asked,
   // until the user marks it read in the pane
   isUnread?: boolean
+  // The answer the user last read, while the answer that changed since is to read,
+  // for User's Qs to draw the parts of it the user read dim, and the rest in full color
+  readAnswer?: string
   // The call auto mode blocked, for a question the plugin put to the user about it:
   // its tool and the SHA-256 of its input as JSON, its fields in a set order,
   // but for the description Claude gave a Bash command,

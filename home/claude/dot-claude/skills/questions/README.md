@@ -85,7 +85,12 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   as the plugin cannot tell what the user has read, in the pane or in the chat.
   Marking one read moves nothing in a pane that draws all its questions,
   and `Read all` stays, checked, with nothing to read.
-  One passed again with another answer is unread again.
+  One passed again with another answer is unread again,
+  and until the user reads it, draws dim the parts the user read of the answer before,
+  as its paragraphs, list items, headings, code blocks and table rows with the table's rules,
+  and in full color the rest, which changed,
+  as Claude Code draws a block of Markdown in one color, dim or not.
+  It draws whole where nothing, or everything, of it was read.
   A question whose answer Claude still owes has `[●]` in front of it, in the warning color,
   as a box with nothing to mark read,
   whose dot spins while Claude's turn runs, in the terminal.
