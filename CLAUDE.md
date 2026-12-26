@@ -18,6 +18,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Prefer one-line imperative comments (e.g. `# Disable dragging to prevent tab detaches`)
 - When adding a key binding for macOS or Linux, add its counterpart for the other,
   even if it replaces a default (e.g. kitty's `cmd+]` and `ctrl+shift+]`)
+- Prefer glyphs that JetBrains Mono has, as kitty draws any other from a fallback font:
+  check one with `fc-list ":charset=<its hex code>" family`
 
 ## Installing tools
 
