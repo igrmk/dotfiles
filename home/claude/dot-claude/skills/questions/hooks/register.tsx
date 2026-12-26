@@ -217,7 +217,7 @@ const INPUT_SCHEMA = {
             type: 'string',
             description:
               'What it is about, in a sentence or two, so that it reads without scrolling back, ' +
-              'in Markdown, which the pane draws as it draws a reply',
+              'in Markdown, which the pane draws as it draws a reply, and pictures as the answer has them',
           },
           options: {
             type: 'array',
@@ -245,7 +245,9 @@ const INPUT_SCHEMA = {
               'Its answer, for a question answered in the chat, which the pane shows: ' +
               "for a question the user asked, Claude's answer in a sentence or two, " +
               'or as long as it takes where the question asks for more, ' +
-              'with a list or a table where it has several parts, in Markdown, which the pane draws as it draws a reply; ' +
+              'with a list or a table where it has several parts, in Markdown, which the pane draws as it draws a reply, ' +
+              'and a picture where one says it better, a PNG file on this machine, ' +
+              'as a paragraph of its own: `![what it shows](/its/absolute/path.png)`; ' +
               'empty for one no longer to answer',
           },
         },
@@ -528,8 +530,23 @@ type Run = { text: string; isBold?: boolean; isItalic?: boolean; isStruck?: bool
 
 // A part of what Claude wrote and the pane draws:
 // Markdown, or a pipe table's grid drawn as text, with its runs and its rows, its headings first,
+// or a picture,
 // and for an answer drawn with the parts the user read dim, the blocks of its Markdown
-type Piece = { isGrid: boolean; text: string; runs?: Run[]; rows?: string[]; blocks?: Block[] }
+type Piece = { isGrid: boolean; text: string; runs?: Run[]; rows?: string[]; blocks?: Block[]; picture?: Picture }
+
+// A picture a text names, by the path of its file and what it shows
+type Picture = { path: string; alt: string }
+
+// A picture's size in pixels, and the version of its file,
+// which a redraw reads again once it changes
+type PictureSize = { width: number; height: number; generation: number }
+
+// The pictures a pane draws: the size of each, by its path, where the pane read a PNG there,
+// the size of a cell in pixels and the most rows a picture takes
+type Pictures = { sizes: Map<string, PictureSize>; cell: { width: number; height: number }; rows: number }
+
+// The elements that draw Markdown, and the pictures it may name
+type Drawing = Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdown' | 'Link' | 'Image'> & { pictures: Pictures }
 
 // A block of Markdown, with whether an empty line stands before it, whether the user read it,
 // and the Markdown it draws as on its own, where that is not its text
@@ -905,6 +922,18 @@ function contentOf(rest: string, isBreak = BREAK.test(rest)): number | undefined
 // A table's delimiter row, which tells its head from its rows
 const DELIMITER_ROW = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/
 
+// A line of Markdown's image alone, `![alt](path)`, of a file by its absolute path,
+// in angle brackets where it holds a space or a parenthesis, with a title or none
+const PICTURE =
+  /^ {0,3}!\[((?:\\.|[^\\\]\n])*)\]\( *(?:<(\/[^<>\n]*)>|(\/[^\s()<>]*))(?: +(?:"[^"\n]*"|'[^'\n]*'))? *\) *$/
+
+// Return the picture a line names alone, if it does, with the escapes of what it shows taken out
+function pictureOf(line: string): Picture | undefined {
+  const match = PICTURE.exec(line)
+  const path = match?.[2] ?? match?.[3]
+  return match === null || path === undefined ? undefined : { path, alt: (match[1] ?? '').replace(/\\(.)/g, '$1') }
+}
+
 // Return the pieces that draw Markdown:
 // its text, and on the terminal, whose pane gives the columns,
 // each pipe table that a dim text holds, or that is wider than the columns given, as a grid,
@@ -915,7 +944,8 @@ const DELIMITER_ROW = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/
 // and as the terminal draws a table bright whatever its Markdown's dimness;
 // a table whose longest words leave its columns too little room as a list of its rows,
 // each by its first cell, with its other cells under it, each by its column's heading,
-// or with no rows, as a list of its headings.
+// or with no rows, as a list of its headings;
+// and each picture that is a paragraph of its own, out of code and of list items.
 // A text that may define a link's target draws as written, in one piece, its tables too,
 // as a link draws to its target only in the piece that defines it.
 // A table ends at a line with no pipe or one that starts another block, as a heading does,
@@ -1050,7 +1080,17 @@ export function piecesOf(text: string, columns: number, isDim: boolean, isRead?:
       isCode = isIndented || fence !== undefined
     }
     const isHeading: boolean = /^ {0,3}#{1,6}(\s|$)/.test(expanded) || (isTextBefore && /^ {0,3}=+\s*$/.test(expanded))
+    const isTextAbove = isTextBefore
     isTextBefore = !isBlank && !isCode && !isBreak && !isHeading && (!isItem || emptyBefore === undefined)
+    // Draw a picture that is a paragraph of its own, out of code and of list items,
+    // as one in a paragraph with other lines is a word of its text
+    const picture = isCode || isTextAbove || items.length > 0 ? undefined : pictureOf(line)
+    const below = lines[at + 1] ?? ''
+    if (picture !== undefined && (below.trim() === '' || isBlock(below))) {
+      flush()
+      pieces.push({ isGrid: false, text: line.trim(), picture })
+      continue
+    }
     const head = cellsOf(line)
     const rule = lines[at + 1] ?? ''
     if (isCode || !line.includes('|') || !isRule(rule) || cellsOf(rule).length !== head.length) {
@@ -1332,6 +1372,7 @@ function startsWithParagraph(text: string): boolean {
   const [head = '', ...rest] = first?.text.split('\n') ?? []
   return (
     first?.kind === 'lines' &&
+    !(rest.length === 0 && PICTURE.test(head)) &&
     !/^ {0,3}(>|\[[^\]]*\]:)/.test(head) &&
     !HTML.test(head) &&
     !(head.includes('|') && DELIMITER_ROW.test(rest[0] ?? '')) &&
@@ -1364,7 +1405,8 @@ function sizeOf(text: string): number {
 // its field and its Send, for an answered one of User's Qs, which draws its box,
 // and for one that draws its answer in Markdown,
 // with its marks, and in User's Qs with its box a button,
-// and its blocks each in a box of its own where it draws what changed since the user read it
+// and its blocks each in a box of its own where it draws what changed since the user read it,
+// and each picture it draws, with its path and what it shows, or its path in place of that
 export function lengthOf(one: Question, columns: number): number {
   const isOpen = one.answer === undefined
   const answered =
@@ -1396,6 +1438,7 @@ export function lengthOf(one: Question, columns: number): number {
     (about.length > 0 ? 300 : 0) +
     80 * pieces.length +
     160 * pieces.reduce((sum, piece) => sum + (piece.blocks?.length ?? 0), 0) +
+    pieces.reduce((sum, { picture }) => sum + (picture ? 250 + sizeOf(picture.path) * 2 + sizeOf(picture.alt) : 0), 0) +
     (one.askedAt === undefined && !one.isRewound ? 0 : 300) +
     runs.reduce((sum, run) => sum + (isStyled(run) ? 80 : 0) + (run.href === undefined ? 0 : 80 + sizeOf(run.href)), 0)
   return texts.reduce((sum, text) => sum + (text === undefined ? 0 : sizeOf(text)), 0) + marks
@@ -1578,18 +1621,15 @@ function drawHeading(
 // Draw Markdown as Claude Code draws a reply,
 // in the pieces `piecesOf` gives it in the columns given,
 // or those given, as of an answer drawn with the parts the user read dim, each block on its own,
-// and each grid among them as text, in its runs' styles and with their links
-function drawMarkdown(
-  { Box, Text, Markdown, Link }: Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdown' | 'Link'>,
-  text: string,
-  columns: number,
-  isDim: boolean,
-  changed?: Piece[],
-) {
+// each grid among them as text, in its runs' styles and with their links, and each picture
+function drawMarkdown(drawing: Drawing, text: string, columns: number, isDim: boolean, changed?: Piece[]) {
+  const { Box, Text, Markdown, Link } = drawing
   return (
     <Box flexDirection="column" gap={1}>
       {(changed ?? piecesOf(text, columns, isDim)).map(piece =>
-        piece.isGrid ? (
+        piece.picture !== undefined ? (
+          drawPicture(drawing, piece.picture, columns)
+        ) : piece.isGrid ? (
           <Text dimColor={isDim}>
             {(piece.runs ?? []).map(run => {
               const styled = isStyled(run) ? (
@@ -1620,20 +1660,94 @@ function drawMarkdown(
   )
 }
 
+// Draw a picture in the cells its pixels fill:
+// as many columns as its width takes, those given at most,
+// and as many rows as keep its shape, the pane's at most, with fewer columns past those,
+// or what it shows, dim, where the pane read no PNG at its path, or draws no picture,
+// as the terminal draws a picture where it draws none, and its path where it shows nothing
+function drawPicture({ Text, Image, pictures }: Drawing, picture: Picture, columns: number) {
+  const alt = picture.alt.trim() === '' ? picture.path : picture.alt
+  const size = pictures.sizes.get(picture.path)
+  if (size === undefined || !Number.isFinite(columns)) return <Text dimColor>{alt}</Text>
+  const { cell } = pictures
+  let wide = Math.max(1, Math.min(columns, 255, Math.ceil(size.width / cell.width)))
+  let tall = Math.max(1, Math.round((wide * cell.width * size.height) / (size.width * cell.height)))
+  const most = Math.max(1, Math.min(255, pictures.rows))
+  if (tall > most) {
+    wide = Math.max(1, Math.round((wide * most) / tall))
+    tall = most
+  }
+  const source = { file: picture.path, format: 'png', generation: size.generation } as const
+  return <Image source={source} columns={wide} rows={tall} alt={alt} />
+}
+
+// The size of a cell in pixels where the terminal tells none, as in tmux
+const CELL = { width: 8, height: 16 }
+
+// The first bytes of a PNG file: its signature, then its first chunk, the header,
+// by its length and its type, then the picture's width and height
+const PNG_START = /^89504e470d0a1a0a.{8}49484452(.{8})(.{8})/
+
+// The digits of base64, by their values
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+// Return the bytes that a base64 text holds, as hex
+function hexOf(base64: string): string {
+  const bits = [...base64.replace(/=+$/, '')].map(digit => BASE64.indexOf(digit).toString(2).padStart(6, '0')).join('')
+  const bytes = bits.slice(0, bits.length - (bits.length % 8)).match(/.{8}/g) ?? []
+  return bytes.map(byte => parseInt(byte, 2).toString(16).padStart(2, '0')).join('')
+}
+
+// The sizes of the pictures read, by path, with when each file changed last,
+// so that a drawing reads a file again only once it changes; none for a file that holds no PNG
+const readSizes = new Map<string, { mtimeMs: number; size?: PictureSize }>()
+
+// Return the size of the PNG at a path, if a PNG is there and the plugin may read it
+async function pictureSizeOf($: EngineInterface, path: string): Promise<PictureSize | undefined> {
+  try {
+    const { kind, mtimeMs } = await $.fs.stat(path)
+    if (kind !== 'file') return undefined
+    const known = readSizes.get(path)
+    if (known?.mtimeMs === mtimeMs) return known.size
+    const read = await $.fs.read(path, { as: 'bytes', length: 24 })
+    const start = PNG_START.exec(hexOf(typeof read === 'string' ? '' : read.base64))
+    const [width, height] = [start?.[1], start?.[2]].map(hex => (hex === undefined ? 0 : parseInt(hex, 16)))
+    const size =
+      width !== undefined && height !== undefined && width > 0 && height > 0
+        ? { width, height, generation: Math.round(mtimeMs) }
+        : undefined
+    readSizes.set(path, { mtimeMs, size })
+    return size
+  } catch {
+    return undefined
+  }
+}
+
+// Return the pictures that what the questions are about and their answers name,
+// each with its size, in the rows given, where the pane draws on the terminal,
+// as another surface draws what a picture shows in its place
+async function picturesOf($: EngineInterface, list: Question[], rows: number | undefined): Promise<Pictures> {
+  const sizes = new Map<string, PictureSize>()
+  if (rows === undefined) return { sizes, cell: CELL, rows: 0 }
+  const { value: cell } = await $.state.get({ plugin: 'engine', key: 'cellPixels' }).catch(() => ({ value: undefined }))
+  const lines = list.flatMap(one => [one.about, one.answer].flatMap(text => (text ?? '').split('\n')))
+  const paths = new Set(lines.flatMap(line => pictureOf(line)?.path ?? []))
+  await Promise.all(
+    [...paths].map(async path => {
+      const size = await pictureSizeOf($, path)
+      if (size !== undefined) sizes.set(path, size)
+    }),
+  )
+  return { sizes, cell: cell ?? CELL, rows }
+}
+
 // Draw a text as Markdown after its mark, which starts its first paragraph,
 // or goes on the line above where the text starts with anything else,
 // the mark dim along with the text, or else in the color of a question's chip,
 // laid over the mark the Markdown draws, as Markdown takes no color for a part of it
-function drawMarked(
-  elements: Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdown' | 'Link'>,
-  mark: string,
-  text: string,
-  columns: number,
-  isDim: boolean,
-  changed?: Piece[],
-) {
-  const { Box, Text } = elements
-  const drawn = drawMarkdown(elements, markedOf(text, mark), columns, isDim, changed)
+function drawMarked(drawing: Drawing, mark: string, text: string, columns: number, isDim: boolean, changed?: Piece[]) {
+  const { Box, Text } = drawing
+  const drawn = drawMarkdown(drawing, markedOf(text, mark), columns, isDim, changed)
   if (!startsWithParagraph(text)) return [drawMark({ Text }, mark, isDim), drawn]
   if (isDim) return drawn
   return (
@@ -2992,10 +3106,12 @@ export const register: Register = on => {
   // and for a read one's other tables, drawn dim as grids of text;
   // a text that may define a link's target draws as written, its tables too, per piecesOf
   on('ui.render', { component: 'Pane', requestId: USERS.id }, async ($, e) => {
-    const { Box, Text, Button, Markdown, Link } = $.ui.resolve(e)
+    const { Box, Text, Button, Markdown, Link, Image } = $.ui.resolve(e)
     const Client = e.surface === 'terminal' ? $.ui.resolve(e).Client : undefined
     const columns = e.surface === 'terminal' ? e.props.bodyColumns : Infinity
     const list = sideOf(await read($, questions), USERS)
+    const rows = e.surface === 'terminal' ? e.props.scroll.bodyRows : undefined
+    const drawing = { Box, Text, Markdown, Link, Image, pictures: await picturesOf($, list, rows) }
     const now = await $.clock.now()
     columnsOf.set(USERS.id, columns)
     const { shown, left } = shownOf(list, columns)
@@ -3030,17 +3146,9 @@ export const register: Register = on => {
               {drawHeading({ Box, Text }, one, isRead, now, ' '.repeat(boxOf(isRead).length + 1))}
               {one.about !== undefined &&
                 one.about !== '' &&
-                drawMarked({ Box, Text, Markdown, Link }, ABOUT_MARK, one.about, columns, isRead)}
+                drawMarked(drawing, ABOUT_MARK, one.about, columns, isRead)}
               {one.answer === '' && <Text dimColor={isRead}>{drawMark({ Text }, ANSWER_MARK, isRead)} Answered</Text>}
-              {one.answer &&
-                drawMarked(
-                  { Box, Text, Markdown, Link },
-                  ANSWER_MARK,
-                  one.answer,
-                  columns,
-                  isRead,
-                  changedOfOne(one, columns),
-                )}
+              {one.answer && drawMarked(drawing, ANSWER_MARK, one.answer, columns, isRead, changedOfOne(one, columns))}
               {/* Lay the box over the room the question leaves for it, as a Text holds no Button,
                   so that a long question's other lines start at the left edge */}
               <Box position="absolute" top={0} left={0}>
@@ -3082,12 +3190,14 @@ export const register: Register = on => {
   // a text that may define a link's target, per piecesOf, the answers the user sent from the pane,
   // and the plugin's own text of a blocked call, whose command's `*` or `#` would read as Markdown
   on('ui.render', { component: 'Pane', requestId: CLAUDES.id }, async ($, e) => {
-    const { Box, Text, Button, Input, Markdown, Link } = $.ui.resolve(e)
+    const { Box, Text, Button, Input, Markdown, Link, Image } = $.ui.resolve(e)
     // The conversation drawn, as it stood before the reads, so that a clear during them leaves
     // the drawing's controls dead, and the next drawing, which the clear's writes bring, draws it
     const at = conversation
     const columns = e.surface === 'terminal' ? e.props.bodyColumns : Infinity
     const list = sideOf(await read($, questions), CLAUDES)
+    const rows = e.surface === 'terminal' ? e.props.scroll.bodyRows : undefined
+    const drawing = { Box, Text, Markdown, Link, Image, pictures: await picturesOf($, list, rows) }
     const now = await $.clock.now()
     const picked = await read($, picks)
     const text = await read($, typed)
@@ -3200,7 +3310,7 @@ export const register: Register = on => {
                 {one.about !== undefined &&
                   one.about !== '' &&
                   (one.call === undefined ? (
-                    drawMarked({ Box, Text, Markdown, Link }, ABOUT_MARK, one.about, columns, true)
+                    drawMarked(drawing, ABOUT_MARK, one.about, columns, true)
                   ) : (
                     <Text dimColor>
                       {ABOUT_MARK} {one.about}
@@ -3211,7 +3321,7 @@ export const register: Register = on => {
                     {ANSWER_MARK} {one.answer === '' ? 'Answered' : one.answer}
                   </Text>
                 ) : (
-                  drawMarked({ Box, Text, Markdown, Link }, ANSWER_MARK, one.answer, columns, true)
+                  drawMarked(drawing, ANSWER_MARK, one.answer, columns, true)
                 )}
               </Box>
             )
@@ -3238,7 +3348,7 @@ export const register: Register = on => {
               {one.call === undefined &&
                 one.about !== undefined &&
                 one.about !== '' &&
-                drawMarked({ Box, Text, Markdown, Link }, ABOUT_MARK, one.about, columns, false)}
+                drawMarked(drawing, ABOUT_MARK, one.about, columns, false)}
               <Box flexDirection="column">
                 {one.multiSelect && one.options.length > 1 && (
                   <Button

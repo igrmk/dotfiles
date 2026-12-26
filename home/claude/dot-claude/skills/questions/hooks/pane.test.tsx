@@ -1063,6 +1063,135 @@ test('the panes draw an answer after an arrow, and what its question is about af
   await claudes.unmount()
 })
 
+test('the panes draw a picture that a paragraph of its own names, in the cells its pixels fill', async ($, on) => {
+  engine(on)
+  // Write bytes as base64
+  const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  const base64Of = (bytes: number[]) => {
+    const bits = bytes.map(byte => byte.toString(2).padStart(8, '0')).join('')
+    const sixes = bits.padEnd(Math.ceil(bits.length / 6) * 6, '0').match(/.{6}/g) ?? []
+    return sixes
+      .map(six => digits[parseInt(six, 2)])
+      .join('')
+      .padEnd(Math.ceil(bytes.length / 3) * 4, '=')
+  }
+  // The first bytes of a PNG of the size given: its signature, then its header's length and type
+  const pngOf = (width: number, height: number) => {
+    const bytes = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]
+    for (const value of [width, height])
+      bytes.push(value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255)
+    return base64Of(bytes)
+  }
+  // The files, by path, with when each changed last, and the paths read, in order
+  const files = new Map([
+    ['/pics/wide.png', { mtimeMs: 1000.4, bytes: pngOf(1600, 480) }],
+    ['/pics/small.png', { mtimeMs: 2000, bytes: pngOf(40, 20) }],
+    ['/pics/tall one.png', { mtimeMs: 3000, bytes: pngOf(100, 2000) }],
+    [
+      '/pics/note.txt',
+      { mtimeMs: 4000, bytes: base64Of([...'Not a picture at all.'].map(char => char.charCodeAt(0))) },
+    ],
+  ])
+  const reads: string[] = []
+  on('fs.stat', (_, e) => {
+    const file = files.get(e.path)
+    if (file === undefined) throw new Error(`${e.path} failed: ENOENT`)
+    return { value: { kind: 'file', size: 24, mtimeMs: file.mtimeMs, isLink: false, version: '1' } } as never
+  })
+  on('fs.read', (_, e) => {
+    reads.push(e.path)
+    return { value: { base64: files.get(e.path)?.bytes ?? '' } } as never
+  })
+  on(
+    'state.get',
+    { plugin: 'engine', key: 'cellPixels' },
+    () => ({ value: { value: { width: 10, height: 20 } } }) as never,
+  )
+  await drawBand($, true)
+  const answer = [
+    '![the wide one](/pics/wide.png)',
+    '',
+    '![](/pics/small.png "A title")',
+    '',
+    '![the tall \\] one](</pics/tall one.png>)',
+    '',
+    '![the missing one](/pics/missing.png)',
+    '',
+    '![the text](/pics/note.txt)',
+    '',
+    '![the one above a heading](/pics/wide.png)',
+    '## After',
+    '',
+    'In a paragraph:',
+    '![the wide one](/pics/wide.png)',
+    '',
+    '```',
+    '![the wide one](/pics/wide.png)',
+    '```',
+    '',
+    '![a relative one](wide.png)',
+    '',
+    '- ![in a list](/pics/wide.png)',
+  ].join('\n')
+  const asked = { id: 'Q1', question: 'Which?', options: [], isUsers: true, answer }
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [asked] } as never)
+  const users = { ...PANE, requestId: 'questions-users', surface: 'terminal' } as const
+  let ui = await $.ui.mount(users)
+  const images = async (drawn: typeof ui) =>
+    (await drawn.findAll({ type: 'Image' })).map(one => [
+      (one.props.source as { file: string }).file,
+      one.props.columns,
+      one.props.rows,
+      one.props.alt,
+    ])
+  // Each picture takes as many columns as its pixels fill, the pane's 60 at most,
+  // and as many rows as keep its shape, the pane's 40 at most, with fewer columns past those
+  expect(await images(ui)).toEqual([
+    ['/pics/wide.png', 60, 9, 'the wide one'],
+    ['/pics/small.png', 4, 1, '/pics/small.png'],
+    ['/pics/tall one.png', 4, 40, 'the tall ] one'],
+    ['/pics/wide.png', 60, 9, 'the one above a heading'],
+  ])
+  // The answer's mark goes on the line above a picture that starts it
+  expect(await ui.find({ type: 'Text', text: '⇒' })).toBeDefined()
+  // What a picture shows draws dim in its place where no PNG is at its path
+  for (const alt of ['the missing one', 'the text']) {
+    expect((await ui.find({ type: 'Text', text: alt }))?.props.dimColor).toBe(true)
+  }
+  // A picture in a paragraph with other lines, in code, in a list item or by a relative path
+  // draws as Markdown, with the text around it
+  const rest = answer.slice(answer.indexOf('## After'))
+  expect((await ui.findAll({ type: 'Markdown' })).map(one => one.props.text)).toEqual([rest])
+  // Each file is read once, as it changed last, by its time,
+  // which tells the terminal the picture
+  expect(reads.toSorted()).toEqual(['/pics/note.txt', '/pics/small.png', '/pics/tall one.png', '/pics/wide.png'])
+  expect((await ui.find({ type: 'Image' }))?.props.source).toEqual({
+    file: '/pics/wide.png',
+    format: 'png',
+    generation: 1000,
+  })
+  await ui.unmount()
+  ui = await $.ui.mount(users)
+  expect(reads).toHaveLength(4)
+  // and read again once it changes
+  files.set('/pics/wide.png', { mtimeMs: 5000, bytes: pngOf(800, 800) })
+  await ui.unmount()
+  ui = await $.ui.mount(users)
+  expect(reads).toHaveLength(5)
+  expect((await images(ui))[0]).toEqual(['/pics/wide.png', 60, 30, 'the wide one'])
+  expect((await ui.find({ type: 'Image' }))?.props.source).toEqual({
+    file: '/pics/wide.png',
+    format: 'png',
+    generation: 5000,
+  })
+  await ui.unmount()
+  // Another surface draws what each picture shows in its place
+  const desktop = await $.ui.mount({ ...users, surface: 'desktop' })
+  expect(await desktop.findAll({ type: 'Image' })).toEqual([])
+  expect((await desktop.find({ type: 'Text', text: 'the wide one' }))?.props.dimColor).toBe(true)
+  await desktop.unmount()
+})
+
 test('a grid counts an emoji or a CJK character as the two columns the terminal draws it in', async ($, on) => {
   engine(on)
   await drawBand($, true)

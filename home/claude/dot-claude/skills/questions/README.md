@@ -86,6 +86,18 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   The headers, the questions and the options draw as written,
   as do the answers the user sends from the pane, while the model passes them unchanged,
   and the plugin's own text of a blocked call, whose command's `*` or `#` would read as Markdown.
+- A picture draws in both panes where a text names a PNG file by its absolute path
+  in a paragraph of its own, out of code and of list items,
+  as `![the chart](/tmp/chart.png)` does,
+  or `![the chart](</tmp/my chart.png>)` for a path with a space,
+  as the tool's description asks the model.
+  It draws as wide as its pixels take, the pane's width at most,
+  and as tall as keeps its shape, the pane's height at most, with less width past that,
+  on a terminal that draws a picture from its file, as kitty and Ghostty do.
+  Elsewhere, and where the plugin reads no PNG at the path, as at a missing file or another format,
+  what it shows draws dim in its place, or its path where it shows nothing.
+  The pane reads the file again once it changes,
+  but only as it draws, which it does once its questions change or the pane does.
 - A question the model passes with an answer counts as answered,
   as with Claude's answer to each question the user asked,
   and one passed with an empty answer, as one no longer to answer, shows as just answered.
