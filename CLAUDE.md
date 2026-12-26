@@ -13,6 +13,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Capitalize acronyms and proper nouns in commit messages (e.g., `LSP`, `Python`)
 - Format matrix-like data Go-style: pad columns with spaces so columns start at the same offset
   (e.g. package name and URL pairs in a shell array)
+- In bash and zsh, put a long list of arguments in an array, several to a line,
+  not one per line continued with `\`
 - Prefer one-line imperative comments (e.g. `# Disable dragging to prevent tab detaches`)
 - When adding a key binding for macOS or Linux, add its counterpart for the other,
   even if it replaces a default (e.g. kitty's `cmd+]` and `ctrl+shift+]`)
