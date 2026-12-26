@@ -34,6 +34,8 @@
 - Never add or change a rule in a CLAUDE.md on your own:
   propose the exact text to the user, leaving out what you would do anyway,
   and write it only once the user approves it, never in memory.
+  But if you added a rule within the last 10 prompts,
+  make an obvious fix to it without asking, and report it.
 - Make an obvious fix to your own work and report it, rather than proposing it and waiting.
 - Prefer the simplest solution that works,
   such as asking a session for what it can tell rather than inferring it from its transcript.
