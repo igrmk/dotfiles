@@ -26,16 +26,21 @@ export type Question = {
   // Whether the user sent its answer from the pane, for one Claude asked,
   // which Claude's Qs draws as written, and the model's answers in Markdown
   isSent?: boolean
+  // Whether the answer the user sent from the pane has yet to enter as the user's prompt,
+  // so that a prompt that does not enter, or a list put back before it entered, opens it again
+  isEntering?: boolean
   // Whether the user has yet to read its answer, for one the user asked,
   // until the user marks it read in the pane
   isUnread?: boolean
   // The call auto mode blocked, for a question the plugin put to the user about it:
-  // its tool and the SHA-256 of its input as JSON, but for the description Claude gave its command,
+  // its tool and the SHA-256 of its input as JSON, its fields in a set order,
+  // but for the description Claude gave a Bash command,
   // as its answer goes as the user's own act, which alone can allow the call
   call?: string
   // The blocked call whole, for a question about one while its answer has yet to enter,
   // which the open question draws and the user's Allow quotes:
-  // its command, after its other fields but its description, or else its input,
+  // its command, after its other fields but a Bash command's description, each as JSON,
+  // or else its input as JSON,
   // as auto mode reads a message as the user's approval only of the exact call it names;
   // none for a call longer than the pane draws whole, as the user approves only what it draws
   quoted?: string
@@ -69,6 +74,8 @@ declare module 'claude-code' {
       dropped: Shaped<Record<string, string[]>>
       // Whether the question dialog is open, where the user answers instead of in the panes
       dialog: Shaped<boolean>
+      // The panes in the order the plugin first found them placed, as their tabs follow it
+      placedOrder: Shaped<string[]>
       // Whether Claude has passed the questions to the tool in this conversation,
       // so that an empty pane means no question rather than none passed yet
       filled: Shaped<boolean>

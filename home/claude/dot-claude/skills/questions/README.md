@@ -14,7 +14,11 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   as the plugin learns them from the session rather than from its transcript,
   and each call costs the model output tokens for what it passes.
   One it leaves out stays as it is.
+  A question needs an ID such as `Q1`, of nine digits at most, and words,
+  so that no ID reads as a field every object has, such as `constructor`:
+  the tool leaves out one that lacks either, and says so, and refuses a call that passes none other.
   The tool is offered to the main conversation alone, which talks with the user,
+  and refuses a call from a subagent,
   and runs with no one asked, as it only draws the panes, in plan mode too,
   unless the organization sets a ceiling on it,
   or a rule, a PreToolUse hook, an option or another plugin asks about it.
@@ -48,12 +52,16 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   by how much more its widest cell needs.
   The terminal sizes a table to its own width, not to a pane's, and the pane would wrap it.
   One whose longest words leave it too little room draws as a list of its rows,
-  each by its first cell, with its other cells under it, each by its column's heading.
+  each by its first cell, with its other cells under it, each by its column's heading,
+  or one with no rows as a list of its headings.
+  A table ends at a line with no pipe or one that starts another block, as a heading does,
+  and none is read in a code block, fenced or indented.
   A dim table that fits draws as a dim grid of text too,
   as in a question answered in Claude's Qs, or read in User's Qs,
   as Claude Code draws a table bright whatever the plugin asks.
   A grid is laid out as Claude Code lays out a table,
-  its cells in their styles and with their links;
+  its cells in their styles and with their links, a link's target with its parentheses,
+  an escaped mark drawn as itself, and underscores marking emphasis only around words;
   another surface draws a table as a reply, as its text need not keep to a grid of cells.
   The headers, the questions and the options draw as written,
   as do the answers the user sends from the pane, while the model passes them unchanged,
@@ -70,6 +78,7 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   passing it then under its number, reworded to cover both, with its answer to both.
   A question the user asked whose words or answer change draws as the newest,
   until a question asked after it, but for one passed with an empty answer,
+  several changed in one call drawing in the order passed, below the new questions passed with them,
   and the list past its bound drops the oldest answers by where they stand, not by their numbers.
 - In User's Qs, each answer is unread until the user marks it read,
   with the box in front of its question, which takes the mark back too, or with `Read all`,
@@ -84,17 +93,20 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   becomes a question in Claude's Qs, headed `[Blocked]`,
   whether to allow it, as the block tells Claude not to ask the user about it,
   and the user may miss it otherwise.
-  It names the call by its tool and, quoted, by the description Claude gave its command
+  It names the call by its tool and, quoted, by the description Claude gave its Bash command
   and its command's start, as two commands may share a description,
   else by its command or input, and by the fields beside a command,
-  and under it says what the call does, in a sentence Haiku writes from its input once it comes,
+  and under it says what the call does, in a sentence Haiku writes from the call once it comes,
   and why the classifier blocked it, and while it is open, the call whole:
-  its command, after the fields beside it, or its input.
+  its command, after the fields beside it, each as JSON, or its input as JSON,
+  so that a line of a field's value reads as no other field.
+  Another tool's description field is part of its input, as it may hold what the call sends.
   A call past 10,000 characters draws cut instead, and offers no Allow,
   as the user approves only what the pane draws.
   Its ID is the highest number with a letter after it, such as `Q3a`, which Claude never takes,
   and the plugin tells Claude that ID.
-  The same call blocked again, whatever the description Claude gave its command and the reason,
+  The same call blocked again, whatever the description Claude gave its command, the reason
+  and the order of its fields,
   makes no second question while the first is open or its answer is still to enter,
   and the open one shows the latest reason.
   Its answer goes as the user's own act, which auto mode reads as the user allowing the call or not,
@@ -103,25 +115,35 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   as auto mode reads a message as the user's approval only of the exact call it names,
   and the question drops the call once the answer enters or the model passes it answered.
   The model passing such a question again changes only its answer,
-  so that the pane draws the call that Allow quotes.
+  so that the pane draws the call that Allow quotes,
+  and passing it open again once the call is gone offers no Allow,
+  as Allow sends the call it quotes.
   Add a rule asks Claude to propose a rule for the user to approve,
-  in `autoMode.allow` of `~/.claude/settings.json`,
-  as the classifier reads `autoMode` from no project settings, keeping `"$defaults"` in the list,
+  in `autoMode.allow` of the user settings, in `$CLAUDE_CONFIG_DIR` where that is set,
+  else in `~/.claude/settings.json`, as the classifier reads `autoMode` from no project settings,
+  leaving `"$defaults"` in the list or out of it as it is, and putting it in a list made anew,
   as one without it drops the built-in rules,
-  and to make the call again once the rule is written, for the classifier to check it again.
+  and to make the call again once the rule is written, for the classifier to check it again,
+  quoting the call whole where the question holds it.
 - A pane's tab counts what waits for the user there:
   the questions to answer in Claude's Qs, and the unread answers in User's Qs.
 - Before a compaction of the main conversation, the plugin tells the summarizer:
   to keep the open questions whole, as the JSON the tool takes, and the highest number used,
   as the model passes an open question again whole once it changes or is answered,
   and numbers a new one after the highest,
+  and the call that each open question of a blocked call puts to the user,
+  whole where the pane has it,
   and which panes with questions are not placed, as the tool's result says.
 - The list lasts with the conversation, as `lasts: "transcript"` keeps it in the transcript file,
   so `--resume` brings the questions back, and `/clear` and another session start without them.
   The plugin keeps up to 90,000 characters of it,
   below the 100,000 past which the engine refuses a kept value,
   and drops the oldest answered questions past that, the unread ones last,
-  counting them in the pane's last line, and leaving them out when the model passes them again.
+  counting them in the pane's last line, and leaving them out when the model passes them again,
+  but for one passed open again, which joins the list again,
+  and their numbers count for the number a new question takes.
+  A question whose answer the user sent stays until the answer enters,
+  and one put back by a resume or a rewind before its answer entered opens again.
 - A rewind brings back the list as it stood then, and keeps the questions that came later,
   or changed later, as they are, marked `rewound` under their time,
   as the user still knows of them though the model no longer does.
@@ -133,6 +155,7 @@ and User's Qs, those the user asked Claude, with Claude's answers.
 - A pane draws its questions newest first, as many as fit in about 90,000 characters serialized,
   below the 100,000 characters serialized that bound a tree:
   the open ones take the room first, then the unread ones, then the other answered ones,
+  each that fits, the text typed in a field included,
   and a last line counts the rest, such as `+20 more answered questions`.
   `Read all` marks the answers drawn, and those left out take their room, still unread.
   An answer marked read with its box may leave such a pane too, its box with it.
@@ -141,6 +164,7 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   and closes once its last question goes, as at `/clear`.
   `/questions` opens both, with or without questions,
   with the tab of Claude's Qs first and shown, as autoreview's commands do for its Cockpit,
+  by the order the plugin found the panes placed in, as tabs follow it,
   raising Claude's Qs with the keys when another tab hides it,
   and the tool opens both when asked to, as when the user asks for the panes.
 - The panes open only in Claude Code's fullscreen renderer, which docks them beside the transcript,
@@ -151,7 +175,8 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   `/questions` in another renderer has the plugin ask Claude, once the command is done,
   as it does to fill the panes, to ask the user the open questions of Claude's,
   each in bold with what it is about and its options,
-  those with a few options in the question dialog, with `All` first where the user may pick several,
+  those with at most three options in the question dialog,
+  with `Decide later` and with `All` first where the user may pick several and it fits,
   and to answer the user's own;
   the tool's result tells Claude the same when Claude asks for the panes there,
   as when the user asks for the questions in words.
@@ -159,18 +184,24 @@ and User's Qs, those the user asked Claude, with Claude's answers.
   so that the model knows the user does not see those questions there.
   When a session with questions turns out to have a pane of them that is not placed,
   as after a resume in another renderer or a narrow terminal,
-  the plugin tells the model so beside the user's next prompt.
+  the plugin tells the model so beside the user's next prompt that enters.
 - The user picks an option with a press or its hotkey,
   one per question, or several where the question takes them, with `All` among them,
   or types an answer in the question's field,
   which stands in for the pick of a question that takes one.
-  An open question keeps its hotkeys while it is drawn, whatever comes above it.
+  An open question keeps its hotkeys while it is drawn, whatever comes above it,
+  and one drawn with fewer keys than its buttons takes the keys freed later.
+  A question keeps its picks and typed text as the model passes it again,
+  but for those of one whose words or way of picking changed, and the picks of an option
+  whose description changed, as it says what the pick means.
   A question's `Send`, or Enter in its field, sends its answer as a prompt of the user's:
   while the session is idle, as the user's own act, which counts as the user's approval,
   as of an action auto mode refused;
   else into the running turn, as a typed prompt goes, which a prompt sent as the user's act cannot.
   The question shows as answered at once, as the prompt enters a running turn only at its next step,
   even in a tool call that lands before it,
-  and is one to answer again, with the answer the user gave, if the prompt does not enter.
+  while the model passes it in the same words,
+  and is one to answer again, with the answer the user gave, if the prompt does not enter,
+  unless the model passed it since, or the conversation ended, as at `/clear`.
   While the question dialog is open, which takes the keys,
   Claude's Qs hides its `Send` buttons and says to answer in the dialog.

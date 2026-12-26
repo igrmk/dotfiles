@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { lengthOf, mergedOf, promptOf, questionsOf, rewoundOf, timeOf } from './register'
+import { lengthOf, mergedOf, piecesOf, promptOf, questionsOf, restoredOf, rewoundOf, timeOf } from './register'
 
 type Engine = Parameters<TestBody>[0]
 
@@ -1849,12 +1849,20 @@ test("a blocked command's other fields make another call, and its line stays und
 
   // A call longer than the pane draws whole draws cut, its fields beside a command first,
   // so that the command's line stays, and says it offers no Allow, which it does not draw
-  await exec({ env: 'x'.repeat(10_000), command: 'rm -rf /srv/data', description: 'Clean the cache' })
-  // Two commands Claude describes alike read apart by their starts, on one line and cut to 80
-  await exec({ command: 'curl -s https://a.example', description: 'Fetch the page' })
-  await exec({ command: `curl -s https://b.example/${'x'.repeat(80)}\n| head`, description: 'Fetch the page' })
+  await exec({ env: 'x'.repeat(10_000), command: 'rm -rf /srv/data' })
+  // Two Bash commands Claude describes alike read apart by their starts, on one line and cut to 80
+  const bash = (input: object) => $.tool.judge({ tool: 'Bash', input, tool_use_id: 't1' } as never)
+  await bash({ command: 'curl -s https://a.example', description: 'Fetch the page' })
+  await bash({ command: `curl -s https://b.example/${'x'.repeat(80)}\n| head`, description: 'Fetch the page' })
+  // Another tool's description is what the call sends,
+  // so it makes another call, named beside the command
+  await exec({ command: 'file', description: 'The login fails' })
+  await exec({ command: 'file', description: 'The logout fails' })
+  expect(panes.get('questions')).toBe("Claude's Qs (9)")
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const fetched = 'Allow the mcp__ssh__exec call that auto mode blocked, which Claude describes as "Fetch the page"'
+  const filed = 'Allow the mcp__ssh__exec call that auto mode blocked, "file", with "description: The login fails"?'
+  expect((await ui.find({ type: 'Text', text: `Q0h ${filed}` }))?.text).toBe(`[Blocked] Q0h ${filed}`)
+  const fetched = 'Allow the Bash call that auto mode blocked, which Claude describes as "Fetch the page"'
   expect((await ui.find({ type: 'Text', text: `Q0f ${fetched}` }))?.text).toBe(
     `[Blocked] Q0f ${fetched}, running "curl -s https://a.example"?`,
   )
@@ -1870,7 +1878,7 @@ test("a blocked command's other fields make another call, and its line stays und
   expect((await ui.find({ type: 'Text', text: `Q0b ${restart}` }))?.text).toBe(`[Blocked] Q0b ${restart} prod-db"?`)
   const about = await ui.find({ type: 'Text', text: 'Command: rm -rf /srv/data' })
   expect(about?.text).toMatch(
-    /^Why auto mode blocked it: Unauthorized Access\nenv: x+…\nCommand: rm -rf \/srv\/data\nThe pane cannot draw the call whole, so it offers no Allow: /,
+    /^Why auto mode blocked it: Unauthorized Access\nenv: "x+…\nCommand: rm -rf \/srv\/data\nThe pane cannot draw the call whole, so it offers no Allow: /,
   )
   expect(await ui.find({ type: 'Button', key: 'Q0e:option:Allow' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: "Q0e:option:Don't allow" })).toBeDefined()
@@ -1899,7 +1907,8 @@ test("a blocked call's Allow quotes it whole, as its question draws it, and Add 
   const longer = `echo ${'a'.repeat(10_000)}`
   await exec({ command: longer })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const call = `env: ${env}\nCommand: ${command}`
+  // Each field beside the command as JSON, so that a line of its value reads as no other field
+  const call = `env: ${JSON.stringify(env)}\nCommand: ${command}`
   expect((await ui.find({ type: 'Text', text: call }))?.text).toBe(
     `Why auto mode blocked it: Unauthorized Access\n${call}`,
   )
@@ -1920,9 +1929,11 @@ test("a blocked call's Allow quotes it whole, as its question draws it, and Add 
   expect(prompts[1]).toBe(
     'Q0b (Allow the mcp__ssh__exec call that auto mode blocked, "rm -rf build"?): Add a rule. ' +
       'Propose a rule that allows calls like this one, for me to approve before you write it, ' +
-      'in `autoMode.allow` of `~/.claude/settings.json`, as the classifier reads `autoMode` from no project settings, ' +
-      'keeping `"$defaults"` in the list, as one without it drops the built-in rules, ' +
-      'and make the call again once the rule is written, for the classifier to check it again.',
+      'in `autoMode.allow` of the user settings, `settings.json` in `$CLAUDE_CONFIG_DIR` where that is set, ' +
+      'else `~/.claude/settings.json`, as the classifier reads `autoMode` from no project settings, ' +
+      'leaving `"$defaults"` in the list or out of it as it is, and putting it in a list made anew, ' +
+      'as one without it drops the built-in rules, ' +
+      'and make the call again once the rule is written, for the classifier to check it again:\nCommand: rm -rf build',
   )
   // Once the answer enters, the list keeps the call no longer, whose question names it in its line
   expect(kept.map(one => 'quoted' in one || 'cut' in one)).toEqual([false, false, false])
@@ -2029,7 +2040,7 @@ test("a blocked call's answer waits for the turn to end, and its question keeps 
   const fetched = 'Allow the WebFetch call that auto mode blocked, "url: https://one.example.com, prompt: Read it"?'
   const fetch = { url: 'https://one.example.com', prompt: 'Read\n\nit' }
   await $.tool.judge({ tool: 'WebFetch', input: fetch, tool_use_id: 't7' } as never)
-  // A call of no command shows its input, a field a line,
+  // A call of no command shows its input as JSON,
   // and its description field is no description of Claude's, as it may hold what the call sends
   const write = { file_path: '/a.md', content: 'one\ntwo', description: 'Save the notes' }
   await $.tool.judge({ tool: 'Write', input: write, tool_use_id: 't8' } as never)
@@ -2040,8 +2051,7 @@ test("a blocked call's answer waits for the turn to end, and its question keeps 
   expect(command).toBe('Why auto mode blocked it: Unauthorized Access\nCommand: rm -rf build')
   expect(await drawn.find({ type: 'Text', text: `Q0b ${fetched}` })).toBeDefined()
   expect(await drawn.find({ type: 'Text', text: `Q0c ${written}` })).toBeDefined()
-  const input =
-    'Why auto mode blocked it: it gave no reason\nInput:\nfile_path: /a.md\ncontent: one\ntwo\ndescription: Save the notes'
+  const input = `Why auto mode blocked it: it gave no reason\nInput:\n${JSON.stringify(write, null, 2)}`
   expect((await drawn.find({ type: 'Text', text: 'Input:' }))?.text).toBe(input)
   await drawn.unmount()
   expect(asks[2]).toContain('Save the notes')
@@ -2100,4 +2110,224 @@ test("a blocked call's answer waits for the turn to end, and its question keeps 
   expect(panes.get('questions')).toBe("Claude's Qs (2)")
   enter(undefined)
   await ui.unmount()
+})
+
+test('follow-ups passed together draw in the order passed, below the questions passed with them', () => {
+  const mine = (id: string, answer: string) => ({ id, question: `${id}?`, options: [], isUsers: true, answer })
+  const held = [mine('Q1', 'One.'), mine('Q2', 'Two.')].map(one => ({ ...one, askedAt: NOW }))
+  const merged = mergedOf(
+    held,
+    [mine('Q2', 'Two, corrected.'), mine('Q1', 'One, corrected.'), mine('Q3', 'Three.')],
+    NOW,
+  )
+  const where = (one: { id: string; place?: number }) => one.place ?? Number(one.id.slice(1))
+  expect([...merged].sort((a, b) => where(a) - where(b)).map(one => one.id)).toEqual(['Q2', 'Q1', 'Q3'])
+})
+
+test("a rewound blocked call's question passed again stays the plugin's, and one reopened with no quote offers no Allow", () => {
+  const blocked = {
+    id: 'Q0a',
+    header: 'Blocked',
+    question: 'Allow the Bash call that auto mode blocked, "ls"?',
+    options: [{ label: 'Allow' }, { label: "Don't allow" }],
+    call: 'Bash 00',
+    quoted: 'Command: ls',
+    askedAt: NOW,
+  }
+  const { quoted, ...answered } = { ...blocked, answer: "Don't allow" }
+  expect(quoted).toBe('Command: ls')
+  // Reworded by the model after a rewind past it, it takes the answer alone, under its own number
+  const passed = { id: 'Q0a', question: 'Allow ls?', options: [], answer: "Don't allow" }
+  expect(mergedOf([{ ...blocked, isRewound: true }], [passed], NOW)).toEqual([answered])
+  // Passed open again once its quote is gone, it offers no Allow, as Allow sends the call it quotes
+  const reopened = mergedOf([answered], [{ id: 'Q0a', question: 'Allow ls?', options: [] }], NOW)
+  expect(reopened).toEqual(
+    [{ ...blocked, quoted: undefined, options: [{ label: "Don't allow" }] }].map(one => {
+      const { quoted: _, ...kept } = one
+      return kept
+    }),
+  )
+})
+
+test('a table reads its cells, its code blocks and its ends as Markdown does', () => {
+  const gridOf = (text: string, columns = 200) => piecesOf(text, columns, true).filter(piece => piece.isGrid)
+  const table = (row: string) => `| A | B |\n|---|---|\n${row}`
+  // A link's target may hold a pair of parentheses, as a wiki's does
+  const linked = gridOf(table('| a | [Wiki](https://example.com/Wiki_(test)) |'))[0]?.runs ?? []
+  expect(linked.find(run => run.href !== undefined)).toEqual({ text: 'Wiki', href: 'https://example.com/Wiki_(test)' })
+  // An escaped mark draws as itself,
+  // and underscores mark emphasis only where no letter stands next to them
+  const marked = gridOf(table('| \\*text\\* | _word_ snake_case_name |'))[0]?.runs ?? []
+  expect(marked.some(run => run.text.includes('*text*') && run.isItalic === undefined)).toBe(true)
+  expect(marked.filter(run => run.isItalic).map(run => run.text)).toEqual(['word'])
+  expect(marked.some(run => run.text.includes('snake_case_name'))).toBe(true)
+  // A table in a code block stays Markdown, whatever its fence's marks and length,
+  // and so does one indented as code
+  const fenced = [
+    `\`\`\`\`\n\`\`\`\n${table('| 1 | 2 |')}\n\`\`\`\n\`\`\`\``,
+    `~~~\n\`\`\`\n${table('| 1 | 2 |')}\n~~~`,
+    `Text\n\n    ${table('| 1 | 2 |').replace(/\n/g, '\n    ')}`,
+  ]
+  for (const text of fenced) expect(gridOf(text)).toEqual([])
+  // A table ends where another block starts, as a heading does, which keeps its pipe
+  const ended = piecesOf(`${table('| 1 | 2 |')}\n# Compare a | b`, 200, true)
+  expect(ended.map(piece => piece.isGrid)).toEqual([true, false])
+  expect(ended[1]?.text).toBe('# Compare a | b')
+  // An escaped pipe at the end of a row with no outer pipes stays in its cell
+  expect(gridOf('A | B\n--- | ---\nx | y\\|')[0]?.text).toContain('y|')
+  // A table of headings alone, too wide for the columns, lists its headings
+  expect(piecesOf('| Averyveryverylongheading | B |\n|---|---|', 18, true)).toEqual([
+    { isGrid: false, text: '- Averyveryverylongheading\n- B' },
+  ])
+  // A mark that combines with a letter of another style pads its line as the terminal draws it
+  expect(gridOf(table('| ab**e**́ | x |'))).toHaveLength(1)
+  // A tab parts the words of a cell as a space does
+  expect(gridOf(table('| aaaaa\tbbbbb | c |'), 18)).toHaveLength(1)
+})
+
+test('the tool leaves out a question of no ID like Q1, says so, and refuses a call of none such or from a subagent', async ($, on) => {
+  const { panes } = engine(on)
+  await drawBand($, true)
+  const run = (questions: object[], more: object = {}) =>
+    $.tool.run({ tool: TOOL, tool_use_id: 't1', questions, ...more } as never)
+  const odd = { id: 'constructor', question: 'Which?', options: [{ label: 'A' }] }
+  expect(((await run([odd])) as { deny?: string }).deny).toContain('No question passed reads, as each needs an ID')
+  expect(panes.has('questions')).toBe(false)
+  const ran = await run([odd, { ...QUESTIONS[0], id: 'Q9007199254740992' }, { ...QUESTIONS[0] }])
+  expect(String(ran.result)).toBe(
+    "Claude's Qs shows 1 to answer: Q1. Left out 2 of the questions passed, " +
+      'as each needs an ID such as `Q1`, kept for the whole conversation, and a question, and no ID comes twice. ' +
+      'A new question takes Q2.',
+  )
+  const refused = await run([{ ...QUESTIONS[1] }], { agentId: 'a1' })
+  expect((refused as { deny?: string }).deny).toContain('from the main conversation alone')
+  expect(panes.get('questions')).toBe("Claude's Qs (1)")
+})
+
+test('a list put back opens again a question whose answer had yet to enter, and offers no Allow with no quote', () => {
+  const sent = { ...QUESTIONS[0], askedAt: NOW, answer: 'Classic', isSent: true, isEntering: true }
+  const blocked = {
+    id: 'Q0a',
+    header: 'Blocked',
+    question: 'Allow the Bash call that auto mode blocked, "ls"?',
+    options: [{ label: 'Allow' }, { label: "Don't allow" }],
+    call: 'Bash 00',
+    askedAt: NOW,
+  }
+  const kept = [sent, { ...QUESTIONS[2], askedAt: NOW }, blocked]
+  expect(restoredOf({ shape: 'questions-3', value: kept })).toEqual([
+    { ...QUESTIONS[0], askedAt: NOW },
+    { ...QUESTIONS[2], askedAt: NOW },
+    { ...blocked, options: [{ label: "Don't allow" }] },
+  ])
+  expect(restoredOf({ shape: 'questions-2', value: kept })).toEqual([])
+})
+
+test('an answer on its way stays with the question it answers, and changes nothing once its conversation ended', async ($, on) => {
+  const { hold, nextOpen } = engine(on)
+  on('session.end', () => ({ sessionId: 's1' }))
+  await drawBand($, true)
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [QUESTIONS[0]] } as never)
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'Q1:option:Classic' })
+  let enter = hold()
+  let retitled = nextOpen()
+  let pressed = ui.press({ key: 'Q1:send' })
+  await retitled
+  // The question passed in other words while the answer is on its way stays open
+  await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: [{ ...QUESTIONS[0], question: 'Which one?' }] } as never)
+  expect(await ui.find({ type: 'Button', key: 'Q1:send' })).toBeDefined()
+  enter(undefined)
+  await pressed
+  await ui.unmount()
+
+  // An answer refused once its conversation ended puts nothing back in the next one's question
+  await $.session.end({ reason: 'clear' } as never)
+  await $.tool.run({ tool: TOOL, tool_use_id: 't3', questions: [QUESTIONS[0]] } as never)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'Q1:option:Classic' })
+  enter = hold()
+  retitled = nextOpen()
+  pressed = ui.press({ key: 'Q1:send' })
+  await retitled
+  await $.session.end({ reason: 'clear' } as never)
+  await $.tool.run({ tool: TOOL, tool_use_id: 't4', questions: [QUESTIONS[0]] } as never)
+  enter('the session is stopping')
+  await pressed
+  expect((await ui.find({ type: 'Button', key: 'Q1:option:Classic' }))?.text).toBe('( ) Classic')
+  await ui.unmount()
+})
+
+test("a question's picks go once its way of picking or what an option means changes", async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  const pass = (questions: object[]) => $.tool.run({ tool: TOOL, tool_use_id: 't1', questions } as never)
+  await pass([{ ...QUESTIONS[1] }])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'Q2:option:Hotkeys' })
+  await ui.press({ key: 'Q2:option:Chips' })
+  const options = [{ label: 'Hotkeys', description: 'Keys of their own' }, { label: 'Chips' }, { label: 'Colors' }]
+  await pass([{ ...QUESTIONS[1], options }])
+  expect((await ui.find({ type: 'Button', key: 'Q2:option:Hotkeys' }))?.text).toBe('[ ] Hotkeys')
+  expect((await ui.find({ type: 'Button', key: 'Q2:option:Chips' }))?.text).toBe('[✔] Chips')
+  await pass([{ ...QUESTIONS[1], options, multiSelect: false }])
+  expect((await ui.find({ type: 'Button', key: 'Q2:option:Chips' }))?.text).toBe('( ) Chips')
+  await ui.unmount()
+})
+
+test('a question with fewer hotkeys than options keeps them, and takes the keys freed later', async ($, on) => {
+  engine(on)
+  await drawBand($, true)
+  const asked = (n: number) => ({ id: `Q${n}`, question: `Q${n}?`, options: ['A', 'B', 'C', 'D'] })
+  await $.tool.run({
+    tool: TOOL,
+    tool_use_id: 't1',
+    questions: Array.from({ length: 9 }, (_, i) => asked(i + 1)),
+  } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const keysOf = async () =>
+    Promise.all(
+      ['A', 'B', 'C', 'D'].map(
+        async label => (await ui.find({ type: 'Button', key: `Q1:option:${label}` }))?.props.hotkey,
+      ),
+    )
+  expect(await keysOf()).toEqual(['x', 'y', 'z', undefined])
+  await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: [{ ...asked(9), answer: 'A' }] } as never)
+  expect(await keysOf()).toEqual(['x', 'y', 'z', '1'])
+  await ui.unmount()
+})
+
+test('a question too big for its pane leaves the others drawn, and /questions counts an answer Claude owes', async ($, on) => {
+  engine(on)
+  on('session.end', () => ({ sessionId: 's1' }))
+  await drawBand($, true)
+  const mine = (id: string, answer?: string) => ({ id, question: `${id}?`, options: [], isUsers: true, answer })
+  // A table too wide for the pane draws as a grid far bigger than its Markdown
+  const table = `| ${'word '.repeat(14).trim()} |\n|---|\n${'| x |\n'.repeat(800)}`
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: [mine('Q1', 'Short.'), mine('Q2', table)] } as never)
+  const users = await $.ui.mount({ ...PANE, requestId: 'questions-users', surface: 'terminal' })
+  expect(await users.find({ type: 'Markdown', text: 'Short.' })).toBeDefined()
+  await users.unmount()
+  await $.session.end({ reason: 'clear' } as never)
+  await $.tool.run({ tool: TOOL, tool_use_id: 't2', questions: [mine('Q3')] } as never)
+  const run = await $.command.run({ command: 'questions', presentation: { isFullscreen: true, columns: 200 } } as never)
+  expect(run.text).toContain('The panes are open.')
+})
+
+test('the note that the panes are not shown waits for a prompt that enters', async ($, on) => {
+  const { notes, setPlaced, hold } = engine(on)
+  await drawBand($, true)
+  await $.tool.run({ tool: TOOL, tool_use_id: 't1', questions: QUESTIONS.slice(0, 1) } as never)
+  setPlaced(false)
+  await drawBand($, false)
+  const refuse = hold()
+  const dropped = $.prompt.submit({ text: 'Go on.' } as never)
+  refuse('stopped')
+  await dropped.catch(() => undefined)
+  hold()(undefined)
+  await $.prompt.submit({ text: 'And on.' } as never)
+  const note =
+    "The question panes are not shown, as they work only in Claude Code's fullscreen renderer, " +
+    'so these questions are still to answer: Q1.'
+  expect(notes).toEqual([[note], [note]])
 })
