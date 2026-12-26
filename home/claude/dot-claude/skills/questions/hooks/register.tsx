@@ -244,7 +244,8 @@ const INPUT_SCHEMA = {
             description:
               'Its answer, for a question answered in the chat, which the pane shows: ' +
               "for a question the user asked, Claude's answer in a sentence or two, " +
-              'or a list or a table where it has several parts, in Markdown, which the pane draws as it draws a reply; ' +
+              'or as long as it takes where the question asks for more, ' +
+              'with a list or a table where it has several parts, in Markdown, which the pane draws as it draws a reply; ' +
               'empty for one no longer to answer',
           },
         },
