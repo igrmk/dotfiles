@@ -37,16 +37,17 @@ export type Question = {
   readAnswer?: string
   // The call auto mode blocked, for a question the plugin put to the user about it:
   // its tool and the SHA-256 of its input as JSON, its fields in a set order,
-  // but for the description Claude gave a Bash command,
+  // but for the description Claude gave a Bash, PowerShell or Monitor command,
   // as its answer goes as the user's own act, which alone can allow the call
   call?: string
   // The blocked call whole, for a question about one while its answer has yet to enter,
   // which the open question draws and the user's Allow quotes:
-  // its command, after its other fields but a Bash command's description, each as JSON,
+  // its command, after its other fields
+  // but the description of a Bash, PowerShell or Monitor command, each as JSON,
   // or else its input as JSON,
   // as auto mode reads a message as the user's approval only of the exact call it names;
   // none for a call longer than the pane draws whole, as the user approves only what it draws
-  quoted?: string
+  quote?: string
   // The blocked call cut, then the line that says why its question offers no Allow,
   // for a question about a call longer than the pane draws whole while its answer has yet to enter,
   // which the open question draws in place of the quote
@@ -77,6 +78,9 @@ declare module 'claude-code' {
       dropped: Shaped<Record<string, string[]>>
       // Whether the question dialog is open, where the user answers instead of in the panes
       dialog: Shaped<boolean>
+      // Never written: a write that misses it
+      // has the reads after it in a dispatch read the newest values
+      moment: number
       // The panes in the order the plugin first found them placed, as their tabs follow it
       placedOrder: Shaped<string[]>
       // Whether Claude has passed the questions to the tool in this conversation,
